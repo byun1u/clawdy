@@ -2,38 +2,42 @@
 //!
 //! Run:  `clawdy.exe [--side left|right] [--fast-reminders]`
 //! Hooks: `clawdy.exe --install-hooks [--settings <path>]`, `clawdy.exe --uninstall-hooks [...]`
-//! PoC input: left click prints the waiting list (popup comes next), right click quits.
+//! Input: left click opens the waiting list, right click quits (PoC; a menu comes later).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod bubble;
+mod focus;
+mod gfx;
 mod hooks_install;
+mod i18n;
 mod ipc;
+mod popup;
 mod procs;
 mod sessions;
 mod sprite;
 mod taskbar;
 
 use std::cell::RefCell;
-use std::ffi::c_void;
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use sessions::{Event, Mascot, Store};
+use bubble::Bubble;
+use gfx::Dib;
+use i18n::I18n;
+use sessions::{Event, Mascot, SessionState, Store};
 use sprite::Frame;
 use taskbar::{Layout, Rect, Span, wide};
 use windows_sys::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
 };
-use windows_sys::Win32::Graphics::Gdi::{
-    AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
-    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, HBITMAP,
-    HDC, HGDIOBJ, ReleaseDC, SelectObject,
-};
+use windows_sys::Win32::Graphics::Gdi::{AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -64,30 +68,14 @@ struct Pet {
     tray: usize,
     embedded: bool,
     scale: i32,
-    surface: Option<Surface>,
+    surface: Option<Dib>,
+    /// Screen x of the zone's left edge and the taskbar's top edge.
+    origin_x: i32,
+    taskbar_top: i32,
     home: i32,
     x: i32,
     dir: i32,
     last: Option<(Frame, i32, bool)>,
-}
-
-struct Surface {
-    dc: HDC,
-    bitmap: HBITMAP,
-    old: HGDIOBJ,
-    bits: *mut u32,
-    w: i32,
-    h: i32,
-}
-
-impl Drop for Surface {
-    fn drop(&mut self) {
-        unsafe {
-            SelectObject(self.dc, self.old);
-            DeleteObject(self.bitmap as HGDIOBJ);
-            DeleteDC(self.dc);
-        }
-    }
 }
 
 struct App {
@@ -99,6 +87,8 @@ struct App {
     claude_running: bool,
     remind_ms: u64,
     last_mascot: Option<Mascot>,
+    i18n: Rc<I18n>,
+    bubble: Option<Bubble>,
 }
 
 thread_local! {
@@ -107,6 +97,17 @@ thread_local! {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if let Some(pid) = arg_value(&args, "--console-of").and_then(|p| p.parse().ok()) {
+        std::process::exit(focus::print_console_of(pid));
+    }
+    // Diagnostics: `--focus-test <host> <pid>` runs the same focusing a list click does.
+    if let Some(i) = args.iter().position(|a| a == "--focus-test") {
+        let host = args.get(i + 1).cloned().unwrap_or_else(|| "cli".into());
+        let claude_pid = args.get(i + 2).and_then(|p| p.parse().ok());
+        let ok = focus::focus_now(&focus::Target { host, claude_pid, cwd: None });
+        eprintln!("focus-test: {}", if ok { "window found" } else { "no window" });
+        std::process::exit(if ok { 0 } else { 1 });
+    }
     if args.iter().any(|a| a == "--install-hooks" || a == "--uninstall-hooks") {
         std::process::exit(run_hooks_command(&args));
     }
@@ -135,20 +136,23 @@ fn main() {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
     let hinstance = unsafe { GetModuleHandleW(null()) };
-    let controller_class = wide("ClawdyController");
-    let pet_class = wide("ClawdyPet");
-    unsafe {
-        let mut wc: WNDCLASSEXW = std::mem::zeroed();
-        wc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
-        wc.lpfnWndProc = Some(controller_proc);
-        wc.hInstance = hinstance;
-        wc.lpszClassName = controller_class.as_ptr();
-        RegisterClassExW(&wc);
-
-        wc.lpfnWndProc = Some(pet_proc);
-        wc.lpszClassName = pet_class.as_ptr();
-        wc.hCursor = LoadCursorW(null_mut(), IDC_HAND);
-        RegisterClassExW(&wc);
+    let classes: [(&str, WNDPROC, *const u16); 4] = [
+        ("ClawdyController", Some(controller_proc), null()),
+        ("ClawdyPet", Some(pet_proc), IDC_HAND),
+        (bubble::CLASS, Some(bubble_proc), IDC_HAND),
+        (popup::CLASS, Some(popup::proc), IDC_HAND),
+    ];
+    let names: Vec<Vec<u16>> = classes.iter().map(|(n, _, _)| wide(n)).collect();
+    for ((_, proc, cursor), name) in classes.iter().zip(&names) {
+        unsafe {
+            let mut wc: WNDCLASSEXW = std::mem::zeroed();
+            wc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
+            wc.lpfnWndProc = *proc;
+            wc.hInstance = hinstance;
+            wc.lpszClassName = name.as_ptr();
+            wc.hCursor = LoadCursorW(null_mut(), if cursor.is_null() { IDC_ARROW } else { *cursor });
+            RegisterClassExW(&wc);
+        }
     }
 
     // A hidden top-level window: owns the timers and receives broadcasts such as
@@ -157,7 +161,7 @@ fn main() {
     let controller = unsafe {
         CreateWindowExW(
             WS_EX_TOOLWINDOW,
-            controller_class.as_ptr(),
+            names[0].as_ptr(),
             title.as_ptr(),
             WS_POPUP,
             0,
@@ -183,6 +187,8 @@ fn main() {
             claude_running: procs::snapshot().claude_running,
             remind_ms,
             last_mascot: None,
+            i18n: Rc::new(I18n::load()),
+            bubble: Bubble::new(),
         })
     });
 
@@ -320,7 +326,19 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             0
         }
         WM_APP_CLICK => {
-            with_app(|app| app.print_waiting());
+            // Collect what the popup needs, then open it outside the APP borrow:
+            // the popup's window procedure runs re-entrantly during creation.
+            let mut request = None;
+            with_app(|app| request = app.popup_request());
+            eprintln!(
+                "click: open={} just_closed={} -> {}",
+                popup::is_open(),
+                popup::just_closed(),
+                if request.is_some() { "open list" } else { "ignore" }
+            );
+            if let Some((rows, x, bottom, scale, i18n)) = request {
+                popup::open(rows, x, bottom, scale, i18n);
+            }
             0
         }
         WM_APP_PET_GONE => {
@@ -334,7 +352,9 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             0
         }
         WM_CLOSE => {
+            popup::close();
             with_app(|app| {
+                app.bubble = None;
                 if let Some(pet) = app.pet.take() {
                     unsafe { DestroyWindow(pet.hwnd) };
                 }
@@ -368,6 +388,19 @@ unsafe extern "system" fn pet_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             unsafe { PostMessageW(controller, WM_APP_PET_GONE, hwnd as WPARAM, 0) };
             0
         }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+    }
+}
+
+/// Clicking the bubble opens the list, like clicking the pet.
+unsafe extern "system" fn bubble_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_LBUTTONUP => {
+            let controller = CONTROLLER.load(Ordering::SeqCst) as HWND;
+            unsafe { PostMessageW(controller, WM_APP_CLICK, 0, 0) };
+            0
+        }
+        WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
         _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }
 }
@@ -417,6 +450,12 @@ impl App {
         }
     }
 
+    /// UI scale of the taskbar's monitor (1.0 at 96 DPI).
+    fn scale(&self) -> f32 {
+        let dpi = self.layout.map_or(96, |l| unsafe { GetDpiForWindow(l.tray as HWND) });
+        if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 }
+    }
+
     fn tick(&mut self) {
         self.tick = self.tick.wrapping_add(1);
         let tick = self.tick;
@@ -425,9 +464,12 @@ impl App {
             eprintln!("mascot: {mascot:?}");
             self.last_mascot = Some(mascot);
         }
+        let scale = self.scale();
+        let waiting_count = self.store.waiting().len();
         let Some(pet) = self.pet.as_mut() else { return };
 
         let standing = if tick % 40 < 2 { Frame::Blink } else { Frame::Stand };
+        let mut bubble_text = None;
         let frame = match mascot {
             Mascot::Sleeping => {
                 pet.go_home();
@@ -445,7 +487,13 @@ impl App {
                 let attention = matches!(mascot, Mascot::Attention { .. });
                 let r = sessions::reminder_every(now_ms(), since, attention, self.remind_ms);
                 if r.bubble {
-                    // TODO(next): show the speech bubble window above the pet.
+                    bubble_text = Some(if attention {
+                        self.i18n.t("bubble.attention")
+                    } else if waiting_count > 1 {
+                        self.i18n.f("bubble.waiting.many", &[("count", waiting_count.to_string())])
+                    } else {
+                        self.i18n.t("bubble.waiting.one")
+                    });
                     if (tick / 4) % 2 == 0 { Frame::Wave } else { Frame::Stand }
                 } else if r.walking {
                     pet.walk_step();
@@ -456,23 +504,40 @@ impl App {
             }
         };
         pet.render(frame);
+
+        let (tip_x, tip_y) = pet.head_screen_pos();
+        if let Some(bubble) = self.bubble.as_mut() {
+            match bubble_text {
+                Some(text) if !popup::is_open() => bubble.show(&text, tip_x, tip_y, scale),
+                _ => bubble.hide(),
+            }
+        }
     }
 
-    fn print_waiting(&self) {
-        let now = now_ms();
-        let waiting = self.store.waiting();
-        if waiting.is_empty() {
-            eprintln!("click: nothing is waiting");
+    /// Everything needed to open the list, or None when the click should just close it.
+    #[allow(clippy::type_complexity)]
+    fn popup_request(&mut self) -> Option<(Vec<popup::Row>, i32, i32, f32, Rc<I18n>)> {
+        if popup::is_open() || popup::just_closed() {
+            return None; // the click that closed it must not reopen it
         }
-        for s in waiting {
-            eprintln!(
-                "click: {} [{}] waiting {} min ({:?})",
-                s.title(),
-                s.host,
-                now.saturating_sub(s.since) / 60_000,
-                s.state
-            );
+        let rows = self
+            .store
+            .waiting()
+            .into_iter()
+            .map(|s| popup::Row {
+                title: s.title(),
+                subtitle: self.i18n.host(&s.host),
+                since: s.since,
+                attention: s.state == SessionState::Attention,
+                target: focus::Target { host: s.host.clone(), claude_pid: s.pid, cwd: s.cwd.clone() },
+            })
+            .collect();
+        let pet = self.pet.as_ref()?;
+        let (x, _) = pet.head_screen_pos();
+        if let Some(b) = self.bubble.as_mut() {
+            b.hide();
         }
+        Some((rows, x, pet.taskbar_top, self.scale(), self.i18n.clone()))
     }
 }
 
@@ -516,7 +581,19 @@ impl Pet {
         };
         eprintln!("pet window created, embedded in taskbar: {embedded}");
 
-        Some(Pet { hwnd, tray, embedded, scale: 1, surface: None, home: 0, x: 0, dir: -1, last: None })
+        Some(Pet {
+            hwnd,
+            tray,
+            embedded,
+            scale: 1,
+            surface: None,
+            origin_x: 0,
+            taskbar_top: 0,
+            home: 0,
+            x: 0,
+            dir: -1,
+            last: None,
+        })
     }
 
     fn place(&mut self, zone: Span, taskbar: Rect, side: Side) {
@@ -527,13 +604,15 @@ impl Pet {
         let resized = self.surface.as_ref().is_none_or(|s| s.w != w || s.h != h);
 
         self.scale = scale;
+        self.origin_x = zone.left;
+        self.taskbar_top = taskbar.top;
         // Home: next to the tray on the right side, at the far edge on the left side.
         self.home = match side {
             Side::Right => (w - pet_w).max(0),
             Side::Left => 0,
         };
         if resized {
-            self.surface = Surface::new(w, h);
+            self.surface = Dib::new(w, h);
             self.x = self.home;
         }
         self.x = self.x.clamp(0, (w - pet_w).max(0));
@@ -563,6 +642,12 @@ impl Pet {
                 );
             }
         }
+    }
+
+    /// Screen point just above the pet's head (where the bubble's tail points).
+    fn head_screen_pos(&self) -> (i32, i32) {
+        let pet_w = sprite::W as i32 * self.scale;
+        (self.origin_x + self.x + pet_w / 2, self.taskbar_top - 2)
     }
 
     fn max_x(&self) -> i32 {
@@ -597,7 +682,7 @@ impl Pet {
             return; // nothing changed: no redraw
         }
         let Some(s) = self.surface.as_ref() else { return };
-        let buf = unsafe { std::slice::from_raw_parts_mut(s.bits, (s.w * s.h) as usize) };
+        let buf = s.pixels();
         buf.fill(0);
         let pet_h = sprite::H as i32 * self.scale;
         let y = (s.h - pet_h) / 2;
@@ -618,35 +703,5 @@ impl Pet {
             eprintln!("UpdateLayeredWindow failed: {}", std::io::Error::last_os_error());
         }
         self.last = Some((frame, self.x, flip));
-    }
-}
-
-impl Surface {
-    fn new(w: i32, h: i32) -> Option<Surface> {
-        if w <= 0 || h <= 0 {
-            return None;
-        }
-        unsafe {
-            let screen = GetDC(null_mut());
-            let dc = CreateCompatibleDC(screen);
-            ReleaseDC(null_mut(), screen);
-
-            let mut bmi: BITMAPINFO = std::mem::zeroed();
-            bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-            bmi.bmiHeader.biWidth = w;
-            bmi.bmiHeader.biHeight = -h; // top-down
-            bmi.bmiHeader.biPlanes = 1;
-            bmi.bmiHeader.biBitCount = 32;
-            bmi.bmiHeader.biCompression = BI_RGB as _;
-
-            let mut bits: *mut c_void = null_mut();
-            let bitmap = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-            if bitmap.is_null() || bits.is_null() {
-                DeleteDC(dc);
-                return None;
-            }
-            let old = SelectObject(dc, bitmap as HGDIOBJ);
-            Some(Surface { dc, bitmap, old, bits: bits.cast(), w, h })
-        }
     }
 }

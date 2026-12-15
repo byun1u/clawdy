@@ -1,0 +1,355 @@
+//! The list that opens when the pet is clicked: every session waiting for the user and for how
+//! long. Clicking a row focuses that session's existing window (see `focus`).
+
+use std::cell::RefCell;
+use std::ptr::{null, null_mut};
+use std::rc::Rc;
+use std::time::Instant;
+
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+use windows_sys::Win32::Graphics::Gdi::{
+    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateSolidBrush, DT_CENTER,
+    DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DeleteDC,
+    DeleteObject, Ellipse, EndPaint, GetStockObject, HFONT, HGDIOBJ, InvalidateRect, NULL_PEN,
+    PAINTSTRUCT, SRCCOPY, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+use crate::focus::{self, Target};
+use crate::gfx::{self, Theme, rgb};
+use crate::i18n::I18n;
+use crate::taskbar::wide;
+
+pub const CLASS: &str = "ClawdyPopup";
+const TIMER_REFRESH: usize = 1;
+const WM_MOUSELEAVE: u32 = 0x02A3;
+const WM_APP_REFOCUS: u32 = WM_APP + 50;
+const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+const DWMWCP_ROUND: u32 = 2;
+
+#[derive(Clone, Debug)]
+pub struct Row {
+    pub title: String,
+    pub subtitle: String,
+    pub since: u64,
+    pub attention: bool,
+    pub target: Target,
+}
+
+struct State {
+    hwnd: HWND,
+    rows: Vec<Row>,
+    hover: Option<usize>,
+    tracking: bool,
+    theme: Theme,
+    i18n: Rc<I18n>,
+    scale: f32,
+    fonts: [HFONT; 3],
+    opened_at: Instant,
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        for f in self.fonts {
+            unsafe { DeleteObject(f as HGDIOBJ) };
+        }
+    }
+}
+
+thread_local! {
+    static POPUP: RefCell<Option<State>> = const { RefCell::new(None) };
+    static CLOSED_AT: RefCell<Option<Instant>> = const { RefCell::new(None) };
+}
+
+pub fn is_open() -> bool {
+    POPUP.with(|p| p.try_borrow().map(|s| s.is_some()).unwrap_or(true))
+}
+
+/// True right after the popup closed because the user clicked the pet: that click must not
+/// reopen it.
+pub fn just_closed() -> bool {
+    CLOSED_AT.with(|c| c.borrow().is_some_and(|t| t.elapsed().as_millis() < 400))
+}
+
+pub fn close() {
+    let hwnd = POPUP.with(|p| p.borrow().as_ref().map(|s| s.hwnd));
+    if let Some(h) = hwnd {
+        unsafe { DestroyWindow(h) };
+    }
+}
+
+/// Opens the list above the pet: `anchor_x` is the pet's centre, `bottom` the taskbar's top edge.
+pub fn open(rows: Vec<Row>, anchor_x: i32, bottom: i32, scale: f32, i18n: Rc<I18n>) {
+    close();
+    let px = |v: f32| (v * scale).round() as i32;
+    let (w, header, row_h, pad) = (px(360.0), px(44.0), px(52.0), px(8.0));
+    let h = header + row_h * (rows.len().max(1) as i32) + pad;
+    let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+    let x = (anchor_x - w / 2).clamp(px(8.0), (screen_w - w - px(8.0)).max(0));
+    let y = bottom - h - px(10.0);
+
+    let class = wide(CLASS);
+    let title = wide("Clawdy");
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+            class.as_ptr(),
+            title.as_ptr(),
+            WS_POPUP,
+            x,
+            y,
+            w,
+            h,
+            null_mut(),
+            null_mut(),
+            GetModuleHandleW(null()),
+            null(),
+        )
+    };
+    if hwnd.is_null() {
+        eprintln!("popup: CreateWindowEx failed: {}", std::io::Error::last_os_error());
+        return;
+    }
+    eprintln!("popup: opened at {x},{y} {w}x{h}");
+    let theme = gfx::theme();
+    let dark: u32 = (theme.bg < 0x808080) as u32;
+    unsafe {
+        DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE as _, (&dark as *const u32).cast(), 4);
+        DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE as _, (&DWMWCP_ROUND as *const u32).cast(), 4);
+    }
+    let fonts = [gfx::font(px(14.0), 600), gfx::font(px(14.0), 600), gfx::font(px(12.0), 400)];
+    POPUP.with(|p| {
+        *p.borrow_mut() =
+            Some(State {
+            hwnd,
+            rows,
+            hover: None,
+            tracking: false,
+            theme,
+            i18n,
+            scale,
+            fonts,
+            opened_at: Instant::now(),
+        })
+    });
+    unsafe {
+        ShowWindow(hwnd, SW_SHOW);
+        let fg = SetForegroundWindow(hwnd);
+        eprintln!("popup: SetForegroundWindow -> {fg}");
+        SetTimer(hwnd, TIMER_REFRESH, 30_000, None);
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+fn layout(scale: f32) -> (i32, i32, i32) {
+    let px = |v: f32| (v * scale).round() as i32;
+    (px(44.0), px(52.0), px(16.0))
+}
+
+fn row_at(state: &State, y: i32) -> Option<usize> {
+    let (header, row_h, _) = layout(state.scale);
+    if y < header {
+        return None;
+    }
+    let i = ((y - header) / row_h) as usize;
+    (i < state.rows.len()).then_some(i)
+}
+
+pub unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_PAINT => {
+            POPUP.with(|p| {
+                if let Ok(guard) = p.try_borrow() {
+                    if let Some(state) = guard.as_ref() {
+                        paint(hwnd, state);
+                        return;
+                    }
+                }
+                let mut ps: PAINTSTRUCT = unsafe { std::mem::zeroed() };
+                unsafe {
+                    BeginPaint(hwnd, &mut ps);
+                    EndPaint(hwnd, &ps);
+                }
+            });
+            0
+        }
+        WM_ERASEBKGND => 1,
+        WM_MOUSEMOVE => {
+            let y = ((lp >> 16) & 0xFFFF) as i16 as i32;
+            POPUP.with(|p| {
+                if let Ok(mut guard) = p.try_borrow_mut() {
+                    if let Some(state) = guard.as_mut() {
+                        let hover = row_at(state, y);
+                        if hover != state.hover {
+                            state.hover = hover;
+                            unsafe { InvalidateRect(hwnd, null(), 0) };
+                        }
+                        if !state.tracking {
+                            let mut tme = TRACKMOUSEEVENT {
+                                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                                dwFlags: TME_LEAVE,
+                                hwndTrack: hwnd,
+                                dwHoverTime: 0,
+                            };
+                            unsafe { TrackMouseEvent(&mut tme) };
+                            state.tracking = true;
+                        }
+                    }
+                }
+            });
+            0
+        }
+        WM_MOUSELEAVE => {
+            POPUP.with(|p| {
+                if let Ok(mut guard) = p.try_borrow_mut() {
+                    if let Some(state) = guard.as_mut() {
+                        state.tracking = false;
+                        state.hover = None;
+                        unsafe { InvalidateRect(hwnd, null(), 0) };
+                    }
+                }
+            });
+            0
+        }
+        WM_LBUTTONUP => {
+            let y = ((lp >> 16) & 0xFFFF) as i16 as i32;
+            let target = POPUP.with(|p| {
+                p.try_borrow().ok().and_then(|g| {
+                    g.as_ref().and_then(|s| row_at(s, y).map(|i| s.rows[i].target.clone()))
+                })
+            });
+            if let Some(target) = target {
+                unsafe { DestroyWindow(hwnd) };
+                focus::focus(target);
+            }
+            0
+        }
+        WM_KEYDOWN if wp == 0x1B => {
+            unsafe { DestroyWindow(hwnd) };
+            0
+        }
+        WM_ACTIVATE if (wp & 0xFFFF) as u32 == WA_INACTIVE => {
+            // The click that opened us landed on the taskbar (our pet is its child window), and
+            // Explorer may take the foreground back a moment later: keep focus during that time.
+            let fresh = POPUP.with(|p| {
+                p.try_borrow().ok().is_some_and(|g| g.as_ref().is_some_and(|s| s.opened_at.elapsed().as_millis() < 400))
+            });
+            eprintln!("popup: deactivated (fresh={fresh})");
+            if fresh {
+                unsafe { PostMessageW(hwnd, WM_APP_REFOCUS, 0, 0) };
+            } else {
+                unsafe { DestroyWindow(hwnd) };
+            }
+            0
+        }
+        WM_APP_REFOCUS => {
+            let ok = unsafe { SetForegroundWindow(hwnd) };
+            eprintln!("popup: refocus -> {ok}");
+            0
+        }
+        WM_TIMER if wp == TIMER_REFRESH => {
+            unsafe { InvalidateRect(hwnd, null(), 0) };
+            0
+        }
+        WM_DESTROY => {
+            eprintln!("popup: closed");
+            POPUP.with(|p| {
+                if let Ok(mut guard) = p.try_borrow_mut() {
+                    *guard = None;
+                }
+            });
+            CLOSED_AT.with(|c| *c.borrow_mut() = Some(Instant::now()));
+            0
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+    }
+}
+
+fn paint(hwnd: HWND, s: &State) {
+    let (header, row_h, margin) = layout(s.scale);
+    let px = |v: f32| (v * s.scale).round() as i32;
+    let t = &s.theme;
+    let i18n = &s.i18n;
+    unsafe {
+        let mut ps: PAINTSTRUCT = std::mem::zeroed();
+        let hdc = BeginPaint(hwnd, &mut ps);
+        let mut client: RECT = std::mem::zeroed();
+        GetClientRect(hwnd, &mut client);
+        let (w, h) = (client.right, client.bottom);
+        let dc = CreateCompatibleDC(hdc);
+        let bmp = CreateCompatibleBitmap(hdc, w, h);
+        let old_bmp = SelectObject(dc, bmp as HGDIOBJ);
+        SetBkMode(dc, TRANSPARENT as _);
+
+        gfx::fill(dc, RECT { left: 0, top: 0, right: w, bottom: h }, t.bg);
+
+        // Header
+        SelectObject(dc, s.fonts[0] as HGDIOBJ);
+        SetTextColor(dc, rgb(t.fg));
+        let mut r = RECT { left: margin, top: 0, right: w - margin, bottom: header };
+        gfx::text(dc, &i18n.t("list.title"), &mut r, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+
+        if s.rows.is_empty() {
+            SelectObject(dc, s.fonts[2] as HGDIOBJ);
+            SetTextColor(dc, rgb(t.muted));
+            let mut r = RECT { left: margin, top: header, right: w - margin, bottom: header + row_h };
+            gfx::text(dc, &i18n.t("list.empty"), &mut r, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+        }
+
+        let now = now_ms();
+        let null_pen = GetStockObject(NULL_PEN);
+        for (i, row) in s.rows.iter().enumerate() {
+            let top = header + i as i32 * row_h;
+            if s.hover == Some(i) {
+                gfx::fill(dc, RECT { left: px(6.0), top, right: w - px(6.0), bottom: top + row_h }, t.hover);
+            }
+            // Status dot
+            let dot = CreateSolidBrush(rgb(if row.attention { t.attention } else { t.accent }));
+            let old_brush = SelectObject(dc, dot as HGDIOBJ);
+            let old_pen = SelectObject(dc, null_pen);
+            let cy = top + row_h / 2;
+            Ellipse(dc, margin, cy - px(4.0), margin + px(8.0), cy + px(4.0));
+            SelectObject(dc, old_pen);
+            SelectObject(dc, old_brush);
+            DeleteObject(dot as HGDIOBJ);
+
+            let text_left = margin + px(18.0);
+            let right_w = px(110.0);
+            // Duration on the right
+            SelectObject(dc, s.fonts[2] as HGDIOBJ);
+            SetTextColor(dc, rgb(t.muted));
+            let elapsed = now.saturating_sub(row.since);
+            let waited = if elapsed < 60_000 {
+                i18n.t("duration.just_now")
+            } else {
+                i18n.f("list.waiting_for", &[("duration", i18n.duration(elapsed))])
+            };
+            let mut r = RECT { left: w - margin - right_w, top, right: w - margin, bottom: top + row_h };
+            gfx::text(dc, &waited, &mut r, DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+            // Title and subtitle
+            SelectObject(dc, s.fonts[1] as HGDIOBJ);
+            SetTextColor(dc, rgb(t.fg));
+            let mut r = RECT { left: text_left, top: top + px(8.0), right: w - margin - right_w - px(8.0), bottom: top + px(28.0) };
+            gfx::text(dc, &row.title, &mut r, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+            SelectObject(dc, s.fonts[2] as HGDIOBJ);
+            SetTextColor(dc, rgb(t.muted));
+            let mut r = RECT { left: text_left, top: top + px(28.0), right: w - margin - right_w - px(8.0), bottom: top + px(46.0) };
+            gfx::text(dc, &row.subtitle, &mut r, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        }
+
+        BitBlt(hdc, 0, 0, w, h, dc, 0, 0, SRCCOPY);
+        SelectObject(dc, old_bmp);
+        DeleteObject(bmp as HGDIOBJ);
+        DeleteDC(dc);
+        EndPaint(hwnd, &ps);
+    }
+}
