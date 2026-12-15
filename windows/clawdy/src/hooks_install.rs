@@ -1,0 +1,248 @@
+//! Merges Clawdy's hooks into `~/.claude/settings.json` (docs/PROTOCOL.md §1).
+//! Never overwrites the user's own hooks; ours are recognised by `clawdy-hook` in the command.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{Map, Value, json};
+
+pub const MARKER: &str = "clawdy-hook";
+
+/// Event name and tool matcher (only tool events take one).
+pub const EVENTS: &[(&str, Option<&str>)] = &[
+    ("SessionStart", None),
+    ("SessionEnd", None),
+    ("UserPromptSubmit", None),
+    ("PreToolUse", Some("*")),
+    ("PostToolUse", Some("*")),
+    ("PostToolUseFailure", Some("*")),
+    ("PermissionRequest", Some("*")),
+    ("Notification", None),
+    ("SubagentStart", None),
+    ("SubagentStop", None),
+    ("PreCompact", None),
+    ("Stop", None),
+    ("StopFailure", None),
+];
+
+#[derive(Debug)]
+pub enum InstallError {
+    /// `~/.claude` does not exist: Claude Code is not installed (yet).
+    ClaudeNotFound,
+    /// settings.json is not valid JSON: left untouched.
+    InvalidJson,
+    Io(std::io::Error),
+}
+
+impl std::fmt::Display for InstallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            InstallError::ClaudeNotFound => f.write_str("Claude Code folder (~/.claude) not found"),
+            InstallError::InvalidJson => f.write_str("settings.json is not valid JSON; left untouched"),
+            InstallError::Io(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl From<std::io::Error> for InstallError {
+    fn from(e: std::io::Error) -> Self {
+        InstallError::Io(e)
+    }
+}
+
+pub fn default_settings_path() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE").map(|home| Path::new(&home).join(".claude").join("settings.json"))
+}
+
+/// The hook command: the helper's absolute path, forward slashes, quoted (works in cmd and bash).
+pub fn hook_command(helper: &Path) -> String {
+    format!("\"{}\"", helper.to_string_lossy().replace('\\', "/"))
+}
+
+fn is_ours(hook: &Value) -> bool {
+    hook.get("command").and_then(Value::as_str).is_some_and(|c| c.contains(MARKER))
+}
+
+/// Removes every Clawdy hook; drops groups/events/the `hooks` key only if we emptied them.
+pub fn uninstall(settings: &mut Value) -> bool {
+    let Some(hooks) = settings.get_mut("hooks").and_then(Value::as_object_mut) else {
+        return false;
+    };
+    let mut changed = false;
+    let mut emptied = Vec::new();
+    for (event, groups) in hooks.iter_mut() {
+        let Some(groups) = groups.as_array_mut() else { continue };
+        let mut removed_here = false;
+        groups.retain_mut(|group| {
+            let Some(list) = group.get_mut("hooks").and_then(Value::as_array_mut) else {
+                return true;
+            };
+            let n = list.len();
+            list.retain(|h| !is_ours(h));
+            if list.len() != n {
+                removed_here = true;
+                return !list.is_empty();
+            }
+            true
+        });
+        if removed_here {
+            changed = true;
+            if groups.is_empty() {
+                emptied.push(event.clone());
+            }
+        }
+    }
+    for event in emptied {
+        hooks.remove(&event);
+    }
+    if changed && hooks.is_empty() {
+        if let Some(root) = settings.as_object_mut() {
+            root.remove("hooks");
+        }
+    }
+    changed
+}
+
+/// Replaces Clawdy's hooks with a fresh set pointing at `command`.
+pub fn install(settings: &mut Value, command: &str) {
+    uninstall(settings);
+    if !settings.is_object() {
+        *settings = Value::Object(Map::new());
+    }
+    let root = settings.as_object_mut().expect("object");
+    let hooks = root.entry("hooks").or_insert_with(|| Value::Object(Map::new()));
+    if !hooks.is_object() {
+        *hooks = Value::Object(Map::new());
+    }
+    let hooks = hooks.as_object_mut().expect("object");
+    for (event, matcher) in EVENTS {
+        let entry = json!({ "type": "command", "command": command, "async": true, "timeout": 5 });
+        let group = match matcher {
+            Some(m) => json!({ "matcher": m, "hooks": [entry] }),
+            None => json!({ "hooks": [entry] }),
+        };
+        let list = hooks.entry(*event).or_insert_with(|| Value::Array(Vec::new()));
+        if let Some(list) = list.as_array_mut() {
+            list.push(group);
+        }
+    }
+}
+
+/// File-level install (`Some(command)`) or uninstall (`None`):
+/// backup once, refuse invalid JSON, atomic write. Returns whether the file changed.
+pub fn apply_to_file(path: &Path, command: Option<&str>) -> Result<bool, InstallError> {
+    let dir = path.parent().ok_or(InstallError::ClaudeNotFound)?;
+    if !dir.is_dir() {
+        return Err(InstallError::ClaudeNotFound);
+    }
+    let original = match std::fs::read_to_string(path) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    let mut settings: Value = match &original {
+        Some(text) if !text.trim().is_empty() => {
+            serde_json::from_str(text).map_err(|_| InstallError::InvalidJson)?
+        }
+        _ => Value::Object(Map::new()),
+    };
+
+    let changed = match command {
+        Some(cmd) => {
+            install(&mut settings, cmd);
+            true
+        }
+        None => uninstall(&mut settings),
+    };
+    if !changed {
+        return Ok(false);
+    }
+
+    if let Some(text) = &original {
+        let backup = path.with_extension("json.clawdy-bak");
+        if !backup.exists() {
+            std::fs::write(&backup, text)?;
+        }
+    }
+    let mut out = serde_json::to_string_pretty(&settings).map_err(|_| InstallError::InvalidJson)?;
+    out.push('\n');
+    let tmp = path.with_extension("json.clawdy-tmp");
+    std::fs::write(&tmp, out)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CMD: &str = "\"C:/Programs/Clawdy/clawdy-hook.exe\"";
+
+    fn user_settings() -> Value {
+        json!({
+            "model": "opus",
+            "hooks": {
+                "Stop": [ { "hooks": [ { "type": "command", "command": "notify.exe" } ] } ],
+                "PreToolUse": [ { "matcher": "Bash", "hooks": [ { "type": "command", "command": "guard.exe" } ] } ]
+            }
+        })
+    }
+
+    fn count_ours(v: &Value) -> usize {
+        v["hooks"]
+            .as_object()
+            .map(|h| {
+                h.values()
+                    .flat_map(|g| g.as_array().into_iter().flatten())
+                    .flat_map(|g| g["hooks"].as_array().into_iter().flatten())
+                    .filter(|h| is_ours(h))
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn install_keeps_user_hooks_and_is_idempotent() {
+        let mut s = user_settings();
+        install(&mut s, CMD);
+        install(&mut s, CMD);
+        assert_eq!(count_ours(&s), EVENTS.len());
+        assert_eq!(s["model"], "opus");
+        assert_eq!(s["hooks"]["Stop"][0]["hooks"][0]["command"], "notify.exe");
+        assert_eq!(s["hooks"]["PreToolUse"][0]["matcher"], "Bash");
+        assert_eq!(s["hooks"]["PreToolUse"][1]["matcher"], "*");
+        assert_eq!(s["hooks"]["Stop"][1]["hooks"][0]["async"], true);
+    }
+
+    #[test]
+    fn uninstall_restores_the_original() {
+        let mut s = user_settings();
+        install(&mut s, CMD);
+        assert!(uninstall(&mut s));
+        assert_eq!(s, user_settings());
+    }
+
+    #[test]
+    fn uninstall_from_empty_removes_hooks_key() {
+        let mut s = json!({});
+        install(&mut s, CMD);
+        uninstall(&mut s);
+        assert_eq!(s, json!({}));
+    }
+
+    #[test]
+    fn invalid_json_is_left_untouched() {
+        let dir = std::env::temp_dir().join(format!("clawdy-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.json");
+        std::fs::write(&file, "{ not json").unwrap();
+        assert!(matches!(apply_to_file(&file, Some(CMD)), Err(InstallError::InvalidJson)));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ not json");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn missing_claude_dir_is_reported() {
+        let file = std::env::temp_dir().join("clawdy-no-such-dir-xyz").join("settings.json");
+        assert!(matches!(apply_to_file(&file, Some(CMD)), Err(InstallError::ClaudeNotFound)));
+    }
+}

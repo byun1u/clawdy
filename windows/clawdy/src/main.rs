@@ -1,27 +1,37 @@
-//! Clawdy for Windows, PoC 1: the pet lives inside the taskbar's free zone.
+//! Clawdy for Windows: a pixel pet in the taskbar's free zone that shows Claude's state.
 //!
-//! Run: `cargo run -p clawdy -- --side right` (or `left`).
-//! Left click: start/stop walking. Right click: quit.
+//! Run:  `clawdy.exe [--side left|right] [--fast-reminders]`
+//! Hooks: `clawdy.exe --install-hooks [--settings <path>]`, `clawdy.exe --uninstall-hooks [...]`
+//! PoC input: left click prints the waiting list (popup comes next), right click quits.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod hooks_install;
+mod ipc;
+mod procs;
+mod sessions;
 mod sprite;
 mod taskbar;
 
 use std::cell::RefCell;
 use std::ffi::c_void;
+use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use sessions::{Event, Mascot, Store};
 use sprite::Frame;
 use taskbar::{Layout, Rect, Span, wide};
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows_sys::Win32::Foundation::{
+    ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
+};
 use windows_sys::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
     CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, HBITMAP,
     HDC, HGDIOBJ, ReleaseDC, SelectObject,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
@@ -30,11 +40,15 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 const WM_APP_LAYOUT: u32 = WM_APP + 1;
 const WM_APP_CLICK: u32 = WM_APP + 2;
 const WM_APP_PET_GONE: u32 = WM_APP + 3;
+const WM_APP_EVENT: u32 = WM_APP + 4;
+const WM_APP_PROCS: u32 = WM_APP + 5;
 const TIMER_ANIM: usize = 1;
 const ANIM_MS: u32 = 100;
 const LAYOUT_POLL: Duration = Duration::from_millis(1500);
+const PROCS_POLL: Duration = Duration::from_secs(3);
+const FAST_REMIND_MS: u64 = 20_000;
 /// Pet height as a share of the taskbar height.
-const PET_HEIGHT_SHARE: f32 = 0.55;
+const PET_HEIGHT_SHARE: f32 = 0.6;
 
 static CONTROLLER: AtomicUsize = AtomicUsize::new(0);
 
@@ -49,13 +63,12 @@ struct Pet {
     hwnd: HWND,
     tray: usize,
     embedded: bool,
-    zone: Span,
-    taskbar: Rect,
     scale: i32,
     surface: Option<Surface>,
+    home: i32,
     x: i32,
     dir: i32,
-    last: Option<(Frame, i32)>,
+    last: Option<(Frame, i32, bool)>,
 }
 
 struct Surface {
@@ -79,10 +92,13 @@ impl Drop for Surface {
 
 struct App {
     side: Side,
-    walking: bool,
     tick: u32,
     pet: Option<Pet>,
     layout: Option<Layout>,
+    store: Store,
+    claude_running: bool,
+    remind_ms: u64,
+    last_mascot: Option<Mascot>,
 }
 
 thread_local! {
@@ -90,7 +106,31 @@ thread_local! {
 }
 
 fn main() {
-    let side = parse_side();
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--install-hooks" || a == "--uninstall-hooks") {
+        std::process::exit(run_hooks_command(&args));
+    }
+
+    // One pet per user session.
+    let mutex_name = wide("Local\\ClawdyPet");
+    unsafe {
+        CreateMutexW(null(), 1, mutex_name.as_ptr());
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            eprintln!("Clawdy is already running");
+            return;
+        }
+    }
+
+    let side = match arg_value(&args, "--side") {
+        Some(s) if s.eq_ignore_ascii_case("left") => Side::Left,
+        _ => Side::Right,
+    };
+    let remind_ms = if args.iter().any(|a| a == "--fast-reminders") {
+        FAST_REMIND_MS
+    } else {
+        sessions::REMIND_INTERVAL_MS
+    };
+
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
@@ -107,7 +147,7 @@ fn main() {
 
         wc.lpfnWndProc = Some(pet_proc);
         wc.lpszClassName = pet_class.as_ptr();
-        wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
+        wc.hCursor = LoadCursorW(null_mut(), IDC_HAND);
         RegisterClassExW(&wc);
     }
 
@@ -134,12 +174,23 @@ fn main() {
     CONTROLLER.store(controller as usize, Ordering::SeqCst);
 
     APP.with(|app| {
-        *app.borrow_mut() = Some(App { side, walking: false, tick: 0, pet: None, layout: None })
+        *app.borrow_mut() = Some(App {
+            side,
+            tick: 0,
+            pet: None,
+            layout: None,
+            store: Store::default(),
+            claude_running: procs::snapshot().claude_running,
+            remind_ms,
+            last_mascot: None,
+        })
     });
 
     unsafe { SetTimer(controller, TIMER_ANIM, ANIM_MS, None) };
-    let controller_addr = controller as usize;
-    std::thread::spawn(move || layout_worker(controller_addr));
+    let target = controller as usize;
+    std::thread::spawn(move || layout_worker(target));
+    std::thread::spawn(move || ipc::serve(target, WM_APP_EVENT));
+    eprintln!("listening on {}", ipc::pipe_name());
 
     let mut msg: MSG = unsafe { std::mem::zeroed() };
     while unsafe { GetMessageW(&mut msg, null_mut(), 0, 0) } > 0 {
@@ -150,15 +201,44 @@ fn main() {
     }
 }
 
-fn parse_side() -> Side {
-    let args: Vec<String> = std::env::args().collect();
-    match args.iter().position(|a| a == "--side").and_then(|i| args.get(i + 1)) {
-        Some(s) if s.eq_ignore_ascii_case("left") => Side::Left,
-        _ => Side::Right,
+fn arg_value<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(String::as_str)
+}
+
+/// `--install-hooks` / `--uninstall-hooks`: used by the installer and for development.
+fn run_hooks_command(args: &[String]) -> i32 {
+    let settings = arg_value(args, "--settings")
+        .map(PathBuf::from)
+        .or_else(hooks_install::default_settings_path);
+    let Some(settings) = settings else {
+        eprintln!("cannot find the user profile");
+        return 2;
+    };
+    let command = if args.iter().any(|a| a == "--install-hooks") {
+        let helper = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|d| d.join("clawdy-hook.exe")));
+        let Some(helper) = helper.filter(|h| h.is_file()) else {
+            eprintln!("clawdy-hook.exe not found next to clawdy.exe");
+            return 2;
+        };
+        Some(hooks_install::hook_command(&helper))
+    } else {
+        None
+    };
+    match hooks_install::apply_to_file(&settings, command.as_deref()) {
+        Ok(changed) => {
+            eprintln!("{}: {}", settings.display(), if changed { "updated" } else { "no change" });
+            0
+        }
+        Err(e) => {
+            eprintln!("{}: {e}", settings.display());
+            1
+        }
     }
 }
 
-/// Polls the taskbar layout on a COM (MTA) worker thread and posts it to the controller.
+/// Polls the taskbar layout and the process list on a COM (MTA) worker thread.
 fn layout_worker(controller: usize) {
     use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
     if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
@@ -173,6 +253,7 @@ fn layout_worker(controller: usize) {
         }
     };
     let class = wide("Shell_TrayWnd");
+    let mut last_procs = Instant::now() - PROCS_POLL;
     loop {
         let tray = unsafe { FindWindowW(class.as_ptr(), null()) };
         if !tray.is_null() {
@@ -181,20 +262,34 @@ fn layout_worker(controller: usize) {
             let rect = Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
             match probe.layout(tray as usize, rect) {
                 Ok(layout) => {
-                    let boxed = Box::into_raw(Box::new(layout));
-                    let ok = unsafe {
-                        PostMessageW(controller as HWND, WM_APP_LAYOUT, 0, boxed as LPARAM)
-                    };
-                    if ok == 0 {
-                        drop(unsafe { Box::from_raw(boxed) });
+                    if !post_boxed(controller, WM_APP_LAYOUT, layout) {
                         return; // controller is gone
                     }
                 }
                 Err(e) => eprintln!("taskbar read failed: {e}"),
             }
         }
+        if last_procs.elapsed() >= PROCS_POLL {
+            last_procs = Instant::now();
+            if !post_boxed(controller, WM_APP_PROCS, procs::snapshot()) {
+                return;
+            }
+        }
         std::thread::sleep(LAYOUT_POLL);
     }
+}
+
+fn post_boxed<T>(target: usize, msg: u32, value: T) -> bool {
+    let boxed = Box::into_raw(Box::new(value));
+    if unsafe { PostMessageW(target as HWND, msg, 0, boxed as LPARAM) } == 0 {
+        drop(unsafe { Box::from_raw(boxed) });
+        return false;
+    }
+    true
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
 unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -204,12 +299,28 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             with_app(|app| app.apply_layout(layout));
             0
         }
+        WM_APP_EVENT => {
+            let event = *unsafe { Box::from_raw(lp as *mut Event) };
+            with_app(|app| {
+                eprintln!("event {} from {} ({})", event.event, event.host, event.session_id);
+                app.store.apply(&event);
+            });
+            0
+        }
+        WM_APP_PROCS => {
+            let snap = *unsafe { Box::from_raw(lp as *mut procs::Snapshot) };
+            with_app(|app| {
+                app.claude_running = snap.claude_running;
+                app.store.retain_alive(|pid| snap.pids.contains(&pid));
+            });
+            0
+        }
         WM_TIMER if wp == TIMER_ANIM => {
             with_app(|app| app.tick());
             0
         }
         WM_APP_CLICK => {
-            with_app(|app| app.walking = !app.walking);
+            with_app(|app| app.print_waiting());
             0
         }
         WM_APP_PET_GONE => {
@@ -308,27 +419,60 @@ impl App {
 
     fn tick(&mut self) {
         self.tick = self.tick.wrapping_add(1);
-        let walking = self.walking;
         let tick = self.tick;
+        let mascot = self.store.mascot(self.claude_running);
+        if self.last_mascot != Some(mascot) {
+            eprintln!("mascot: {mascot:?}");
+            self.last_mascot = Some(mascot);
+        }
         let Some(pet) = self.pet.as_mut() else { return };
 
-        let frame = if walking {
-            let max_x = pet.surface.as_ref().map_or(0, |s| s.w) - sprite::W as i32 * pet.scale;
-            pet.x += pet.dir * pet.scale;
-            if pet.x <= 0 {
-                pet.x = 0;
-                pet.dir = 1;
-            } else if pet.x >= max_x {
-                pet.x = max_x.max(0);
-                pet.dir = -1;
+        let standing = if tick % 40 < 2 { Frame::Blink } else { Frame::Stand };
+        let frame = match mascot {
+            Mascot::Sleeping => {
+                pet.go_home();
+                if (tick / 10) % 2 == 0 { Frame::SleepA } else { Frame::SleepB }
             }
-            if (tick / 2) % 2 == 0 { Frame::WalkA } else { Frame::WalkB }
-        } else if tick % 40 < 2 {
-            Frame::Blink
-        } else {
-            Frame::Stand
+            Mascot::Idle => {
+                pet.go_home();
+                standing
+            }
+            Mascot::Working => {
+                pet.go_home();
+                if (tick / 2) % 2 == 0 { Frame::TypeA } else { Frame::TypeB }
+            }
+            Mascot::Waiting { since } | Mascot::Attention { since } => {
+                let attention = matches!(mascot, Mascot::Attention { .. });
+                let r = sessions::reminder_every(now_ms(), since, attention, self.remind_ms);
+                if r.bubble {
+                    // TODO(next): show the speech bubble window above the pet.
+                    if (tick / 4) % 2 == 0 { Frame::Wave } else { Frame::Stand }
+                } else if r.walking {
+                    pet.walk_step();
+                    if (tick / 2) % 2 == 0 { Frame::WalkA } else { Frame::WalkB }
+                } else {
+                    standing
+                }
+            }
         };
         pet.render(frame);
+    }
+
+    fn print_waiting(&self) {
+        let now = now_ms();
+        let waiting = self.store.waiting();
+        if waiting.is_empty() {
+            eprintln!("click: nothing is waiting");
+        }
+        for s in waiting {
+            eprintln!(
+                "click: {} [{}] waiting {} min ({:?})",
+                s.title(),
+                s.host,
+                now.saturating_sub(s.since) / 60_000,
+                s.state
+            );
+        }
     }
 }
 
@@ -372,18 +516,7 @@ impl Pet {
         };
         eprintln!("pet window created, embedded in taskbar: {embedded}");
 
-        Some(Pet {
-            hwnd,
-            tray,
-            embedded,
-            zone: Span { left: 0, right: 0 },
-            taskbar: Rect { left: 0, top: 0, right: 0, bottom: 0 },
-            scale: 1,
-            surface: None,
-            x: 0,
-            dir: 1,
-            last: None,
-        })
+        Some(Pet { hwnd, tray, embedded, scale: 1, surface: None, home: 0, x: 0, dir: -1, last: None })
     }
 
     fn place(&mut self, zone: Span, taskbar: Rect, side: Side) {
@@ -393,16 +526,15 @@ impl Pet {
         let pet_w = sprite::W as i32 * scale;
         let resized = self.surface.as_ref().is_none_or(|s| s.w != w || s.h != h);
 
-        self.zone = zone;
-        self.taskbar = taskbar;
         self.scale = scale;
+        // Home: next to the tray on the right side, at the far edge on the left side.
+        self.home = match side {
+            Side::Right => (w - pet_w).max(0),
+            Side::Left => 0,
+        };
         if resized {
             self.surface = Surface::new(w, h);
-            // Home position: next to the tray on the right, at the far edge on the left.
-            self.x = match side {
-                Side::Right => (w - pet_w).max(0),
-                Side::Left => 0,
-            };
+            self.x = self.home;
         }
         self.x = self.x.clamp(0, (w - pet_w).max(0));
         self.last = None;
@@ -433,16 +565,43 @@ impl Pet {
         }
     }
 
+    fn max_x(&self) -> i32 {
+        (self.surface.as_ref().map_or(0, |s| s.w) - sprite::W as i32 * self.scale).max(0)
+    }
+
+    fn walk_step(&mut self) {
+        self.x += self.dir * self.scale;
+        if self.x <= 0 {
+            self.x = 0;
+            self.dir = 1;
+        } else if self.x >= self.max_x() {
+            self.x = self.max_x();
+            self.dir = -1;
+        }
+    }
+
+    /// Walks back home at walking speed instead of jumping.
+    fn go_home(&mut self) {
+        let step = self.scale.max(1) * 2;
+        if (self.x - self.home).abs() <= step {
+            self.x = self.home;
+        } else {
+            self.dir = (self.home - self.x).signum();
+            self.x += self.dir * step;
+        }
+    }
+
     fn render(&mut self, frame: Frame) {
-        if self.last == Some((frame, self.x)) {
-            return; // nothing changed: no redraw, no GPU/CPU work
+        let flip = self.dir > 0;
+        if self.last == Some((frame, self.x, flip)) {
+            return; // nothing changed: no redraw
         }
         let Some(s) = self.surface.as_ref() else { return };
         let buf = unsafe { std::slice::from_raw_parts_mut(s.bits, (s.w * s.h) as usize) };
         buf.fill(0);
         let pet_h = sprite::H as i32 * self.scale;
         let y = (s.h - pet_h) / 2;
-        sprite::draw(buf, s.w as usize, frame, self.x, y, self.scale, self.dir < 0);
+        sprite::draw(buf, s.w as usize, frame, self.x, y, self.scale, flip);
 
         let size = SIZE { cx: s.w, cy: s.h };
         let src = POINT { x: 0, y: 0 };
@@ -458,7 +617,7 @@ impl Pet {
         if ok == 0 {
             eprintln!("UpdateLayeredWindow failed: {}", std::io::Error::last_os_error());
         }
-        self.last = Some((frame, self.x));
+        self.last = Some((frame, self.x, flip));
     }
 }
 
