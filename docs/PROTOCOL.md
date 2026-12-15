@@ -1,0 +1,143 @@
+# Clawdy event protocol (v1)
+
+The contract shared by the Windows app (Rust) and the macOS app (Swift).
+Both platforms MUST follow this document; change it first, then the code.
+
+## 1. Where the events come from
+
+Clawdy registers **Claude Code hooks** in the user's `~/.claude/settings.json`
+(on Windows `%USERPROFILE%\.claude\settings.json`). Claude Code runs these hooks in
+every host that uses it: the terminal CLI, the VS Code extension and the **Code** tab of
+Claude Desktop.
+
+Each hook runs the small helper binary `clawdy-hook` (Windows: `clawdy-hook.exe`,
+macOS: `Clawdy.app/Contents/MacOS/clawdy-hook`). It reads the hook's JSON on stdin and
+forwards one event line to the running Clawdy app.
+
+### Registered events
+
+| Claude Code event | Matcher | Meaning for Clawdy |
+|---|---|---|
+| `SessionStart` | — | session appears (state `idle`) |
+| `UserPromptSubmit` | — | → `working` |
+| `PreToolUse`, `PostToolUse`, `PostToolUseFailure` | `*` | still `working` (heartbeat) |
+| `SubagentStart`, `SubagentStop`, `PreCompact` | — | still `working` |
+| `PermissionRequest` | `*` | → `attention` (Claude needs an approval) |
+| `Notification` | — | `notification_type` = `permission_prompt` / `elicitation_dialog` → `attention`; other types ignored |
+| `Stop` | — | → `waiting` (Claude finished and waits for the user); start the waiting clock |
+| `StopFailure` | — | → `waiting` |
+| `SessionEnd` | — | session removed |
+
+`idle_prompt` notifications are ignored: they repeat `Stop` about 60 s later.
+
+### settings.json entry (written by the installer / first run)
+
+```json
+{
+  "hooks": {
+    "Stop": [
+      { "hooks": [ { "type": "command", "command": "\"C:\\Users\\me\\AppData\\Local\\Programs\\Clawdy\\clawdy-hook.exe\"", "async": true, "timeout": 5 } ] }
+    ]
+  }
+}
+```
+
+Rules for editing `settings.json` (both platforms):
+- **Merge, never overwrite.** Users have their own hooks. Parse JSON, add ours, keep everything else
+  (keep key order, 2-space indent).
+- Our entries are recognised **only** by the command containing `clawdy-hook`. Re-running the
+  installer replaces our entries (no duplicates); uninstall removes only them.
+- Write a backup `settings.json.clawdy-bak` before the first change.
+- If `~/.claude` does not exist yet, do nothing and retry when it appears (the app watches for it).
+- If the file is not valid JSON, do not touch it; show a notice in Settings.
+
+## 2. Helper → app message
+
+One UTF-8 JSON object per line, terminated by `\n`. Unknown fields must be ignored.
+
+```json
+{
+  "v": 1,
+  "event": "Stop",
+  "session_id": "6f1c…",
+  "cwd": "D:\\Work\\Projects\\foo",
+  "transcript_path": "C:\\Users\\me\\.claude\\projects\\…\\6f1c….jsonl",
+  "notification_type": null,
+  "tool_name": null,
+  "host": "cli",
+  "claude_pid": 12345,
+  "term": { "wt_session": "…", "term_program": null, "term_session_id": null, "tmux_pane": null },
+  "ts": 1765843200000
+}
+```
+
+| Field | Source |
+|---|---|
+| `event`, `session_id`, `cwd`, `transcript_path`, `notification_type`, `tool_name` | copied from the hook stdin JSON (`hook_event_name` → `event`) |
+| `host` | from the ancestor processes of the helper: Claude Desktop → `desktop-code`; VS Code → `vscode`; otherwise `cli` |
+| `claude_pid` | the nearest ancestor `claude` process: used to drop the session when the process dies and to find its terminal window |
+| `term` | env vars that identify the terminal tab: Windows `WT_SESSION`; macOS `TERM_PROGRAM`, `TERM_SESSION_ID`, `ITERM_SESSION_ID`; any `TMUX_PANE` |
+| `ts` | Unix time, milliseconds |
+
+Never forward prompt text, tool input or tool output. Privacy: only the fields above.
+
+## 3. Transport
+
+| Platform | Endpoint |
+|---|---|
+| Windows | named pipe `\\.\pipe\clawdy-<USERNAME>` (byte mode; the app is the server) |
+| macOS | Unix domain socket `/tmp/clawdy-<uid>.sock` (stream) |
+
+Helper rules — **the helper must never slow Claude Code down or change its behaviour**:
+- Connect timeout 200 ms. If the app is not running or the write fails, exit silently.
+- **Always exit 0. Never write to stdout or stderr** (Claude Code feeds some hook stdout into the conversation).
+- No network, no files, no config reads. Target run time < 20 ms.
+
+## 4. Session model in the app
+
+```
+idle ──UserPromptSubmit──▶ working ──Stop──▶ waiting ──UserPromptSubmit──▶ working
+  ▲                          │  ▲               │
+  │                          ▼  │               ▼
+  └──────────── SessionEnd / process gone ◀── attention (PermissionRequest / Notification)
+```
+
+- `waiting_since` = `ts` of the `Stop` (or of the first `attention` event). Shown as "waiting 5 min".
+- A session is dropped on `SessionEnd`, or when `claude_pid` no longer exists (check every 10 s).
+- The app keeps sessions in memory only.
+
+## 5. Mascot state (aggregate)
+
+Priority: `attention` > `working` > `waiting` > `idle` > `sleeping`.
+
+| Mascot state | Condition |
+|---|---|
+| `sleeping` | no Claude process running at all (CLI or Desktop) |
+| `idle` | Claude running, no session working or waiting |
+| `working` | any session `working` |
+| `waiting` | any session `waiting`, none working |
+| `attention` | any session `attention` |
+
+Reminder cycle in `waiting` / `attention` (constants shared by both platforms):
+
+| Constant | Value |
+|---|---|
+| `REMIND_INTERVAL` | 5 min |
+| First reminder | at `waiting_since + REMIND_INTERVAL`: wave + bubble |
+| After the first reminder | **walks left↔right** inside its free area; every `REMIND_INTERVAL` stops, waves, shows the bubble, walks on |
+| Bubble visible for | 8 s |
+| `attention` | bubble shown immediately, then the same cycle |
+| Stop walking | when no session is `waiting`/`attention` |
+
+## 6. Claude Desktop chats and Design (not Claude Code)
+
+Claude Desktop does not expose chat state to other apps (its web content is not in the
+accessibility tree unless a screen reader is on). Planned sources:
+- **Windows:** Claude Desktop toast notifications ("Task complete", "Questions", "Permission
+  requests") via `UserNotificationListener` (needs package identity + one-time user consent).
+  Each toast becomes a session with `host = "desktop-chat"`, title from the toast text.
+- **macOS:** to be investigated (Notification Center has no public read API; see docs/macos.md).
+- Fallback on both: Claude Desktop process activity → aggregate `working` only.
+
+Opening: `claude://claude.ai/chat/{conversation-id}` when the id is known, otherwise just
+activate the Claude Desktop window.
