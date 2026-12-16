@@ -22,6 +22,7 @@ mod scenes;
 mod sessions;
 mod settings;
 mod taskbar;
+mod update;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -57,6 +58,10 @@ const WM_APP_PROCS: u32 = WM_APP + 5;
 const WM_APP_MENU: u32 = WM_APP + 6;
 const WM_APP_DESKTOP_SEEN: u32 = WM_APP + 7;
 const WM_APP_MENU_CMD: u32 = WM_APP + 8;
+const WM_APP_UPDATE: u32 = WM_APP + 9;
+const ID_UPDATE: usize = 104;
+/// Update checks: right after the start, then every 24 h (PROTOCOL §7).
+const UPDATE_EVERY_MS: u64 = 24 * 60 * 60 * 1000;
 const ID_THEME_DEFAULT: usize = 120;
 const ID_THEME_NEWYEAR: usize = 121;
 const ID_THEME_AUTO: usize = 122;
@@ -133,6 +138,7 @@ struct App {
     /// Centres of the taskbar icons along the taskbar, relative to the pet's window (see
     /// `Bounds::icons`); updated with the layout.
     icons: Rc<[i32]>,
+    update: Updates,
     next_hat_fall: u64,
     /// Snowflakes: x, y (pixels in the pet window), fall speed (px/s).
     snow: Vec<(f32, f32, f32)>,
@@ -265,6 +271,10 @@ fn main() {
             compact: false,
             guest: None,
             icons: Rc::from([]),
+            update: Updates {
+                next_check: now_ms(),
+                ..Updates::default()
+            },
             next_hat_fall: now_ms() + 180_000,
             snow: Vec::new(),
             snow_at: 0,
@@ -325,17 +335,44 @@ fn arg_value<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
 
 /// Claude Code installed after Clawdy: when Claude starts and `~/.claude/settings.json` has no
 /// Clawdy hooks yet, add them (PROTOCOL §1). Only for an installed copy, never a dev build.
+/// The installed app, not a development build run from `target\` (no hooks, no updates).
+fn installed_copy() -> bool {
+    std::env::current_exe().is_ok_and(|exe| {
+        !exe.to_string_lossy()
+            .to_ascii_lowercase()
+            .contains("\\target\\")
+    })
+}
+
+/// Update state (PROTOCOL §7).
+#[derive(Default)]
+struct Updates {
+    /// A check or a download is running.
+    busy: bool,
+    /// A newer release found by the last check.
+    available: Option<update::Release>,
+    next_check: u64,
+}
+
+/// What an update worker thread reports.
+enum UpdateNews {
+    Checked {
+        manual: bool,
+        result: Result<Option<update::Release>, String>,
+    },
+    Downloaded {
+        manual: bool,
+        result: Result<PathBuf, String>,
+    },
+}
+
 fn ensure_hooks() {
+    if !installed_copy() {
+        return;
+    }
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
-    if exe
-        .to_string_lossy()
-        .to_ascii_lowercase()
-        .contains("\\target\\")
-    {
-        return;
-    }
     let Some(settings) = hooks_install::default_settings_path() else {
         return;
     };
@@ -599,6 +636,11 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             }
             unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
         }
+        WM_APP_UPDATE => {
+            let news = *unsafe { Box::from_raw(lp as *mut UpdateNews) };
+            with_app(|app| app.on_update(news));
+            0
+        }
         WM_APP_PET_GONE => {
             // Explorer restarted (our child window died with the old taskbar) or a re-embed.
             with_app(|app| {
@@ -791,6 +833,102 @@ impl App {
             .collect();
     }
 
+    /// Asks GitHub for a newer release on a worker thread; the answer comes as WM_APP_UPDATE.
+    fn check_updates(&mut self, manual: bool) {
+        if self.update.busy {
+            return;
+        }
+        self.update.busy = true;
+        let controller = CONTROLLER.load(Ordering::SeqCst);
+        std::thread::spawn(move || {
+            post_boxed(
+                controller,
+                WM_APP_UPDATE,
+                UpdateNews::Checked {
+                    manual,
+                    result: update::check(),
+                },
+            );
+        });
+    }
+
+    /// Downloads and runs the installer of `release` (only for an installed copy).
+    fn install_update(&mut self, release: update::Release, manual: bool) {
+        if self.update.busy {
+            return;
+        }
+        if !installed_copy() {
+            eprintln!(
+                "update {}: not installing a development build",
+                release.version
+            );
+            return;
+        }
+        self.update.busy = true;
+        let controller = CONTROLLER.load(Ordering::SeqCst);
+        std::thread::spawn(move || {
+            post_boxed(
+                controller,
+                WM_APP_UPDATE,
+                UpdateNews::Downloaded {
+                    manual,
+                    result: update::download(&release),
+                },
+            );
+        });
+    }
+
+    fn on_update(&mut self, news: UpdateNews) {
+        self.update.busy = false;
+        let now = now_ms();
+        match news {
+            UpdateNews::Checked { manual, result } => match result {
+                Ok(Some(release)) => {
+                    eprintln!("update: {} is available", release.version);
+                    self.update.available = Some(release.clone());
+                    if manual {
+                        let text = self
+                            .i18n
+                            .f("bubble.update.available", &[("version", release.version)]);
+                        self.show_bubble(text, now);
+                    } else {
+                        self.install_update(release, false);
+                    }
+                }
+                Ok(None) => {
+                    self.update.available = None;
+                    if manual {
+                        self.show_bubble(self.i18n.t("bubble.update.latest"), now);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("update check failed: {e}");
+                    if manual {
+                        self.show_bubble(self.i18n.t("bubble.update.failed"), now);
+                    }
+                }
+            },
+            UpdateNews::Downloaded { manual, result } => {
+                match result.and_then(|file| {
+                    update::install(&file, settings::autostart_enabled()).map(|()| file)
+                }) {
+                    Ok(file) => {
+                        // the installer stops this app and starts the new version
+                        eprintln!("update: running {}", file.display());
+                        let controller = CONTROLLER.load(Ordering::SeqCst) as HWND;
+                        unsafe { PostMessageW(controller, WM_CLOSE, 0, 0) };
+                    }
+                    Err(e) => {
+                        eprintln!("update failed: {e}");
+                        if manual {
+                            self.show_bubble(self.i18n.t("bubble.update.failed"), now);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Removes the second pet's window (the pet window went away or the scene was dropped).
     fn drop_guest(&mut self) {
         if let Some(g) = self.guest.take() {
@@ -968,19 +1106,20 @@ impl App {
             self.show_bubble(text, now);
         }
 
+        if now >= self.update.next_check {
+            self.update.next_check = now + UPDATE_EVERY_MS;
+            if installed_copy() {
+                self.check_updates(false);
+            }
+        }
+
         if self.new_year && base == Base::Idle && now >= self.next_hat_fall {
             self.player.request(Shot::HatFall);
             // next time in 3-6 minutes
             self.next_hat_fall = now + 180_000 + (now.wrapping_mul(2654435761) % 180_000);
         }
-        let snowing = self.new_year
-            && matches!(
-                base,
-                Base::Idle
-                    | Base::Sleep
-                    | Base::Waiting(behavior::Phase::Sleep)
-                    | Base::Attention(behavior::Phase::Sleep)
-            );
+        // New Year: it snows all the time, whatever the pet does (PROTOCOL §5.5)
+        let snowing = self.new_year;
         let snow_moved = self.step_snow(now, snowing);
 
         let Some(b) = self.bounds() else { return };
@@ -1574,6 +1713,16 @@ fn show_menu(controller: HWND) {
                 settings::autostart_enabled(),
                 true,
             ),
+            match (&app.update.available, app.update.busy) {
+                (_, true) => choice(ID_UPDATE, i.t("menu.update.checking"), false, false),
+                (Some(r), _) => choice(
+                    ID_UPDATE,
+                    i.f("menu.update.install", &[("version", r.version.clone())]),
+                    false,
+                    true,
+                ),
+                (None, _) => choice(ID_UPDATE, i.t("menu.update.check"), false, true),
+            },
             choice(ID_QUIT, i.t("menu.quit"), false, true),
         ]);
         scale = app.scale();
@@ -1590,6 +1739,10 @@ fn handle_menu(controller: HWND, cmd: usize) {
             PostMessageW(controller, WM_CLOSE, 0, 0);
         },
         ID_AUTOSTART => settings::set_autostart(!settings::autostart_enabled()),
+        ID_UPDATE => with_app(|app| match app.update.available.clone() {
+            Some(release) => app.install_update(release, true),
+            None => app.check_updates(true),
+        }),
         ID_SIDE_LEFT | ID_SIDE_RIGHT => with_app(|app| {
             let side = if cmd == ID_SIDE_LEFT {
                 Side::Left

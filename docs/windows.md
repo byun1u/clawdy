@@ -143,3 +143,17 @@ Synthetic `PostMessage` clicks do not grant foreground rights, so test the popup
 `SetParent(pet, Shell_TrayWnd)` with `WS_CHILD` and `WS_EX_LAYERED`. Layered child windows need the
 Windows 8+ `supportedOS` entry in the app manifest (embedded by `build.rs`). If embedding fails, the
 pet becomes a `WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` popup at the same screen position.
+
+## Updates (PROTOCOL §7)
+`update.rs`: WinHTTP GET `api.github.com/repos/byun1u/clawdy/releases/latest` (system proxy, 10–30 s
+timeouts, user agent `Clawdy/<version>`), `serde_json` for the answer; a 404 (no release yet) is "up to
+date". The asset `Clawdy-Setup-X.Y.Z.exe` is downloaded to `%TEMP%` (redirect to GitHub's file host
+followed), its size and the `sha256:` digest GitHub publishes for release assets are checked with
+BCrypt, then it runs with `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LAUNCH=1 /MERGETASKS=[!]autostart`:
+the installer stops the app (`taskkill`), keeps the autostart value as the user has it, merges the
+hooks and starts the new version (`[Run]` entry with `Check: LaunchAfterUpdate`). Development builds
+(run from `target\`) check on demand but never install. CI fails a `v*` tag that differs from the
+workspace version, otherwise the new build would keep finding itself older than the release.
+Verified 2026-12-16: real requests to GitHub (`cargo test -- --ignored`), the silent install path
+(app restarted by the installer, autostart on and off kept, hooks not duplicated), and the menu
+check ("Clawdy is up to date"). An end-to-end update needs two published releases.

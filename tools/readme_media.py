@@ -240,7 +240,10 @@ def error(clips, pal, lang):
 
 def newyear(clips, pal, lang):
     s = Scene(clips, pal, lang, snow=True)
-    s.play("idle", loops=2)
+    s.play("working_intro")
+    s.play("typing", loops=6)
+    s.play("working_outro")
+    s.play("idle")
     s.play("hat_fall")
     s.play("idle")
     s.walk_to(HOME - 50)

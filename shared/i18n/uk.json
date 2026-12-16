@@ -39,5 +39,11 @@
   "menu.position": "Розташування",
   "menu.theme": "Тема маскота",
   "settings.side.above": "Над іконками",
-  "settings.side.below": "Під іконками"
+  "settings.side.below": "Під іконками",
+  "menu.update.check": "Перевірити оновлення",
+  "menu.update.checking": "Перевіряю оновлення…",
+  "menu.update.install": "Оновити до {version}",
+  "bubble.update.available": "Доступний Clawdy {version}",
+  "bubble.update.latest": "Clawdy оновлений",
+  "bubble.update.failed": "Не вдалося перевірити оновлення"
 }

@@ -196,7 +196,8 @@ New Year uses its own atlas with the same clips, each dressed in a knitted beani
 striped scarf, plus:
 - `hat_fall`: in the idle state only, every 3–6 min (random): the beanie slides off, the pet looks
   at it, squats and puts it back on (~2.4 s).
-- snow: a few white pixels slowly falling around the pet while idle or sleeping (drawn by the app).
+- snow: a few white pixels slowly falling around the pet all the time, whatever it does (drawn
+  by the app, behind the pet).
 - in `done` the beanie flies up with the jump; asleep it covers the eyes; it never covers an arm
   raised beside the head;
 - in `knocked` the beanie flies off at the hit and lands beside the pet; the pet picks it up and
@@ -236,3 +237,23 @@ accessibility tree unless a screen reader is on). Sources:
 
 Opening: `claude://claude.ai/chat/{conversation-id}` when the id is known, otherwise just
 activate the Claude Desktop window.
+
+## 7. Updates
+The apps update themselves from the project's GitHub Releases (`releases/latest`: no drafts, no
+pre-releases). Only installed copies update; a development build never does.
+
+- **When:** right after the app starts, then every 24 h while it runs. A newer release found this
+  way is downloaded and installed at once, without asking.
+- **Menu:** "Check for updates" checks now. If a newer release exists the item becomes
+  "Update to X.Y.Z" (installs on click); a bubble says the result: "Clawdy X.Y.Z is available",
+  "Clawdy is up to date" or "Could not check for updates". While a check runs the item reads
+  "Checking for updates…" and is disabled.
+- **Version:** the release tag `vX.Y.Z` is the app's version (CI refuses a tag that differs from
+  the version in the source). Newer = higher X.Y.Z.
+- **Download:** the release asset named like the platform's installer (Windows:
+  `Clawdy-Setup-X.Y.Z.exe`) into the temp folder; its size, and its SHA-256 when GitHub publishes
+  one, must match, else nothing is installed.
+- **Install (Windows):** the installer runs silently, stops the app, keeps the user's autostart
+  choice, merges the hooks and starts the app again.
+- **Network:** one HTTPS request to `api.github.com` per check (no data about the user or Claude
+  is sent); failures are silent apart from the bubble after a manual check.

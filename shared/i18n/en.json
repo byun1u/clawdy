@@ -39,5 +39,11 @@
   "menu.position": "Position",
   "menu.theme": "Pet theme",
   "settings.side.above": "Above the icons",
-  "settings.side.below": "Below the icons"
+  "settings.side.below": "Below the icons",
+  "menu.update.check": "Check for updates",
+  "menu.update.checking": "Checking for updates…",
+  "menu.update.install": "Update to {version}",
+  "bubble.update.available": "Clawdy {version} is available",
+  "bubble.update.latest": "Clawdy is up to date",
+  "bubble.update.failed": "Could not check for updates"
 }

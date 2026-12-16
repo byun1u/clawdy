@@ -41,9 +41,9 @@ No sounds, ever.
 
 ### New Year theme 🎄
 
-<p align="center"><img src="docs/media/newyear.gif" width="510" alt="Clawdy in a knitted beanie and a striped scarf; snow falls, the beanie falls off and goes back on"></p>
+<p align="center"><img src="docs/media/newyear.gif" width="510" alt="Clawdy in a knitted beanie and a striped scarf types and walks while snow falls; the beanie falls off and goes back on"></p>
 
-From 15 December to 15 January (or any time you pick it), Clawdy wears a knitted beanie and a red-green striped scarf in every animation. Snow falls while it idles or sleeps. Every few minutes the beanie slides off its head, and Clawdy looks at it, squats and puts it back on. In a confetti jump the beanie flies up, and in sleep it slips over the eyes. When a new icon knocks Clawdy over, the beanie flies off too, and Clawdy picks it up and puts it back on.
+From 15 December to 15 January (or any time you pick it), Clawdy wears a knitted beanie and a red-green striped scarf in every animation. Snow falls around it all the time, whatever it does. Every few minutes the beanie slides off its head, and Clawdy looks at it, squats and puts it back on. In a confetti jump the beanie flies up, and in sleep it slips over the eyes. When a new icon knocks Clawdy over, the beanie flies off too, and Clawdy picks it up and puts it back on.
 
 ---
 
@@ -65,7 +65,9 @@ Click the pet again, or anywhere else, to close it.
 - **Position:** left or right of your taskbar icons (above or below them on a side taskbar)
 - **Pet theme:** Default, New Year or Automatic
 - **Language:** Automatic, Українська, English
-- **Start with the system**, **Quit**
+- **Start with the system**
+- **Check for updates** (becomes **Update to X.Y.Z** when a new version is out)
+- **Quit**
 
 The list, the menu and the bubbles follow Windows' light or dark theme.
 
@@ -112,7 +114,7 @@ On a side taskbar, when Claude needs your approval, the second Clawdy comes out 
 | Claude Desktop, **Chat** and **Design** | ⚠️ "answered, waiting for you" only, no "working" | Claude Desktop's notifications as Windows stored them (keep them on in Claude → Settings → Notifications). Opening Claude Desktop clears them from the list. |
 | Is Claude running at all | ✅ | process check |
 
-**Privacy:** Clawdy never reads your prompts, files or answers. For Claude Desktop chats it reads only the title line of Claude's own notifications, locally. The hook passes only the event name, session id, folder and process id to Clawdy on your own machine (see [PROTOCOL.md](docs/PROTOCOL.md)). Nothing leaves your computer.
+**Privacy:** Clawdy never reads your prompts, files or answers. For Claude Desktop chats it reads only the title line of Claude's own notifications, locally. The hook passes only the event name, session id, folder and process id to Clawdy on your own machine (see [PROTOCOL.md](docs/PROTOCOL.md)). None of it leaves your computer: the only thing Clawdy sends out is a daily question to GitHub, "what is the latest version?".
 
 **What the installer changes:** it adds Clawdy's hooks to `~/.claude/settings.json`. Your own hooks and settings stay as they are, a backup is saved as `settings.json.clawdy-bak`, and uninstalling removes only Clawdy's entries. If you install Claude Code later, Clawdy adds its hooks the first time Claude starts.
 
@@ -129,6 +131,8 @@ On a side taskbar, when Claude needs your approval, the second Clawdy comes out 
 3. Clawdy appears on your taskbar. Start a Claude session and watch it get to work.
 
 Uninstall it from Windows Settings → Apps like any other app: its hooks are removed from `~/.claude/settings.json`, everything else stays.
+
+**Updates are automatic.** Clawdy checks GitHub for a new release when it starts and once a day, and installs it by itself in a few seconds (your settings, hooks and "start with the system" choice stay as they are). You can also check now from the right-click menu: **Check for updates** turns into **Update to X.Y.Z** when there is one.
 
 ### macOS
 Coming after Windows. See [docs/macos.md](docs/macos.md).

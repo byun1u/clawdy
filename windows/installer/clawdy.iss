@@ -63,11 +63,18 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 ; Merge Clawdy's hooks into ~/.claude/settings.json (the user's own hooks are kept, a backup is written).
 Filename: "{app}\clawdy.exe"; Parameters: "--install-hooks"; Flags: runhidden waituntilterminated
 Filename: "{app}\clawdy.exe"; Description: "{cm:Launch}"; Flags: nowait postinstall skipifsilent
+; An automatic update (silent, /LAUNCH=1) starts the new version itself.
+Filename: "{app}\clawdy.exe"; Flags: nowait; Check: LaunchAfterUpdate
 
 [UninstallRun]
 Filename: "{app}\clawdy.exe"; Parameters: "--uninstall-hooks"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveClaudeHooks"
 
 [Code]
+function LaunchAfterUpdate(): Boolean;
+begin
+  Result := WizardSilent() and (ExpandConstant('{param:LAUNCH|0}') = '1');
+end;
+
 procedure StopClawdy();
 var
   ResultCode: Integer;
