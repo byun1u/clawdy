@@ -97,7 +97,7 @@ impl Rect {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Layout {
     /// `Shell_TrayWnd` handle (changes when Explorer restarts).
     pub tray: usize,
@@ -107,6 +107,8 @@ pub struct Layout {
     pub centered: bool,
     pub left_zone: Option<Span>,
     pub right_zone: Option<Span>,
+    /// The taskbar's buttons (Start, search, apps...) along the taskbar, tray excluded.
+    pub icons: Vec<Span>,
 }
 
 /// Zones narrower than this are treated as "no room".
@@ -251,6 +253,12 @@ fn compute(
         None
     };
 
+    let mut icons: Vec<Span> = buttons
+        .iter()
+        .copied()
+        .filter(|b| b.right <= tray_left)
+        .collect();
+    icons.sort_by_key(|b| b.left);
     Layout {
         tray,
         taskbar,
@@ -258,6 +266,7 @@ fn compute(
         centered,
         left_zone,
         right_zone,
+        icons,
     }
 }
 

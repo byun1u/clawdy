@@ -18,6 +18,7 @@ mod ipc;
 mod menu;
 mod popup;
 mod procs;
+mod scenes;
 mod sessions;
 mod settings;
 mod taskbar;
@@ -29,7 +30,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use anim::{Atlas, Bounds, PET_H, PET_W, Player, Shot};
+use anim::{Atlas, Bounds, COMPACT, FULL, Player, Shot};
 use behavior::{Base, Brain, Reminder, World};
 use bubble::Bubble;
 use gfx::Dib;
@@ -87,7 +88,16 @@ struct Pet {
     zone: Span,
     taskbar: Rect,
     edge: Edge,
-    last: Option<(&'static str, usize, i32, bool)>,
+    last: Option<(&'static str, usize, i32, bool, bool)>,
+}
+
+/// The second pet of the needs-permission scene on a vertical taskbar: its own click-through
+/// window, moved over the taskbar icons.
+struct GuestWin {
+    hwnd: HWND,
+    embedded: bool,
+    surface: Option<Dib>,
+    last: Option<(scenes::Guest, i32)>,
 }
 
 struct App {
@@ -117,6 +127,9 @@ struct App {
     relocate: bool,
     /// The New Year look is in effect (beanie, scarf, snow, the hat falling off).
     new_year: bool,
+    /// The compact pet (small and side taskbars), see `pet_size`.
+    compact: bool,
+    guest: Option<GuestWin>,
     next_hat_fall: u64,
     /// Snowflakes: x, y (pixels in the pet window), fall speed (px/s).
     snow: Vec<(f32, f32, f32)>,
@@ -235,7 +248,7 @@ fn main() {
             claude_running: procs::snapshot().claude_running,
             i18n: Rc::new(I18n::load(settings.language)),
             bubble: Bubble::new(),
-            atlas: Atlas::load(settings.theme.is_new_year()),
+            atlas: Atlas::load(settings.theme.is_new_year(), false),
             player: Player::new(side == Side::Left),
             brain: Brain::default(),
             last_base: None,
@@ -246,6 +259,8 @@ fn main() {
             paused: false,
             relocate: true,
             new_year: settings.theme.is_new_year(),
+            compact: false,
+            guest: None,
             next_hat_fall: now_ms() + 180_000,
             snow: Vec::new(),
             snow_at: 0,
@@ -583,7 +598,11 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
         WM_APP_PET_GONE => {
             // Explorer restarted (our child window died with the old taskbar) or a re-embed.
             with_app(|app| {
+                if app.guest.as_ref().is_some_and(|g| g.hwnd as usize == wp) {
+                    app.guest = None; // died with the taskbar
+                }
                 if app.pet.as_ref().is_some_and(|p| p.hwnd as usize == wp) {
+                    app.drop_guest();
                     app.pet = None;
                     app.layout = None;
                 }
@@ -594,6 +613,7 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             popup::close();
             with_app(|app| {
                 app.bubble = None;
+                app.drop_guest();
                 if let Some(pet) = app.pet.take() {
                     unsafe { DestroyWindow(pet.hwnd) };
                 }
@@ -656,10 +676,12 @@ fn with_app(f: impl FnOnce(&mut App)) {
 
 impl App {
     fn apply_layout(&mut self, layout: Layout) {
-        if self.layout == Some(layout) && self.pet.is_some() {
+        if self.layout.as_ref() == Some(&layout) && self.pet.is_some() {
             return;
         }
-        self.layout = Some(layout);
+        let previous_icons = self.layout.as_ref().map(|l| l.icons.len());
+        self.layout = Some(layout.clone());
+        let previous_side = self.placed_side;
 
         // "Left" exists only with centered icons; otherwise fall back to the right zone.
         let (zone, placed) = match (self.side, layout.left_zone) {
@@ -683,6 +705,7 @@ impl App {
             layout.centered, layout.left_zone, layout.right_zone, zone
         );
         let Some(zone) = zone else {
+            self.drop_guest();
             if let Some(pet) = self.pet.take() {
                 unsafe { DestroyWindow(pet.hwnd) };
             }
@@ -691,18 +714,76 @@ impl App {
 
         let same_tray = self.pet.as_ref().is_some_and(|p| p.tray == layout.tray);
         if !same_tray {
+            self.drop_guest();
             if let Some(old) = self.pet.take() {
                 unsafe { DestroyWindow(old.hwnd) };
             }
-            self.pet = Pet::create(layout.tray);
+            self.pet = Pet::create(layout.tray, false).map(|(hwnd, embedded)| Pet {
+                hwnd,
+                tray: layout.tray,
+                embedded,
+                scale: 1,
+                surface: None,
+                zone: Span { left: 0, right: 0 },
+                taskbar: layout.taskbar,
+                edge: layout.edge,
+                last: None,
+            });
         }
-        let mut scale = self.pixel_scale();
-        if !layout.edge.horizontal() {
-            // a side taskbar is about as wide as the frame at 100 %: never draw wider than it
-            scale = scale.min((layout.taskbar.width() / PET_W).max(1));
+        // the biggest pet that fits the taskbar's thickness
+        let horizontal = layout.edge.horizontal();
+        let thickness = if horizontal {
+            layout.taskbar.height()
+        } else {
+            layout.taskbar.width()
+        };
+        let (compact, scale) = pet_size(thickness, horizontal, self.pixel_scale());
+        if compact != self.compact {
+            self.compact = compact;
+            self.atlas = Atlas::load(self.new_year, compact);
+            self.relocate = true;
         }
-        if let Some(pet) = self.pet.as_mut() {
-            pet.place(zone, layout.taskbar, layout.edge, scale);
+        let geometry_changed = self
+            .pet
+            .as_ref()
+            .is_some_and(|p| p.edge != layout.edge || p.scale != scale);
+        if geometry_changed || self.relocate {
+            // a scene on the old geometry cannot go on
+            self.drop_guest();
+            let b = Bounds::default();
+            self.player.cancel_script(now_ms(), &b);
+        }
+        let more_icons = previous_icons.is_some_and(|n| layout.icons.len() > n);
+        let Some(pet) = self.pet.as_mut() else { return };
+
+        // Keep the pet where it is on the screen; when a new taskbar icon now covers it, the
+        // icon knocks it away (PROTOCOL §5.4).
+        let unchanged = same_tray
+            && pet.edge == layout.edge
+            && pet.scale == scale
+            && placed == previous_side
+            && !self.relocate;
+        if unchanged {
+            let len = if horizontal {
+                self.atlas.fw
+            } else {
+                self.atlas.fh
+            } * scale;
+            let start = pet.zone.left + self.player.x;
+            let dir = knock_dir(pet.zone, zone, start, len);
+            self.player.x = start - zone.left;
+            if dir != 0 && more_icons && !self.paused {
+                eprintln!("knocked away by a taskbar icon ({dir})");
+                self.player.knock(dir, now_ms());
+            }
+        }
+        pet.place(zone, layout.taskbar, layout.edge, scale);
+    }
+
+    /// Removes the second pet's window (the pet window went away or the scene was dropped).
+    fn drop_guest(&mut self) {
+        if let Some(g) = self.guest.take() {
+            unsafe { DestroyWindow(g.hwnd) };
         }
     }
 
@@ -710,6 +791,7 @@ impl App {
     fn scale(&self) -> f32 {
         let dpi = self
             .layout
+            .as_ref()
             .map_or(96, |l| unsafe { GetDpiForWindow(l.tray as HWND) });
         if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 }
     }
@@ -721,19 +803,29 @@ impl App {
 
     fn bounds(&self) -> Option<Bounds> {
         let pet = self.pet.as_ref()?;
-        let w = pet.surface.as_ref()?.w;
+        let surface = pet.surface.as_ref()?;
         let scale = pet.scale;
         if !pet.edge.horizontal() {
-            // A vertical taskbar is narrower than the frame: the pet stands centred, no walking.
-            let home = (w - PET_W * scale) / 2;
+            // A vertical taskbar: positions run down the zone; it stands at the bottom of it and
+            // hops up and down. The taskbar icons are where the second pet comes from.
+            let max = (surface.h - self.atlas.fh * scale).max(0);
+            let icons = self.layout.as_ref().map_or(vec![], |l| {
+                l.icons
+                    .iter()
+                    .map(|i| (i.left + i.right) / 2 - pet.zone.left)
+                    .collect()
+            });
             return Some(Bounds {
-                min_x: home,
-                max_x: home,
-                home,
+                min_x: 0,
+                max_x: max,
+                home: max,
                 scale,
+                vertical: true,
+                icons,
+                glyph: (12.0 * self.scale()).round() as i32,
             });
         }
-        let max_x = (w - PET_W * scale).max(0);
+        let max_x = (surface.w - self.atlas.fw * scale).max(0);
         let home = if self.placed_side == Side::Right {
             max_x
         } else {
@@ -744,6 +836,7 @@ impl App {
             max_x,
             home,
             scale,
+            ..Bounds::default()
         })
     }
 
@@ -799,7 +892,7 @@ impl App {
         let ny = self.settings.theme.is_new_year();
         if ny != self.new_year {
             self.new_year = ny;
-            self.atlas = Atlas::load(ny);
+            self.atlas = Atlas::load(ny, self.compact);
             if let Some(pet) = self.pet.as_mut() {
                 pet.last = None;
             }
@@ -895,8 +988,9 @@ impl App {
         if changed || snow_moved || pet.last.is_none() {
             pet.render(&self.atlas, &self.player, &self.snow);
         }
+        show_guest(&mut self.guest, pet, &self.atlas, &self.player);
 
-        let anchor = pet.anchor(self.player.x);
+        let anchor = pet.anchor(self.player.x, &self.atlas);
         let scale = self.scale();
         if let Some(bubble) = self.bubble.as_mut() {
             match &self.bubble_text {
@@ -916,7 +1010,7 @@ impl App {
         }
         let rows = self.popup_rows();
         let pet = self.pet.as_ref()?;
-        let anchor = pet.anchor(self.player.x);
+        let anchor = pet.anchor(self.player.x, &self.atlas);
         if let Some(b) = self.bubble.as_mut() {
             b.hide();
         }
@@ -957,13 +1051,16 @@ fn refresh_popup() {
 }
 
 impl Pet {
-    fn create(tray: usize) -> Option<Pet> {
+    /// A layered window in the taskbar (its child when possible; else top-most). A click-through
+    /// one never takes the mouse (the second pet over the taskbar icons).
+    fn create(tray: usize, click_through: bool) -> Option<(HWND, bool)> {
         let class = wide("ClawdyPet");
         let title = wide("Clawdy pet");
         let hinstance = unsafe { GetModuleHandleW(null()) };
+        let through = if click_through { WS_EX_TRANSPARENT } else { 0 };
         let hwnd = unsafe {
             CreateWindowExW(
-                WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | through,
                 class.as_ptr(),
                 title.as_ptr(),
                 WS_POPUP,
@@ -995,23 +1092,7 @@ impl Pet {
             }
         };
         eprintln!("pet window created, embedded in taskbar: {embedded}");
-
-        Some(Pet {
-            hwnd,
-            tray,
-            embedded,
-            scale: 1,
-            surface: None,
-            zone: Span { left: 0, right: 0 },
-            taskbar: Rect {
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
-            },
-            edge: Edge::Bottom,
-            last: None,
-        })
+        Some((hwnd, embedded))
     }
 
     /// Puts the window over `zone` of the taskbar: the zone's full length along the taskbar and
@@ -1068,24 +1149,30 @@ impl Pet {
         }
     }
 
-    /// Top of the pet's frame in the window: on a horizontal taskbar centred (or standing on a
-    /// low taskbar's bottom edge), on a vertical one at the bottom of its zone.
-    fn frame_top(&self, window_h: i32) -> i32 {
-        let pet_h = PET_H * self.scale;
+    /// Top of the pet's frame in the window on a horizontal taskbar: centred, or standing on a
+    /// low taskbar's bottom edge.
+    fn frame_top(&self, window_h: i32, fh: i32) -> i32 {
+        pet_top(window_h, fh * self.scale)
+    }
+
+    /// Where the frame is drawn in the window for position `pos` along the taskbar.
+    fn frame_at(&self, pos: i32, atlas: &Atlas) -> (i32, i32) {
+        let Some(s) = self.surface.as_ref() else {
+            return (0, 0);
+        };
         if self.edge.horizontal() {
-            pet_top(window_h, pet_h)
+            (pos, self.frame_top(s.h, atlas.fh))
         } else {
-            window_h - pet_h
+            ((s.w - atlas.fw * self.scale) / 2, pos)
         }
     }
 
     /// The screen point next to the pet just outside the taskbar, where the bubble's tail points
     /// and the list opens: above a bottom taskbar, below a top one, beside a vertical one.
-    fn anchor(&self, x: i32) -> Anchor {
+    fn anchor(&self, pos: i32, atlas: &Atlas) -> Anchor {
         let s = self.scale;
-        let centre_x = self.zone.left + x + PET_W * s / 2;
-        let h = self.surface.as_ref().map_or(0, |d| d.h);
-        let centre_y = self.zone.left + self.frame_top(h) + PET_H * s * 2 / 3;
+        let centre_x = self.zone.left + pos + atlas.fw * s / 2;
+        let centre_y = self.zone.left + pos + atlas.fh * s * 2 / 3;
         match self.edge {
             Edge::Bottom => Anchor {
                 x: centre_x,
@@ -1111,26 +1198,51 @@ impl Pet {
     }
 
     fn render(&mut self, atlas: &Atlas, p: &Player, snow: &[(f32, f32, f32)]) {
-        let key = (p.clip, p.frame, p.x, p.mirrored());
+        let pos = p.draw_pos(atlas);
+        let key = (p.clip, p.frame, pos, p.mirrored(), p.shadow);
         if self.last == Some(key) && snow.is_empty() {
             return; // nothing changed: no redraw
         }
+        let (x, y) = self.frame_at(pos, atlas);
         let Some(s) = self.surface.as_ref() else {
             return;
         };
         let buf = s.pixels();
         buf.fill(0);
-        let y = self.frame_top(s.h);
         atlas.draw(
             buf,
             s.w as usize,
             p.clip,
             p.frame,
-            p.x,
+            x,
             y,
             self.scale,
             p.mirrored(),
         );
+        if let (true, Some(g)) = (p.shadow, p.guest) {
+            // a contact shadow on the head under the second pet's feet
+            let (f0, f1) = atlas.feet(g.clip, g.frame);
+            let (f0, f1) = if p.mirror_all {
+                (f0, f1) // the guest is drawn unmirrored when the pet is mirrored
+            } else {
+                (atlas.fw - 1 - f1, atlas.fw - 1 - f0)
+            };
+            let sc = self.scale;
+            for px in (x + (f0 - 1) * sc)..(x + (f1 + 2) * sc) {
+                if px < 0 || px >= s.w {
+                    continue;
+                }
+                let Some(top) = (0..s.h).find(|&py| buf[(py * s.w + px) as usize] != 0) else {
+                    continue;
+                };
+                for py in top..(top + 2 * sc).min(s.h) {
+                    let i = (py * s.w + px) as usize;
+                    if let Some(d) = darker(buf[i]) {
+                        buf[i] = d;
+                    }
+                }
+            }
+        }
         for &(fx, fy, _) in snow {
             let (x0, y0) = (fx as i32, fy as i32);
             for dy in 0..self.scale {
@@ -1145,35 +1257,139 @@ impl Pet {
                 }
             }
         }
-
-        let size = SIZE { cx: s.w, cy: s.h };
-        let src = POINT { x: 0, y: 0 };
-        let blend = BLENDFUNCTION {
-            BlendOp: AC_SRC_OVER as u8,
-            BlendFlags: 0,
-            SourceConstantAlpha: 255,
-            AlphaFormat: AC_SRC_ALPHA as u8,
-        };
-        let ok = unsafe {
-            UpdateLayeredWindow(
-                self.hwnd,
-                null_mut(),
-                null(),
-                &size,
-                s.dc,
-                &src,
-                0,
-                &blend,
-                ULW_ALPHA,
-            )
-        };
-        if ok == 0 {
-            eprintln!(
-                "UpdateLayeredWindow failed: {}",
-                std::io::Error::last_os_error()
-            );
-        }
+        update_layered(self.hwnd, s);
         self.last = Some(key);
+    }
+}
+
+/// Pushes a surface to a layered window (per-pixel alpha).
+fn update_layered(hwnd: HWND, s: &Dib) {
+    let size = SIZE { cx: s.w, cy: s.h };
+    let src = POINT { x: 0, y: 0 };
+    let blend = BLENDFUNCTION {
+        BlendOp: AC_SRC_OVER as u8,
+        BlendFlags: 0,
+        SourceConstantAlpha: 255,
+        AlphaFormat: AC_SRC_ALPHA as u8,
+    };
+    let ok = unsafe {
+        UpdateLayeredWindow(
+            hwnd,
+            null_mut(),
+            null(),
+            &size,
+            s.dc,
+            &src,
+            0,
+            &blend,
+            ULW_ALPHA,
+        )
+    };
+    if ok == 0 {
+        eprintln!(
+            "UpdateLayeredWindow failed: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+}
+
+/// The shade colour of a body, beanie or knit colour (the contact shadow), else None.
+fn darker(c: u32) -> Option<u32> {
+    match c & 0x00FF_FFFF {
+        0xD87850 => Some(0xFFB0_6040),
+        0xD63B3B => Some(0xFFA8_2A2A),
+        0xF2F2F2 => Some(0xFFE6_E6E6),
+        _ => None,
+    }
+}
+
+/// Shows, moves or hides the second pet's window for the scene on a vertical taskbar.
+fn show_guest(slot: &mut Option<GuestWin>, pet: &Pet, atlas: &Atlas, p: &Player) {
+    let Some(g) = p.guest else {
+        if let Some(old) = slot.take() {
+            unsafe { DestroyWindow(old.hwnd) };
+        }
+        return;
+    };
+    if slot.is_none() {
+        let Some((hwnd, embedded)) = Pet::create(pet.tray, true) else {
+            return;
+        };
+        *slot = Some(GuestWin {
+            hwnd,
+            embedded,
+            surface: None,
+            last: None,
+        });
+    }
+    let Some(win) = slot.as_mut() else { return };
+    let s = pet.scale;
+    let (w, h) = (atlas.fw * s, atlas.fh * s);
+    if win.surface.as_ref().is_none_or(|d| d.w != w || d.h != h) {
+        win.surface = Dib::new(w, h);
+    }
+    if win.last == Some((g, s)) {
+        return;
+    }
+    let Some(d) = win.surface.as_ref() else {
+        return;
+    };
+    let buf = d.pixels();
+    buf.fill(0);
+    atlas.draw(buf, w as usize, g.clip, g.frame, 0, 0, s, !p.mirror_all);
+    if let Some(cut) = g.cut {
+        // behind the icon: nothing at or past the cut line
+        let from = (cut - g.pos).clamp(0, h) as usize;
+        buf[from * w as usize..].fill(0);
+    }
+    update_layered(win.hwnd, d);
+    // screen position: centred across the taskbar like the pet, `pos` down its zone
+    let (sx, sy) = (
+        pet.taskbar.left + (pet.taskbar.width() - w) / 2,
+        pet.zone.left + g.pos,
+    );
+    let (x, y, after) = if win.embedded {
+        (sx - pet.taskbar.left, sy - pet.taskbar.top, HWND_TOP)
+    } else {
+        (sx, sy, HWND_TOPMOST)
+    };
+    unsafe { SetWindowPos(win.hwnd, after, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW) };
+    win.last = Some((g, s));
+}
+
+/// The biggest pet that fits a taskbar `thickness` pixels thick: full size or compact, at the
+/// largest integer scale up to `ui_scale`. On a horizontal taskbar a few empty rows above the
+/// head may be cut; on a vertical one the whole frame fits with 4 px to spare on each side (the
+/// laptop and the arms reach the frame's edges).
+fn pet_size(thickness: i32, horizontal: bool, ui_scale: i32) -> (bool, i32) {
+    for s in (1..=ui_scale.max(1)).rev() {
+        for (compact, (w, h)) in [(false, FULL), (true, COMPACT)] {
+            let need = if horizontal { (h - 3) * s } else { w * s + 8 };
+            if need <= thickness {
+                return (compact, s);
+            }
+        }
+    }
+    (true, 1)
+}
+
+/// A new taskbar icon knocks the pet away: the zone shrank from one end only, by about an icon or
+/// a few (not a whole re-layout, as while the taskbar moves), past a quarter of the pet's frame
+/// (`start`, `len` along the taskbar). +1 = pushed towards the end, -1 towards the start, 0 = not
+/// hit.
+fn knock_dir(old: Span, new: Span, start: i32, len: i32) -> i32 {
+    let reach = len / 4;
+    let steady = |a: i32, b: i32| (a - b).abs() <= 2;
+    let small = |d: i32| d > 0 && d <= len * 4;
+    if small(new.left - old.left) && steady(new.right, old.right) && new.left > start + reach {
+        1
+    } else if small(old.right - new.right)
+        && steady(new.left, old.left)
+        && new.right < start + len - reach
+    {
+        -1
+    } else {
+        0
     }
 }
 
@@ -1272,9 +1488,9 @@ fn show_menu(controller: HWND) {
     let mut items = None;
     let mut scale = 1.0;
     with_app(|app| {
-        let left_ok = app.layout.is_none_or(|l| l.centered);
+        let left_ok = app.layout.as_ref().is_none_or(|l| l.centered);
         // on a vertical taskbar "left/right of the icons" is above/below them
-        let vertical = app.layout.is_some_and(|l| !l.edge.horizontal());
+        let vertical = app.layout.as_ref().is_some_and(|l| !l.edge.horizontal());
         let (left_key, right_key) = if vertical {
             ("settings.side.above", "settings.side.below")
         } else {
@@ -1407,12 +1623,43 @@ fn handle_menu(controller: HWND, cmd: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::pet_top;
+    use super::{Span, knock_dir, pet_size, pet_top};
 
     #[test]
     fn pet_is_centred_or_stands_on_a_low_taskbar() {
         assert_eq!(pet_top(48, 38), 5); // default taskbar, 100 %
         assert_eq!(pet_top(96, 76), 10); // 200 %
         assert_eq!(pet_top(32, 38), -6); // small taskbar: feet on the bottom edge
+    }
+
+    #[test]
+    fn the_biggest_pet_that_fits_the_taskbar() {
+        // measured taskbars (docs/windows.md): 48 px default, 32 px small, 48 px wide side bars
+        assert_eq!(pet_size(48, true, 1), (false, 1));
+        assert_eq!(pet_size(32, true, 1), (true, 1));
+        assert_eq!(pet_size(48, false, 1), (true, 1));
+        // 150 %: 72 px default, 48 px small, 72 px wide side bars
+        assert_eq!(pet_size(72, true, 2), (false, 2));
+        assert_eq!(pet_size(48, true, 2), (false, 1));
+        assert_eq!(pet_size(72, false, 2), (false, 1));
+        // never nothing
+        assert_eq!(pet_size(10, true, 1), (true, 1));
+    }
+
+    #[test]
+    fn a_new_icon_over_the_pet_knocks_it_away_from_the_icons() {
+        let zone = |l, r| Span { left: l, right: r };
+        // right of the icons, standing at their edge: the zone loses 40 px on the left
+        assert_eq!(knock_dir(zone(500, 900), zone(540, 900), 500, 52), 1);
+        // the same with the pet far away from the icons: nothing happens
+        assert_eq!(knock_dir(zone(500, 900), zone(540, 900), 800, 52), 0);
+        // a sliver of the frame (the laptop's edge) does not count
+        assert_eq!(knock_dir(zone(500, 900), zone(508, 900), 500, 52), 0);
+        // left of the centred icons: the zone loses its right end
+        assert_eq!(knock_dir(zone(0, 400), zone(0, 360), 348, 52), -1);
+        // a wider zone never knocks
+        assert_eq!(knock_dir(zone(500, 900), zone(460, 900), 500, 52), 0);
+        // nor a whole re-layout (the taskbar moved: Explorer first reports one big zone)
+        assert_eq!(knock_dir(zone(6, 2554), zone(1859, 2296), 2502, 52), 0);
     }
 }

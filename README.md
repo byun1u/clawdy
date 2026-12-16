@@ -26,6 +26,7 @@ Clawdy sits in the free space of your taskbar, next to your app icons, and react
 | <img src="docs/media/done.gif" width="255" alt="jump with confetti"> | **A long task (2 min+) is done** | Jumps for joy in a burst of confetti. |
 | <img src="docs/media/error.gif" width="255" alt="looks around confused"> | **A session failed** | Looks around, confused, with an "Error" bubble. |
 | <img src="docs/media/sleeping.gif" width="255" alt="sleeping"> | **Claude is not running, or nothing happened for 10 min** | Lies down and sleeps with a floating *z Z Z*, and wakes up when something starts. |
+| <img src="docs/media/knocked.gif" width="255" alt="knocked away by a new taskbar icon"> | **You open an app and its icon lands where Clawdy sits** | The new icon knocks it away: it tumbles, lies there for a moment, gets up, shakes the dust off and goes back to what it was doing. |
 
 Clawdy also squeezes itself while Claude compacts the context.
 
@@ -43,7 +44,7 @@ No sounds, ever.
 
 <p align="center"><img src="docs/media/newyear.gif" width="510" alt="Clawdy in a knitted beanie and a striped scarf; snow falls, the beanie falls off and goes back on"></p>
 
-From 15 December to 15 January (or any time you pick it), Clawdy wears a knitted beanie and a red-green striped scarf in every animation. Snow falls while it idles or sleeps. Every few minutes the beanie slides off its head, and Clawdy looks at it, squats and puts it back on. In a confetti jump the beanie flies up, and in sleep it slips over the eyes.
+From 15 December to 15 January (or any time you pick it), Clawdy wears a knitted beanie and a red-green striped scarf in every animation. Snow falls while it idles or sleeps. Every few minutes the beanie slides off its head, and Clawdy looks at it, squats and puts it back on. In a confetti jump the beanie flies up, and in sleep it slips over the eyes. When a new icon knocks Clawdy over, the beanie flies off too, and Clawdy picks it up and puts it back on.
 
 ---
 
@@ -76,7 +77,10 @@ The list, the menu and the bubbles follow Windows' light or dark theme.
 ## Where it sits
 
 - **Windows 11:** left or right of your taskbar icons. Clawdy measures the real free space, so it moves aside for Widgets, search, the system tray and your app icons, and follows when they change. "Left" is available when the icons are centered. Main monitor.
-- **Any taskbar position and size:** bottom, top, left or right, default or small. On a top taskbar the bubbles and the list open below it; on a side taskbar Clawdy stands above or below the icons, faces your desktop and its bubbles open beside the bar.
+- **Any taskbar position and size:** bottom, top, left or right, default or small. On a top taskbar the bubbles and the list open below it. On a small or side taskbar Clawdy is a bit smaller (the same pet, drawn at 3/4 size) so it fits. On a side taskbar it stands above or below the icons, faces your desktop, hops up and down instead of walking, and its bubbles open beside the bar. When it needs your approval there, the second Clawdy comes out of your taskbar icons, hops down them and lands right on its head:
+
+<p align="center"><img src="docs/media/side.gif" width="342" alt="On a side taskbar a second Clawdy comes out from behind an icon, hops down the icons and lands on Clawdy's head with a 'Needs your approval' bubble"></p>
+
 - **macOS (coming):** next to the notch on MacBooks that have one (you can choose), otherwise in the menu bar.
 
 **Languages:** English and Ukrainian, picked from your system language (anything else: English).

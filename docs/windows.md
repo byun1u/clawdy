@@ -75,10 +75,25 @@ has no effect on a vertical taskbar). Writing them and broadcasting `WM_SETTINGC
 
 The app reads the edge from the taskbar rect against its monitor (`Edge::of`) and computes the zones
 along the taskbar's axis (x or y). On a vertical taskbar the "left/right of the icons" setting means
-above/below them; the 52-px frame is centred across the 48-px bar, stands at the bottom of its zone and
-does not roam (no room); it faces the desktop. Bubbles, the list and the menu open away from the
-taskbar (above, below or beside it) and stay on the screen. On a 32-px taskbar the 38-px frame stands
-on the bottom edge: only the empty rows above the head are cut.
+above/below them (the menu says so). `pet_size` picks the full (52×38) or compact (39×28) atlas and the
+integer scale from the taskbar's thickness (PROTOCOL §5.4): full on the default 48-px horizontal bar,
+compact on the 32-px small one and on 48-px side bars; at 150 % full ×2 on 72 px. On a vertical taskbar
+the frame is centred across the bar, stands at the bottom of its zone, faces the desktop and moves by
+scripted hops (`scenes.rs`); `Player.x` is then the frame's top along y. Bubbles, the list and the
+menu open away from the taskbar (above, below or beside it) and stay on the screen.
+
+The UIA probe also returns every taskbar button's span along the taskbar (`Layout::icons`, tray
+excluded). They give the path of the second pet in the needs-permission scene on a vertical
+taskbar: it is drawn in a second layered child window of the taskbar with `WS_EX_TRANSPARENT`
+(clicks go through to the icons), moved with `SetWindowPos` each beat and destroyed after the scene.
+
+Knocked away: when a new layout arrives the pet keeps its screen position (its x inside the new zone
+is recomputed). If the taskbar has more buttons than before and the zone shrank from one end only, by
+up to four frame lengths, past a quarter of the pet's frame, the pet is hit (`knock_dir`) and plays
+`knocked` away from the icon (Widgets or the tray growing never knock). Explorer
+first reports one big zone while the taskbar moves to another edge: such a re-layout changes both
+ends and never knocks. Verified live (2026-12-16): a new window's icon appeared next to the typing
+pet and knocked it away within one layout poll (≤ 1.5 s).
 
 Auto-hide: `SHAppBarMessage(ABM_SETSTATE, ABS_AUTOHIDE)` is accepted, but in automated tests the taskbar
 never slid away (synthetic mouse moves do not trigger it): verify by hand.

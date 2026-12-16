@@ -24,6 +24,10 @@ Public, open source (MIT), unofficial fan project. Read before working:
 - Pet themes: Default and New Year (`shared/sprites/clawdy-newyear.json`: knitted beanie, red-green
   scarf on the body only, `hat_fall` clip, runtime snow). Extra colours only for it:
   `#D63B3B #A82A2A #F2F2F2 #2E8B57`. Automatic = New Year from 15 Dec to 15 Jan.
+- Only `clawdy.json` is drawn by hand. The others are generated from it, never edited:
+  `python tools/newyear_atlas.py` (New Year) then `python tools/compact_atlas.py` (the compact 39×28
+  pet for small and side taskbars, `*-compact.json`; fails on a check problem). Run both after any
+  change to `clawdy.json`.
 - Menu, list and bubble are our own windows in the system light/dark theme (no Win32 menus).
 - README GIFs are rendered from the atlases: `python tools/readme_media.py` (Pillow). The list and
   menu screenshots in `docs/media` are taken from the running app with demo sessions only.

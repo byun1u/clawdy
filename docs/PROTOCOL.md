@@ -155,10 +155,40 @@ Modifiers:
 - **locked screen**: everything paused; re-evaluated on unlock.
 - Bubble: 8 s.
 
-### 5.4 Taskbar position (Windows)
-The taskbar can be on any edge and small or default size. On top and bottom taskbars the pet walks
-as described; on a left or right taskbar there is no room to walk, so the walk phases stand instead,
-and the pet faces the desktop. Bubbles and the list always open away from the taskbar.
+### 5.4 Taskbar position, size and icons (Windows)
+The taskbar can be on any edge and small or default size. Bubbles and the list always open away
+from the taskbar.
+
+**Size.** There are two pets with the same clips: full (52×38 frame) and compact (39×28, made from
+the full one by `tools/compact_atlas.py`). The app picks the biggest that fits the taskbar's
+thickness, at the largest integer scale up to the UI scale (1 at 100 %, 2 at 150–249 %):
+- horizontal taskbar: the frame's height minus 3 empty rows above the head fits the height (default
+  48 px → full; small 32 px → compact);
+- vertical taskbar: the frame's whole width plus 4 px on each side fits the width (48 px → compact).
+
+**Vertical taskbar** (left or right). The pet faces the desktop and stands at the bottom of its
+zone (above or below the icons). Instead of walking it **hops** up and down the zone (crouch, arc,
+land; ~0.8 frame heights per hop), and goes home the same way. `done` jumps higher (the room above
+is used). In **needs permission** the second pet comes out of the taskbar icons:
+1. the three icons nearest to the pet on the side of the nearest one (fewer if there are fewer);
+2. it rises from behind the farthest of them, hops from icon to icon (standing on each), and the
+   last hop goes from the nearest icon onto the pet's head; with no icons it drops in from the end
+   of the taskbar;
+3. both squash at the impact, the laptop is gone; the pet looks around (`error` frames) with the
+   second pet standing on its head, a contact shadow under its feet (shade colours);
+4. the second pet hops back up the same icons and goes behind the first one.
+Icon positions come from the taskbar each time, so the path follows however many icons there are.
+The second pet is drawn in its own click-through window over the icons.
+
+**Knocked away.** When a new taskbar icon takes the pet's place (the taskbar has more buttons than
+before and the pet's zone shrinks from the icon side only, by at most four frame lengths, past a
+quarter of the frame), the icon knocks it away:
+the `knocked` clip (hit, tumbles away from the icon, lands on its side, lies a moment, sits up,
+stands, shakes the dust off; ~1.9 s, per-frame offsets `dx` along the taskbar). It interrupts
+whatever was playing, the laptop is gone, and the pet then carries on with its state (back to work:
+`working_intro`, then `typing`). A whole re-layout (the taskbar moving) never knocks. On a vertical
+taskbar it tumbles in place. A scene in progress stops when the taskbar turns horizontal or the
+pet's size changes.
 
 ### 5.5 Pet themes
 Setting: **Default**, **New Year** or **Automatic** (New Year from 15 December to 15 January).
@@ -167,7 +197,10 @@ striped scarf, plus:
 - `hat_fall`: in the idle state only, every 3–6 min (random): the beanie slides off, the pet looks
   at it, squats and puts it back on (~2.4 s).
 - snow: a few white pixels slowly falling around the pet while idle or sleeping (drawn by the app).
-- in `done` the beanie flies up with the jump; in `error` it is askew; asleep it covers the eyes.
+- in `done` the beanie flies up with the jump; asleep it covers the eyes; it never covers an arm
+  raised beside the head;
+- in `knocked` the beanie flies off at the hit and lands beside the pet; the pet picks it up and
+  puts it back on, and the scarf flutters while it tumbles and shakes (~2.3 s).
 
 ### 5.6 Transitions (always played to the end, ≤ ~1 s)
 
@@ -179,7 +212,8 @@ striped scarf, plus:
 | laptop held → anything without it | `working_outro` (puts it away) |
 | awake → sleeping | `lie_down` |
 | sleeping → awake | `wake_up` |
-| away from home → state that stands still | walks home, turns to the front |
+| away from home → state that stands still | walks home, turns to the front (hops on a side taskbar) |
+| a new taskbar icon takes its place | `knocked`, then on with the current state |
 
 ## 6. Claude Desktop chats and Design (not Claude Code)
 
