@@ -17,9 +17,13 @@ Clawdy sits in the free space of your taskbar, next to your app icons, and react
 | When | Clawdy | |
 |---|---|---|
 | Claude is working on something (any session) | pulls out a laptop and types | <!-- MEDIA: docs/media/working.gif --> |
-| Claude has answered and waits for you | stands and blinks; after **5 min** waves and shows a small message bubble, then **walks left and right**, reminding you again every 5 min | <!-- MEDIA: docs/media/waiting.gif --> |
-| Claude needs an approval (permission prompt, question) | shows the bubble right away | <!-- MEDIA: docs/media/attention.gif --> |
-| Claude is not running at all | lies down and sleeps, with floating *z Z Z* | <!-- MEDIA: docs/media/sleeping.gif --> |
+| Claude has answered and waits for you | stands and blinks; at **5, 10, 20 and 35 min** waves with a bubble and **walks left and right** in between; then idles and falls asleep at 50 min | <!-- MEDIA: docs/media/waiting.gif --> |
+| Claude needs an approval (permission prompt, question) | reaches for the laptop and a second pet slaps its hand: "not allowed!" (at once, then at 5, 10, 20, 35 min) | <!-- MEDIA: docs/media/attention.gif --> |
+| Claude is not running at all, or nothing happened for 10 min | lies down and sleeps, with floating *z Z Z* | <!-- MEDIA: docs/media/sleeping.gif --> |
+| A long task (2 min+) finished | jumps with confetti | <!-- MEDIA: docs/media/done.gif --> |
+| A session failed | looks around, bubble "Error" | <!-- MEDIA: docs/media/error.gif --> |
+| Several sessions work at once | types faster (1–5 sessions) | |
+| Claude is compacting the context | squeezes itself | |
 
 ### Click it
 A small window opens above the pet with every session that waits for you and how long it has waited:

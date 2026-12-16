@@ -6,6 +6,8 @@
 //! language, quit). `--log <file>` writes diagnostics to a file (release builds have no console).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod anim;
+mod behavior;
 mod bubble;
 mod desktop_toasts;
 mod focus;
@@ -17,7 +19,6 @@ mod popup;
 mod procs;
 mod sessions;
 mod settings;
-mod sprite;
 mod taskbar;
 
 use std::cell::RefCell;
@@ -30,9 +31,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use bubble::Bubble;
 use gfx::Dib;
 use i18n::I18n;
-use sessions::{Event, Mascot, SessionState, Store};
+use anim::{Atlas, Bounds, PET_H, PET_W, Player, Shot};
+use behavior::{Base, Brain, Reminder, World};
+use sessions::{Event, OneShot, SessionState, Store};
 use settings::{Language, Settings, Side};
-use sprite::Frame;
 use taskbar::{Layout, Rect, Span, wide};
 use windows_sys::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
@@ -60,12 +62,12 @@ const ID_LANG_UK: usize = 111;
 const ID_LANG_EN: usize = 112;
 const ID_QUIT: usize = 199;
 const TIMER_ANIM: usize = 1;
-const ANIM_MS: u32 = 100;
+const ANIM_MS: u32 = 25;
+const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
+const WTS_SESSION_LOCK: usize = 7;
+const WTS_SESSION_UNLOCK: usize = 8;
 const LAYOUT_POLL: Duration = Duration::from_millis(1500);
 const PROCS_POLL: Duration = Duration::from_secs(3);
-const FAST_REMIND_MS: u64 = 20_000;
-/// Pet height as a share of the taskbar height.
-const PET_HEIGHT_SHARE: f32 = 0.66;
 
 static CONTROLLER: AtomicUsize = AtomicUsize::new(0);
 
@@ -79,24 +81,31 @@ struct Pet {
     /// Screen x of the zone's left edge and the taskbar's top edge.
     origin_x: i32,
     taskbar_top: i32,
-    home: i32,
-    x: i32,
-    dir: i32,
-    last: Option<(Frame, i32, bool)>,
+    last: Option<(&'static str, usize, i32, bool)>,
 }
 
 struct App {
     settings: Settings,
     side: Side,
-    tick: u32,
     pet: Option<Pet>,
     layout: Option<Layout>,
     store: Store,
     claude_running: bool,
-    remind_ms: u64,
-    last_mascot: Option<Mascot>,
     i18n: Rc<I18n>,
     bubble: Option<Bubble>,
+    atlas: Atlas,
+    player: Player,
+    brain: Brain,
+    last_base: Option<Base>,
+    /// Last "activity" besides hook events: Claude being started.
+    last_activity: u64,
+    snooze_until: u64,
+    bubble_text: Option<String>,
+    bubble_until: u64,
+    /// The screen is locked: everything pauses.
+    paused: bool,
+    /// Put the pet at its home position at the next tick (start, side change).
+    relocate: bool,
 }
 
 thread_local! {
@@ -139,11 +148,6 @@ fn main() {
         Some(s) if s.eq_ignore_ascii_case("left") => Side::Left,
         Some(_) => Side::Right,
         None => settings.side,
-    };
-    let remind_ms = if args.iter().any(|a| a == "--fast-reminders") {
-        FAST_REMIND_MS
-    } else {
-        sessions::REMIND_INTERVAL_MS
     };
 
     unsafe {
@@ -195,19 +199,30 @@ fn main() {
         *app.borrow_mut() = Some(App {
             settings,
             side,
-            tick: 0,
             pet: None,
             layout: None,
             store: Store::default(),
             claude_running: procs::snapshot().claude_running,
-            remind_ms,
-            last_mascot: None,
             i18n: Rc::new(I18n::load(settings.language)),
             bubble: Bubble::new(),
+            atlas: Atlas::load(),
+            player: Player::new(side == Side::Left),
+            brain: Brain::default(),
+            last_base: None,
+            last_activity: now_ms(),
+            snooze_until: 0,
+            bubble_text: None,
+            bubble_until: 0,
+            paused: false,
+            relocate: true,
         })
     });
 
-    unsafe { SetTimer(controller, TIMER_ANIM, ANIM_MS, None) };
+    unsafe {
+        SetTimer(controller, TIMER_ANIM, ANIM_MS, None);
+        // Lock / unlock notifications (the pet pauses while the screen is locked).
+        windows_sys::Win32::System::RemoteDesktop::WTSRegisterSessionNotification(controller, 0);
+    }
     let target = controller as usize;
     std::thread::spawn(move || layout_worker(target));
     std::thread::spawn(move || ipc::serve(target, WM_APP_EVENT));
@@ -364,13 +379,24 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             let event = *unsafe { Box::from_raw(lp as *mut Event) };
             with_app(|app| {
                 eprintln!("event {} from {} ({})", event.event, event.host, event.session_id);
-                app.store.apply(&event);
+                match app.store.apply(&event) {
+                    Some(OneShot::Done) => app.player.request(Shot::Done),
+                    Some(OneShot::Error) => {
+                        app.player.request(Shot::Error);
+                        let text = app.i18n.t("bubble.error");
+                        app.show_bubble(text, now_ms());
+                    }
+                    None => {}
+                }
             });
             0
         }
         WM_APP_PROCS => {
             let snap = *unsafe { Box::from_raw(lp as *mut procs::Snapshot) };
             with_app(|app| {
+                if snap.claude_running && !app.claude_running {
+                    app.last_activity = now_ms(); // Claude was just started: wake up
+                }
                 app.claude_running = snap.claude_running;
                 app.store.retain_alive(|pid| snap.pids.contains(&pid));
             });
@@ -392,8 +418,23 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 if request.is_some() { "open list" } else { "ignore" }
             );
             if let Some((rows, x, bottom, scale, i18n)) = request {
+                // Opening the list means "seen": reminders wait 15 min (PROTOCOL §5.3).
+                with_app(|app| app.snooze_until = now_ms() + behavior::SNOOZE_MS);
                 popup::open(rows, x, bottom, scale, i18n);
             }
+            0
+        }
+        WM_WTSSESSION_CHANGE => {
+            with_app(|app| match wp {
+                WTS_SESSION_LOCK => {
+                    app.paused = true;
+                    if let Some(b) = app.bubble.as_mut() {
+                        b.hide();
+                    }
+                }
+                WTS_SESSION_UNLOCK => app.paused = false,
+                _ => {}
+            });
             0
         }
         WM_APP_DESKTOP_SEEN => {
@@ -508,8 +549,9 @@ impl App {
             }
             self.pet = Pet::create(layout.tray);
         }
+        let scale = self.pixel_scale();
         if let Some(pet) = self.pet.as_mut() {
-            pet.place(zone, layout.taskbar, self.side);
+            pet.place(zone, layout.taskbar, scale);
         }
     }
 
@@ -519,63 +561,96 @@ impl App {
         if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 }
     }
 
-    fn tick(&mut self) {
-        self.tick = self.tick.wrapping_add(1);
-        let tick = self.tick;
-        let mascot = self.store.mascot(self.claude_running, now_ms());
-        if self.last_mascot != Some(mascot) {
-            eprintln!("mascot: {mascot:?}");
-            self.last_mascot = Some(mascot);
+    /// Integer upscaling for the pixel art (1 at 100 %, 2 at 150–249 %, ...).
+    fn pixel_scale(&self) -> i32 {
+        (self.scale().round() as i32).max(1)
+    }
+
+    fn bounds(&self) -> Option<Bounds> {
+        let pet = self.pet.as_ref()?;
+        let w = pet.surface.as_ref()?.w;
+        let scale = pet.scale;
+        let max_x = (w - PET_W * scale).max(0);
+        let home = if self.side == Side::Right { max_x } else { 0 };
+        Some(Bounds { min_x: 0, max_x, home, scale })
+    }
+
+    fn waiting_text(&self, count: usize) -> String {
+        if count > 1 {
+            self.i18n.f("bubble.waiting.many", &[("count", count.to_string())])
+        } else {
+            self.i18n.t("bubble.waiting.one")
         }
-        let scale = self.scale();
-        let waiting_count = self.store.waiting().len();
-        let Some(pet) = self.pet.as_mut() else { return };
+    }
 
-        let standing = if tick % 40 < 2 { Frame::Blink } else { Frame::Stand };
-        let walk = if (tick / 2) % 2 == 0 { Frame::WalkA } else { Frame::WalkB };
-        let mut bubble_text = None;
-        let mut walking = false;
-        let frame = match mascot {
-            // Not at home yet: walk back first, then settle into the state's animation.
-            Mascot::Sleeping | Mascot::Idle | Mascot::Working if pet.go_home() => {
-                walking = true;
-                walk
-            }
-            Mascot::Sleeping => {
-                if (tick / 10) % 2 == 0 { Frame::SleepA } else { Frame::SleepB }
-            }
-            Mascot::Idle => standing,
-            Mascot::Working => {
-                if (tick / 2) % 2 == 0 { Frame::TypeA } else { Frame::TypeB }
-            }
-            Mascot::Waiting { since } | Mascot::Attention { since } => {
-                let attention = matches!(mascot, Mascot::Attention { .. });
-                let r = sessions::reminder_every(now_ms(), since, attention, self.remind_ms);
-                if r.bubble {
-                    bubble_text = Some(if attention {
-                        self.i18n.t("bubble.attention")
-                    } else if waiting_count > 1 {
-                        self.i18n.f("bubble.waiting.many", &[("count", waiting_count.to_string())])
-                    } else {
-                        self.i18n.t("bubble.waiting.one")
-                    });
-                    if (tick / 4) % 2 == 0 { Frame::Wave } else { Frame::Stand }
-                } else if r.walking {
-                    pet.walk_step();
-                    walking = true;
-                    walk
-                } else {
-                    standing
-                }
-            }
+    /// Shows a bubble for 8 s, unless Windows notifications are off (Do Not Disturb etc.).
+    fn show_bubble(&mut self, text: String, now: u64) {
+        if !notifications_allowed() {
+            return;
+        }
+        self.bubble_text = Some(text);
+        self.bubble_until = now + behavior::BUBBLE_MS;
+    }
+
+    fn tick(&mut self) {
+        if self.paused {
+            return;
+        }
+        let now = now_ms();
+        let world = World {
+            now,
+            claude_running: self.claude_running,
+            working: self.store.working_count(now),
+            compacting: self.store.all_compacting(now),
+            wait: self.store.wait(),
+            last_activity: self.last_activity.max(self.store.last_event),
+            user_idle_ms: user_idle_ms(),
+            snooze_until: self.snooze_until,
         };
-        // Only a walking pet turns to face where it goes; every other pose faces left.
-        pet.render(frame, walking && pet.dir > 0);
+        let (base, remind) = self.brain.decide(&world);
+        if self.last_base != Some(base) {
+            eprintln!("state: {base:?}");
+            self.last_base = Some(base);
+        }
+        if let Some(r) = remind {
+            eprintln!("reminder: {r:?}");
+            let count = world.wait.map_or(0, |w| w.count);
+            let text = match r {
+                Reminder::Wave => {
+                    self.player.request(Shot::Wave);
+                    self.waiting_text(count)
+                }
+                Reminder::Scene => {
+                    self.player.request(Shot::Scene);
+                    self.i18n.t("bubble.attention")
+                }
+                Reminder::BubbleOnly => self.i18n.t("bubble.attention"),
+                Reminder::Return { oldest, count } => {
+                    self.player.request(Shot::Wave);
+                    let waited = self.i18n.duration(now.saturating_sub(oldest));
+                    self.i18n.f("bubble.return", &[("duration", waited), ("count", count.to_string())])
+                }
+            };
+            self.show_bubble(text, now);
+        }
 
-        let (tip_x, tip_y) = pet.head_screen_pos();
+        let Some(b) = self.bounds() else { return };
+        if self.relocate {
+            self.player.x = b.home;
+            self.relocate = false;
+        }
+        self.player.x = self.player.x.clamp(b.min_x, b.max_x);
+        let changed = self.player.tick(now, base, &self.atlas, &b);
+        let Some(pet) = self.pet.as_mut() else { return };
+        if changed || pet.last.is_none() {
+            pet.render(&self.atlas, &self.player);
+        }
+
+        let (tip_x, tip_y) = pet.head_screen_pos(self.player.x);
+        let scale = self.scale();
         if let Some(bubble) = self.bubble.as_mut() {
-            match bubble_text {
-                Some(text) if !popup::is_open() => bubble.show(&text, tip_x, tip_y, scale),
+            match &self.bubble_text {
+                Some(text) if now < self.bubble_until && !popup::is_open() => bubble.show(text, tip_x, tip_y, scale),
                 _ => bubble.hide(),
             }
         }
@@ -596,11 +671,12 @@ impl App {
                 subtitle: self.i18n.host(&s.host),
                 since: s.since,
                 attention: s.state == SessionState::Attention,
+                error: s.error,
                 target: focus::Target { host: s.host.clone(), claude_pid: s.pid, cwd: s.cwd.clone() },
             })
             .collect();
         let pet = self.pet.as_ref()?;
-        let (x, _) = pet.head_screen_pos();
+        let (x, _) = pet.head_screen_pos(self.player.x);
         if let Some(b) = self.bubble.as_mut() {
             b.hide();
         }
@@ -656,33 +732,19 @@ impl Pet {
             surface: None,
             origin_x: 0,
             taskbar_top: 0,
-            home: 0,
-            x: 0,
-            dir: -1,
             last: None,
         })
     }
 
-    fn place(&mut self, zone: Span, taskbar: Rect, side: Side) {
+    fn place(&mut self, zone: Span, taskbar: Rect, scale: i32) {
         let h = taskbar.height();
         let w = zone.width();
-        let scale = ((h as f32 * PET_HEIGHT_SHARE) / sprite::H as f32).floor().max(1.0) as i32;
-        let pet_w = sprite::W as i32 * scale;
-        let resized = self.surface.as_ref().is_none_or(|s| s.w != w || s.h != h);
-
+        if self.surface.as_ref().is_none_or(|s| s.w != w || s.h != h) {
+            self.surface = Dib::new(w, h);
+        }
         self.scale = scale;
         self.origin_x = zone.left;
         self.taskbar_top = taskbar.top;
-        // Home: next to the tray on the right side, at the far edge on the left side.
-        self.home = match side {
-            Side::Right => (w - pet_w).max(0),
-            Side::Left => 0,
-        };
-        if resized {
-            self.surface = Dib::new(w, h);
-            self.x = self.home;
-        }
-        self.x = self.x.clamp(0, (w - pet_w).max(0));
         self.last = None;
 
         unsafe {
@@ -712,51 +774,20 @@ impl Pet {
     }
 
     /// Screen point just above the pet's head (where the bubble's tail points).
-    fn head_screen_pos(&self) -> (i32, i32) {
-        let pet_w = sprite::W as i32 * self.scale;
-        (self.origin_x + self.x + pet_w / 2, self.taskbar_top - 2)
+    fn head_screen_pos(&self, x: i32) -> (i32, i32) {
+        (self.origin_x + x + PET_W * self.scale / 2, self.taskbar_top - 2)
     }
 
-    fn max_x(&self) -> i32 {
-        (self.surface.as_ref().map_or(0, |s| s.w) - sprite::W as i32 * self.scale).max(0)
-    }
-
-    fn walk_step(&mut self) {
-        self.x += self.dir * self.scale;
-        if self.x <= 0 {
-            self.x = 0;
-            self.dir = 1;
-        } else if self.x >= self.max_x() {
-            self.x = self.max_x();
-            self.dir = -1;
-        }
-    }
-
-    /// One step back home at walking speed. Returns false once it is home.
-    fn go_home(&mut self) -> bool {
-        if self.x == self.home {
-            return false;
-        }
-        let step = self.scale.max(1);
-        if (self.x - self.home).abs() <= step {
-            self.x = self.home;
-        } else {
-            self.dir = (self.home - self.x).signum();
-            self.x += self.dir * step;
-        }
-        true
-    }
-
-    fn render(&mut self, frame: Frame, flip: bool) {
-        if self.last == Some((frame, self.x, flip)) {
+    fn render(&mut self, atlas: &Atlas, p: &Player) {
+        let key = (p.clip, p.frame, p.x, p.mirrored());
+        if self.last == Some(key) {
             return; // nothing changed: no redraw
         }
         let Some(s) = self.surface.as_ref() else { return };
         let buf = s.pixels();
         buf.fill(0);
-        let pet_h = sprite::H as i32 * self.scale;
-        let y = (s.h - pet_h) / 2;
-        sprite::draw(buf, s.w as usize, frame, self.x, y, self.scale, flip);
+        let y = (s.h - PET_H * self.scale) / 2;
+        atlas.draw(buf, s.w as usize, p.clip, p.frame, p.x, y, self.scale, p.mirrored());
 
         let size = SIZE { cx: s.w, cy: s.h };
         let src = POINT { x: 0, y: 0 };
@@ -772,8 +803,27 @@ impl Pet {
         if ok == 0 {
             eprintln!("UpdateLayeredWindow failed: {}", std::io::Error::last_os_error());
         }
-        self.last = Some((frame, self.x, flip));
+        self.last = Some(key);
     }
+}
+
+/// Milliseconds since the last keyboard or mouse input.
+fn user_idle_ms() -> u64 {
+    use windows_sys::Win32::System::SystemInformation::GetTickCount;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut info = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    if unsafe { GetLastInputInfo(&mut info) } == 0 {
+        return 0;
+    }
+    unsafe { GetTickCount() }.wrapping_sub(info.dwTime) as u64
+}
+
+/// False under Do Not Disturb / quiet hours / presentation mode / a full-screen app.
+fn notifications_allowed() -> bool {
+    use windows_sys::Win32::UI::Shell::{QUNS_ACCEPTS_NOTIFICATIONS, SHQueryUserNotificationState};
+    let mut state = 0;
+    let hr = unsafe { SHQueryUserNotificationState(&mut state) };
+    hr != 0 || state == QUNS_ACCEPTS_NOTIFICATIONS
 }
 
 /// The right-click menu. Built from a snapshot of the state and shown without holding the APP
@@ -845,6 +895,8 @@ fn show_menu(controller: HWND) {
             app.settings.side = side;
             app.settings.save();
             app.side = side;
+            app.player.mirror_all = side == Side::Left;
+            app.relocate = true;
             app.layout = None; // forces re-placement on the next layout poll
             if let Some(pet) = app.pet.as_mut() {
                 pet.surface = None;

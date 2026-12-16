@@ -106,28 +106,63 @@ idle ──UserPromptSubmit──▶ working ──Stop──▶ waiting ──U
 - A session is dropped on `SessionEnd`, or when `claude_pid` no longer exists (check every 10 s).
 - The app keeps sessions in memory only.
 
-## 5. Mascot state (aggregate)
+## 5. Mascot behaviour (approved 2026-12-16)
 
-Priority: `attention` > `working` > `waiting` > `idle` > `sleeping`.
+Sprites: `shared/sprites/clawdy.json` (clips, 1 cell = 1 px at 100 % scale, integer upscaling on
+high-DPI). The pet faces left; it is mirrored to face right. When the pet lives on the **left** side,
+the laptop clips and the permission scene are mirrored as a whole.
 
-| Mascot state | Condition |
+### 5.1 Base state (first matching row wins)
+
+| # | State | When | Clip |
+|---|---|---|---|
+| 1 | **working** | ≥ 1 session working (silent > 10 min counts as not working) | `typing`; frame time by number of working sessions 1/2/3/4/≥5: 83/66/54/46/40 ms. If every working session is compacting: `compacting` |
+| 2 | **needs permission** | nobody working, ≥ 1 session waiting for an approval or an answer | ladder below |
+| 3 | **waiting** | nobody working, ≥ 1 session waiting (also after an error) | ladder below |
+| 4 | **idle** | Claude running, nothing working or waiting, activity in the last 10 min | `idle` |
+| 5 | **sleeping** | Claude not running; **or** no activity for 10 min (stays asleep until something starts; the user coming back does not wake it); **or** the ladder reached sleep | `lie_down` → `sleep` |
+
+"Activity" = any hook event, or Claude being started. While another session works, a
+needs-permission reminder still shows its bubble (no scene).
+
+### 5.2 One-shot events (played once, then back to the base state)
+
+- **done**: a session sends `Stop` after working ≥ 2 min without a pause → `done` (jump + confetti), no bubble.
+- **error**: `StopFailure` → `error` + bubble "Error" for 8 s; the session then counts as waiting and
+  the list shows "error".
+
+### 5.3 Reminder ladder (waiting and needs permission)
+
+Clock = time since the **newest** reply (a new reply restarts the ladder).
+
+| Time | waiting | needs permission |
+|---|---|---|
+| 0 | stands, blinks | reminder: `attention_scene` + bubble |
+| 5, 10, 20 min | reminder: `wave` + bubble, then walks left↔right (turning at the edges) | reminder: `attention_scene` + bubble, then guards the laptop (`attention_guard`) |
+| 35 min | reminder, then walks home → idle | reminder, then puts the laptop away → idle |
+| 50 min | `lie_down` → sleep | same |
+
+Modifiers:
+- **seen**: opening the list snoozes reminders for 15 min (sessions stay in the list).
+- **away**: no keyboard/mouse input for 5 min → no reminders, no walking, no bubbles; the ladder
+  clock keeps running. On return, if something waits: wake up if asleep, wave, bubble
+  "Waiting for you 25 min · 2 chats" (longest wait, count), then idle for 15 min, then sleep.
+  If nothing waits, a sleeping pet keeps sleeping.
+- **Do Not Disturb** (Windows notifications off / quiet hours / presentation): no bubbles.
+- **locked screen**: everything paused; re-evaluated on unlock.
+- Bubble: 8 s.
+
+### 5.4 Transitions (always played to the end, ≤ ~1 s)
+
+| From → to | Played in between |
 |---|---|
-| `sleeping` | no Claude process running at all (CLI or Desktop) |
-| `idle` | Claude running, no session working or waiting |
-| `working` | any session `working` |
-| `waiting` | any session `waiting`, none working |
-| `attention` | any session `attention` |
-
-Reminder cycle in `waiting` / `attention` (constants shared by both platforms):
-
-| Constant | Value |
-|---|---|
-| `REMIND_INTERVAL` | 5 min |
-| First reminder | at `waiting_since + REMIND_INTERVAL`: wave + bubble |
-| After the first reminder | **walks left↔right** inside its free area; every `REMIND_INTERVAL` stops, waves, shows the bubble, walks on |
-| Bubble visible for | 8 s |
-| `attention` | bubble shown immediately, then the same cycle |
-| Stop walking | when no session is `waiting`/`attention` |
+| no laptop → working / needs permission | `working_intro` (pulls the laptop out) |
+| working → needs permission | nothing: the scene starts from typing |
+| needs permission → working (approved) | nothing: straight into `typing` |
+| laptop held → anything without it | `working_outro` (puts it away) |
+| awake → sleeping | `lie_down` |
+| sleeping → awake | `wake_up` |
+| away from home → state that stands still | walks home, turns to the front |
 
 ## 6. Claude Desktop chats and Design (not Claude Code)
 

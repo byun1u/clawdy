@@ -32,5 +32,9 @@
   "settings.hooks.not_found": "Claude Code ще не знайдено",
   "settings.hooks.invalid": "~/.claude/settings.json містить некоректний JSON, тому його не змінено",
   "settings.language.uk": "Українська",
-  "settings.language.en": "English"
+  "settings.language.en": "English",
+  "bubble.error": "Помилка",
+  "bubble.return": "Чекаю на тебе {duration} · чатів: {count}",
+  "list.attention_for": "потрібен дозвіл {duration}",
+  "list.error": "помилка"
 }

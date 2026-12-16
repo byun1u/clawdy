@@ -37,6 +37,7 @@ pub struct Row {
     pub subtitle: String,
     pub since: u64,
     pub attention: bool,
+    pub error: bool,
     pub target: Target,
 }
 
@@ -328,8 +329,12 @@ fn paint(hwnd: HWND, s: &State) {
             SelectObject(dc, s.fonts[2] as HGDIOBJ);
             SetTextColor(dc, rgb(t.muted));
             let elapsed = now.saturating_sub(row.since);
-            let waited = if elapsed < 60_000 {
+            let waited = if row.error {
+                i18n.t("list.error")
+            } else if elapsed < 60_000 {
                 i18n.t("duration.just_now")
+            } else if row.attention {
+                i18n.f("list.attention_for", &[("duration", i18n.duration(elapsed))])
             } else {
                 i18n.f("list.waiting_for", &[("duration", i18n.duration(elapsed))])
             };

@@ -16,8 +16,11 @@ Public, open source (MIT), unofficial fan project. Read before working:
 - Pixel art is **our own** (`shared/sprites/`). Never extract frames from Anthropic apps or videos.
 - **New or changed animations need the user's approval as GIFs first**: render them with
   `python tools/preview_gifs.py _local/preview [ffmpeg]` and wait for a yes before changing the app.
-- States: `sleeping` (no Claude process), `idle`, `working` (laptop + typing), `waiting` (wave + bubble
-  after 5 min, then walks left↔right, reminds every 5 min), `attention` (bubble at once). No sound.
+- Behaviour (states, reminder ladder 5/10/20/35 min → idle → sleep at 50 min, done/error one-shots,
+  away/snooze/Do-Not-Disturb rules, transitions) is specified in `docs/PROTOCOL.md` §5. No sound.
+- Sprites live in `shared/sprites/clawdy.json` (approved by the user, frame by frame). Canvas 52×38 at
+  1 px per cell; the needs-permission scene is 112×38. Extra colours allowed only for confetti
+  (`#E5484D #F5C04A #46A758 #3E8BE6 #8E4EC6 #E5649B`).
 - Click → popup list of waiting sessions with "waiting N min"; click a row → focus the **existing**
   window/tab, never open a new one.
 - Windows: pet lives in the taskbar's free area, left or right of the icons (user setting), shifts

@@ -32,5 +32,9 @@
   "settings.hooks.not_found": "Claude Code not found yet",
   "settings.hooks.invalid": "~/.claude/settings.json is not valid JSON, so it was left untouched",
   "settings.language.uk": "Українська",
-  "settings.language.en": "English"
+  "settings.language.en": "English",
+  "bubble.error": "Error",
+  "bubble.return": "Waiting for you {duration} · {count} chats",
+  "list.attention_for": "needs approval {duration}",
+  "list.error": "error"
 }

@@ -3,6 +3,7 @@
 
 # Local-only reference material (screen recordings of third-party apps are never committed)
 /*.mp4
+/*.zip
 /_local/
 
 # Installer output

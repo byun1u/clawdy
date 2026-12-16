@@ -1,14 +1,14 @@
-//! Session model and mascot state (docs/PROTOCOL.md §4–5). Pure logic, no Win32.
+//! Session model (docs/PROTOCOL.md §4–5). Pure logic, no Win32.
 
 use std::collections::HashMap;
 
 use serde_json::Value;
 
-pub const REMIND_INTERVAL_MS: u64 = 5 * 60 * 1000;
-pub const BUBBLE_MS: u64 = 8 * 1000;
-/// A session that says "working" but sent nothing for this long is treated as idle: an
+/// A session that says "working" but sent nothing for this long is treated as not working: an
 /// interrupted turn (Esc) sends no `Stop`.
 pub const STALE_WORKING_MS: u64 = 10 * 60 * 1000;
+/// A turn at least this long earns the "done" celebration when it ends.
+pub const DONE_MIN_WORK_MS: u64 = 2 * 60 * 1000;
 
 /// One helper → app message (PROTOCOL §2).
 #[derive(Clone, Debug, PartialEq)]
@@ -57,6 +57,12 @@ pub struct Session {
     pub state: SessionState,
     /// When the session started waiting for the user (Waiting / Attention).
     pub since: u64,
+    /// The turn ended with an error (`StopFailure`); the session counts as waiting.
+    pub error: bool,
+    /// Claude is compacting the conversation (`PreCompact` until the next event).
+    pub compacting: bool,
+    /// Start of the current working stretch (for the "done" celebration).
+    working_since: Option<u64>,
     last_ts: u64,
 }
 
@@ -70,28 +76,45 @@ impl Session {
             .unwrap_or("Claude")
             .to_owned()
     }
+
+    fn is_working(&self, now: u64) -> bool {
+        self.state == SessionState::Working && now.saturating_sub(self.last_ts) < STALE_WORKING_MS
+    }
 }
 
+/// Played once when an event happens (PROTOCOL §5.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mascot {
-    Sleeping,
-    Idle,
-    Working,
-    /// `since` = oldest waiting session.
-    Waiting { since: u64 },
-    Attention { since: u64 },
+pub enum OneShot {
+    Done,
+    Error,
+}
+
+/// The newest wait, which drives the reminder ladder (PROTOCOL §5.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Wait {
+    /// When the newest waiting/needs-permission session started waiting.
+    pub newest: u64,
+    /// When the longest-waiting session started waiting.
+    pub oldest: u64,
+    /// Any session needs a permission / an answer.
+    pub attention: bool,
+    pub count: usize,
 }
 
 #[derive(Default)]
 pub struct Store {
     sessions: HashMap<String, Session>,
+    /// Time of the last hook event of any kind ("activity", PROTOCOL §5.1).
+    pub last_event: u64,
 }
 
 impl Store {
-    pub fn apply(&mut self, e: &Event) {
+    /// Applies one event; returns a one-shot animation to play, if the event earns one.
+    pub fn apply(&mut self, e: &Event) -> Option<OneShot> {
+        self.last_event = self.last_event.max(e.ts);
         if e.event == "SessionEnd" {
             self.sessions.remove(&e.session_id);
-            return;
+            return None;
         }
         let current = self.sessions.get(&e.session_id).map(|s| s.state);
         let next = match e.event.as_str() {
@@ -109,10 +132,10 @@ impl Store {
             "PermissionRequest" => Some(SessionState::Attention),
             "Notification" => match e.notification_type.as_deref() {
                 Some("permission_prompt" | "elicitation_dialog") => Some(SessionState::Attention),
-                _ => return,
+                _ => return None,
             },
             "Stop" | "StopFailure" => Some(SessionState::Waiting),
-            _ => return,
+            _ => return None,
         };
 
         let s = self.sessions.entry(e.session_id.clone()).or_insert_with(|| Session {
@@ -122,10 +145,13 @@ impl Store {
             wt_session: None,
             state: SessionState::Idle,
             since: e.ts,
+            error: false,
+            compacting: false,
+            working_since: None,
             last_ts: 0,
         });
         if e.ts < s.last_ts {
-            return; // hooks run asynchronously: ignore a late, older event
+            return None; // hooks run asynchronously: ignore a late, older event
         }
         s.last_ts = e.ts;
         if e.cwd.is_some() {
@@ -139,15 +165,39 @@ impl Store {
         }
         s.host.clone_from(&e.host);
 
-        if let Some(state) = next {
-            let was_waiting = matches!(s.state, SessionState::Waiting | SessionState::Attention);
-            let now_waiting = matches!(state, SessionState::Waiting | SessionState::Attention);
-            let escalated = state == SessionState::Attention && s.state == SessionState::Waiting;
-            if now_waiting && (!was_waiting || escalated) {
-                s.since = e.ts;
+        let Some(state) = next else { return None };
+        let mut shot = None;
+        match state {
+            SessionState::Working => {
+                if s.state != SessionState::Working {
+                    s.working_since = Some(e.ts);
+                }
+                s.error = false;
+                s.compacting = e.event == "PreCompact";
             }
-            s.state = state;
+            SessionState::Waiting | SessionState::Attention => {
+                let was_waiting = matches!(s.state, SessionState::Waiting | SessionState::Attention);
+                let escalated = state == SessionState::Attention && s.state == SessionState::Waiting;
+                if !was_waiting || escalated {
+                    s.since = e.ts;
+                }
+                if e.event == "StopFailure" {
+                    s.error = true;
+                    shot = Some(OneShot::Error);
+                } else if e.event == "Stop" {
+                    s.error = false;
+                    let worked = s.working_since.map_or(0, |w| e.ts.saturating_sub(w));
+                    if s.state == SessionState::Working && worked >= DONE_MIN_WORK_MS {
+                        shot = Some(OneShot::Done);
+                    }
+                }
+                s.compacting = false;
+                s.working_since = None;
+            }
+            SessionState::Idle => {}
         }
+        s.state = state;
+        shot
     }
 
     /// Drops every session from `host` (e.g. Claude Desktop chats once the user looked at them).
@@ -160,24 +210,33 @@ impl Store {
         self.sessions.retain(|_, s| s.pid.is_none_or(&alive));
     }
 
-    pub fn mascot(&self, claude_running: bool, now: u64) -> Mascot {
-        let oldest = |state| {
-            self.sessions.values().filter(|s| s.state == state).map(|s| s.since).min()
-        };
-        let working = self.sessions.values().any(|s| {
-            s.state == SessionState::Working && now.saturating_sub(s.last_ts) < STALE_WORKING_MS
-        });
-        if let Some(since) = oldest(SessionState::Attention) {
-            Mascot::Attention { since }
-        } else if working {
-            Mascot::Working
-        } else if let Some(since) = oldest(SessionState::Waiting) {
-            Mascot::Waiting { since }
-        } else if claude_running || !self.sessions.is_empty() {
-            Mascot::Idle
-        } else {
-            Mascot::Sleeping
+    /// Number of sessions working right now (stale ones excluded).
+    pub fn working_count(&self, now: u64) -> usize {
+        self.sessions.values().filter(|s| s.is_working(now)).count()
+    }
+
+    /// True when every working session is compacting (and at least one works).
+    pub fn all_compacting(&self, now: u64) -> bool {
+        let working: Vec<&Session> = self.sessions.values().filter(|s| s.is_working(now)).collect();
+        !working.is_empty() && working.iter().all(|s| s.compacting)
+    }
+
+    /// The newest wait among waiting / needs-permission sessions.
+    pub fn wait(&self) -> Option<Wait> {
+        let waiting: Vec<&Session> = self
+            .sessions
+            .values()
+            .filter(|s| matches!(s.state, SessionState::Waiting | SessionState::Attention))
+            .collect();
+        if waiting.is_empty() {
+            return None;
         }
+        Some(Wait {
+            newest: waiting.iter().map(|s| s.since).max().unwrap_or(0),
+            oldest: waiting.iter().map(|s| s.since).min().unwrap_or(0),
+            attention: waiting.iter().any(|s| s.state == SessionState::Attention),
+            count: waiting.len(),
+        })
     }
 
     /// Sessions waiting for the user, longest-waiting first.
@@ -192,25 +251,11 @@ impl Store {
     }
 }
 
-/// What the waiting reminder cycle shows right now (PROTOCOL §5).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Reminder {
-    pub walking: bool,
-    pub bubble: bool,
-}
-
-/// `interval` is `REMIND_INTERVAL_MS`, or shorter with `--fast-reminders` for testing.
-pub fn reminder_every(now: u64, since: u64, attention: bool, interval: u64) -> Reminder {
-    let elapsed = now.saturating_sub(since);
-    let cycles = elapsed / interval;
-    let in_cycle = elapsed % interval;
-    let bubble = in_cycle < BUBBLE_MS && (cycles >= 1 || attention);
-    Reminder { walking: cycles >= 1 && !bubble, bubble }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const MIN: u64 = 60_000;
 
     fn ev(event: &str, sid: &str, ts: u64) -> Event {
         Event {
@@ -234,37 +279,28 @@ mod tests {
     }
 
     #[test]
-    fn lifecycle_working_waiting_end() {
+    fn lifecycle_and_counts() {
         let mut st = Store::default();
-        assert_eq!(st.mascot(false, 0), Mascot::Sleeping);
         st.apply(&ev("UserPromptSubmit", "a", 10));
-        assert_eq!(st.mascot(true, 0), Mascot::Working);
+        st.apply(&ev("UserPromptSubmit", "b", 11));
+        assert_eq!(st.working_count(12), 2);
         st.apply(&ev("Stop", "a", 20));
-        assert_eq!(st.mascot(true, 0), Mascot::Waiting { since: 20 });
+        assert_eq!(st.working_count(21), 1);
+        let w = st.wait().unwrap();
+        assert_eq!((w.newest, w.count, w.attention), (20, 1, false));
         assert_eq!(st.waiting()[0].title(), "proj");
         st.apply(&ev("SessionEnd", "a", 30));
-        assert_eq!(st.mascot(true, 0), Mascot::Idle);
+        assert!(st.wait().is_none());
+        assert_eq!(st.last_event, 30);
     }
 
     #[test]
-    fn attention_beats_working_and_late_events_are_ignored() {
-        let mut st = Store::default();
-        st.apply(&ev("UserPromptSubmit", "a", 10));
-        st.apply(&ev("PermissionRequest", "b", 11));
-        assert_eq!(st.mascot(true, 0), Mascot::Attention { since: 11 });
-        st.apply(&ev("Stop", "a", 30));
-        st.apply(&ev("PostToolUse", "a", 25)); // late
-        assert_eq!(st.waiting().len(), 2);
-    }
-
-    #[test]
-    fn idle_prompt_notification_does_not_reset_waiting_clock() {
+    fn newest_wait_drives_the_ladder() {
         let mut st = Store::default();
         st.apply(&ev("Stop", "a", 100));
-        let mut n = ev("Notification", "a", 60_100);
-        n.notification_type = Some("idle_prompt".into());
-        st.apply(&n);
-        assert_eq!(st.mascot(true, 0), Mascot::Waiting { since: 100 });
+        st.apply(&ev("PermissionRequest", "b", 500));
+        let w = st.wait().unwrap();
+        assert_eq!((w.newest, w.oldest, w.attention, w.count), (500, 100, true, 2));
     }
 
     #[test]
@@ -274,18 +310,57 @@ mod tests {
         st.apply(&ev("Stop", "a", 20));
         st.apply(&ev("SubagentStop", "a", 21));
         st.apply(&ev("PostToolUse", "a", 22));
-        assert_eq!(st.mascot(true, 30), Mascot::Waiting { since: 20 });
-        st.apply(&ev("UserPromptSubmit", "a", 40));
-        assert_eq!(st.mascot(true, 41), Mascot::Working);
+        assert_eq!(st.working_count(30), 0);
+        assert_eq!(st.wait().unwrap().newest, 20);
     }
 
     #[test]
-    fn approval_resumes_work_and_stale_work_goes_idle() {
+    fn approval_resumes_work_and_stale_work_stops_counting() {
         let mut st = Store::default();
         st.apply(&ev("PermissionRequest", "a", 10));
         st.apply(&ev("PostToolUse", "a", 20));
-        assert_eq!(st.mascot(true, 21), Mascot::Working);
-        assert_eq!(st.mascot(true, 20 + STALE_WORKING_MS), Mascot::Idle);
+        assert_eq!(st.working_count(21), 1);
+        assert_eq!(st.working_count(20 + STALE_WORKING_MS), 0);
+    }
+
+    #[test]
+    fn done_only_after_a_long_turn() {
+        let mut st = Store::default();
+        st.apply(&ev("UserPromptSubmit", "a", 0));
+        assert_eq!(st.apply(&ev("Stop", "a", MIN)), None);
+        st.apply(&ev("UserPromptSubmit", "a", 2 * MIN));
+        st.apply(&ev("PostToolUse", "a", 3 * MIN));
+        assert_eq!(st.apply(&ev("Stop", "a", 5 * MIN)), Some(OneShot::Done));
+    }
+
+    #[test]
+    fn error_marks_the_session() {
+        let mut st = Store::default();
+        st.apply(&ev("UserPromptSubmit", "a", 0));
+        assert_eq!(st.apply(&ev("StopFailure", "a", 10)), Some(OneShot::Error));
+        assert!(st.waiting()[0].error);
+        st.apply(&ev("UserPromptSubmit", "a", 20));
+        assert!(!st.sessions["a"].error);
+    }
+
+    #[test]
+    fn compacting_until_the_next_event() {
+        let mut st = Store::default();
+        st.apply(&ev("UserPromptSubmit", "a", 0));
+        st.apply(&ev("PreCompact", "a", 1));
+        assert!(st.all_compacting(2));
+        st.apply(&ev("PostToolUse", "a", 3));
+        assert!(!st.all_compacting(4));
+    }
+
+    #[test]
+    fn idle_prompt_notification_does_not_reset_waiting_clock() {
+        let mut st = Store::default();
+        st.apply(&ev("Stop", "a", 100));
+        let mut n = ev("Notification", "a", 60_100);
+        n.notification_type = Some("idle_prompt".into());
+        st.apply(&n);
+        assert_eq!(st.wait().unwrap().newest, 100);
     }
 
     #[test]
@@ -293,18 +368,6 @@ mod tests {
         let mut st = Store::default();
         st.apply(&ev("Stop", "a", 1));
         st.retain_alive(|pid| pid != 42);
-        assert_eq!(st.mascot(false, 0), Mascot::Sleeping);
-    }
-
-    #[test]
-    fn reminder_cycle() {
-        let m = 60_000;
-        let reminder = |now, since, attention| reminder_every(now, since, attention, REMIND_INTERVAL_MS);
-        assert_eq!(reminder(4 * m, 0, false), Reminder { walking: false, bubble: false });
-        assert_eq!(reminder(5 * m + 1_000, 0, false), Reminder { walking: false, bubble: true });
-        assert_eq!(reminder(6 * m, 0, false), Reminder { walking: true, bubble: false });
-        assert_eq!(reminder(10 * m + 2_000, 0, false), Reminder { walking: false, bubble: true });
-        assert_eq!(reminder(1_000, 0, true), Reminder { walking: false, bubble: true });
-        assert_eq!(reminder(60_000, 0, true), Reminder { walking: false, bubble: false });
+        assert!(st.wait().is_none());
     }
 }
