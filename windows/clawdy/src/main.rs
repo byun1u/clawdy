@@ -65,7 +65,7 @@ const LAYOUT_POLL: Duration = Duration::from_millis(1500);
 const PROCS_POLL: Duration = Duration::from_secs(3);
 const FAST_REMIND_MS: u64 = 20_000;
 /// Pet height as a share of the taskbar height.
-const PET_HEIGHT_SHARE: f32 = 0.6;
+const PET_HEIGHT_SHARE: f32 = 0.66;
 
 static CONTROLLER: AtomicUsize = AtomicUsize::new(0);
 
@@ -522,7 +522,7 @@ impl App {
     fn tick(&mut self) {
         self.tick = self.tick.wrapping_add(1);
         let tick = self.tick;
-        let mascot = self.store.mascot(self.claude_running);
+        let mascot = self.store.mascot(self.claude_running, now_ms());
         if self.last_mascot != Some(mascot) {
             eprintln!("mascot: {mascot:?}");
             self.last_mascot = Some(mascot);

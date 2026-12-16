@@ -6,6 +6,9 @@ use serde_json::Value;
 
 pub const REMIND_INTERVAL_MS: u64 = 5 * 60 * 1000;
 pub const BUBBLE_MS: u64 = 8 * 1000;
+/// A session that says "working" but sent nothing for this long is treated as idle: an
+/// interrupted turn (Esc) sends no `Stop`.
+pub const STALE_WORKING_MS: u64 = 10 * 60 * 1000;
 
 /// One helper → app message (PROTOCOL §2).
 #[derive(Clone, Debug, PartialEq)]
@@ -90,12 +93,19 @@ impl Store {
             self.sessions.remove(&e.session_id);
             return;
         }
+        let current = self.sessions.get(&e.session_id).map(|s| s.state);
         let next = match e.event.as_str() {
             "SessionStart" => None,
-            "UserPromptSubmit" | "PreToolUse" | "PostToolUse" | "PostToolUseFailure"
-            | "SubagentStart" | "SubagentStop" | "PreCompact" | "PostCompact" => {
-                Some(SessionState::Working)
-            }
+            // Only a new prompt starts a new turn.
+            "UserPromptSubmit" => Some(SessionState::Working),
+            // Tool and subagent activity keeps a turn going, but must not wake a session that is
+            // already waiting for the user: background subagents and late async hooks can still
+            // report after `Stop`.
+            "PreToolUse" | "PostToolUse" | "PostToolUseFailure" | "SubagentStart"
+            | "SubagentStop" | "PreCompact" | "PostCompact" => match current {
+                Some(SessionState::Waiting) => None,
+                _ => Some(SessionState::Working),
+            },
             "PermissionRequest" => Some(SessionState::Attention),
             "Notification" => match e.notification_type.as_deref() {
                 Some("permission_prompt" | "elicitation_dialog") => Some(SessionState::Attention),
@@ -150,13 +160,16 @@ impl Store {
         self.sessions.retain(|_, s| s.pid.is_none_or(&alive));
     }
 
-    pub fn mascot(&self, claude_running: bool) -> Mascot {
+    pub fn mascot(&self, claude_running: bool, now: u64) -> Mascot {
         let oldest = |state| {
             self.sessions.values().filter(|s| s.state == state).map(|s| s.since).min()
         };
+        let working = self.sessions.values().any(|s| {
+            s.state == SessionState::Working && now.saturating_sub(s.last_ts) < STALE_WORKING_MS
+        });
         if let Some(since) = oldest(SessionState::Attention) {
             Mascot::Attention { since }
-        } else if self.sessions.values().any(|s| s.state == SessionState::Working) {
+        } else if working {
             Mascot::Working
         } else if let Some(since) = oldest(SessionState::Waiting) {
             Mascot::Waiting { since }
@@ -223,14 +236,14 @@ mod tests {
     #[test]
     fn lifecycle_working_waiting_end() {
         let mut st = Store::default();
-        assert_eq!(st.mascot(false), Mascot::Sleeping);
+        assert_eq!(st.mascot(false, 0), Mascot::Sleeping);
         st.apply(&ev("UserPromptSubmit", "a", 10));
-        assert_eq!(st.mascot(true), Mascot::Working);
+        assert_eq!(st.mascot(true, 0), Mascot::Working);
         st.apply(&ev("Stop", "a", 20));
-        assert_eq!(st.mascot(true), Mascot::Waiting { since: 20 });
+        assert_eq!(st.mascot(true, 0), Mascot::Waiting { since: 20 });
         assert_eq!(st.waiting()[0].title(), "proj");
         st.apply(&ev("SessionEnd", "a", 30));
-        assert_eq!(st.mascot(true), Mascot::Idle);
+        assert_eq!(st.mascot(true, 0), Mascot::Idle);
     }
 
     #[test]
@@ -238,7 +251,7 @@ mod tests {
         let mut st = Store::default();
         st.apply(&ev("UserPromptSubmit", "a", 10));
         st.apply(&ev("PermissionRequest", "b", 11));
-        assert_eq!(st.mascot(true), Mascot::Attention { since: 11 });
+        assert_eq!(st.mascot(true, 0), Mascot::Attention { since: 11 });
         st.apply(&ev("Stop", "a", 30));
         st.apply(&ev("PostToolUse", "a", 25)); // late
         assert_eq!(st.waiting().len(), 2);
@@ -251,7 +264,28 @@ mod tests {
         let mut n = ev("Notification", "a", 60_100);
         n.notification_type = Some("idle_prompt".into());
         st.apply(&n);
-        assert_eq!(st.mascot(true), Mascot::Waiting { since: 100 });
+        assert_eq!(st.mascot(true, 0), Mascot::Waiting { since: 100 });
+    }
+
+    #[test]
+    fn background_activity_after_stop_keeps_waiting() {
+        let mut st = Store::default();
+        st.apply(&ev("UserPromptSubmit", "a", 10));
+        st.apply(&ev("Stop", "a", 20));
+        st.apply(&ev("SubagentStop", "a", 21));
+        st.apply(&ev("PostToolUse", "a", 22));
+        assert_eq!(st.mascot(true, 30), Mascot::Waiting { since: 20 });
+        st.apply(&ev("UserPromptSubmit", "a", 40));
+        assert_eq!(st.mascot(true, 41), Mascot::Working);
+    }
+
+    #[test]
+    fn approval_resumes_work_and_stale_work_goes_idle() {
+        let mut st = Store::default();
+        st.apply(&ev("PermissionRequest", "a", 10));
+        st.apply(&ev("PostToolUse", "a", 20));
+        assert_eq!(st.mascot(true, 21), Mascot::Working);
+        assert_eq!(st.mascot(true, 20 + STALE_WORKING_MS), Mascot::Idle);
     }
 
     #[test]
@@ -259,7 +293,7 @@ mod tests {
         let mut st = Store::default();
         st.apply(&ev("Stop", "a", 1));
         st.retain_alive(|pid| pid != 42);
-        assert_eq!(st.mascot(false), Mascot::Sleeping);
+        assert_eq!(st.mascot(false, 0), Mascot::Sleeping);
     }
 
     #[test]

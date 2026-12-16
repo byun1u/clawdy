@@ -9,23 +9,23 @@ import zlib
 from pathlib import Path
 
 STAND = [
-    "..................",
-    "..................",
-    "....oooooooooo....",
-    "....oooooooooo....",
-    "..ooookooookoooo..",
-    "....oooooooooo....",
-    "....oooooooooo....",
-    "....oooooooooo....",
-    ".....o.o..o.o.....",
-    ".....o.o..o.o.....",
+    "................",
+    "................",
+    "....oooooooo....",
+    "....okooooko....",
+    "..oooooooooooo..",
+    "..oooooooooooo..",
+    "....oooooooo....",
+    "....oooooooo....",
+    "....o.o..o.o....",
+    "....o.o..o.o....",
 ]
 COLORS = {"o": (0xD9, 0x77, 0x57, 255), "k": (0x1A, 0x1A, 0x1A, 255)}
 SIZES = [16, 24, 32, 48, 64, 128, 256]
 
 
 def png(size: int) -> bytes:
-    rows = STAND[2:]  # drop the empty top rows: 18x8 art
+    rows = STAND[2:]  # drop the empty top rows: 16x8 art
     art_w, art_h = len(rows[0]), len(rows)
     scale = max(1, size // art_w)
     ox = (size - art_w * scale) // 2
