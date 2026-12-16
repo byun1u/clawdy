@@ -12,7 +12,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_PIPE_BUSY, GENERIC_WRITE, GetLastError, INVALID_HANDLE_VALUE,
+    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, GENERIC_WRITE, GetLastError,
+    INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Storage::FileSystem::{CreateFileW, OPEN_EXISTING, WriteFile};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -35,7 +36,10 @@ fn main() {
 
 fn run() -> Option<()> {
     let mut input = String::new();
-    std::io::stdin().take(MAX_STDIN).read_to_string(&mut input).ok()?;
+    std::io::stdin()
+        .take(MAX_STDIN)
+        .read_to_string(&mut input)
+        .ok()?;
     let hook: Value = serde_json::from_str(&input).ok()?;
 
     let (claude_pid, host) = ancestry();
@@ -67,21 +71,41 @@ fn pipe_name() -> Vec<u16> {
 }
 
 fn send(name: &[u16], data: &[u8]) -> Option<()> {
-    for _ in 0..2 {
+    for attempt in 0..4 {
         let h = unsafe {
-            CreateFileW(name.as_ptr(), GENERIC_WRITE, 0, null(), OPEN_EXISTING, 0, null_mut())
+            CreateFileW(
+                name.as_ptr(),
+                GENERIC_WRITE,
+                0,
+                null(),
+                OPEN_EXISTING,
+                0,
+                null_mut(),
+            )
         };
         if h == INVALID_HANDLE_VALUE {
-            if unsafe { GetLastError() } == ERROR_PIPE_BUSY
-                && unsafe { WaitNamedPipeW(name.as_ptr(), PIPE_WAIT_MS) } != 0
-            {
-                continue;
+            match unsafe { GetLastError() } {
+                ERROR_PIPE_BUSY if unsafe { WaitNamedPipeW(name.as_ptr(), PIPE_WAIT_MS) } != 0 => {
+                    continue;
+                }
+                // The app re-creates its pipe instance right after each client: a hook that
+                // lands in that gap sees "not found". Retry briefly; the app may also not run.
+                ERROR_FILE_NOT_FOUND if attempt < 3 => {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    continue;
+                }
+                _ => return None,
             }
-            return None; // app not running
         }
         let mut written = 0u32;
         unsafe {
-            WriteFile(h, data.as_ptr(), data.len() as u32, &mut written, null_mut());
+            WriteFile(
+                h,
+                data.as_ptr(),
+                data.len() as u32,
+                &mut written,
+                null_mut(),
+            );
             CloseHandle(h);
         }
         return Some(());
@@ -97,7 +121,9 @@ fn ancestry() -> (Option<u32>, &'static str) {
     let mut claude_pid = None;
     let mut host = "cli";
     for _ in 0..MAX_DEPTH {
-        let Some((parent, name)) = tree.get(&pid) else { break };
+        let Some((parent, name)) = tree.get(&pid) else {
+            break;
+        };
         let name = name.to_ascii_lowercase();
         if name == "claude.exe" {
             let path = image_path(pid).unwrap_or_default().to_ascii_lowercase();
@@ -136,7 +162,11 @@ fn process_tree() -> HashMap<u32, (u32, String)> {
         entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
         let mut ok = Process32FirstW(snap, &mut entry);
         while ok != 0 {
-            let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+            let len = entry
+                .szExeFile
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(entry.szExeFile.len());
             let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
             map.insert(entry.th32ProcessID, (entry.th32ParentProcessID, name));
             ok = Process32NextW(snap, &mut entry);

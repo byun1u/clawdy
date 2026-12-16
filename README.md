@@ -1,58 +1,86 @@
 # Clawdy
 
-**A tiny pixel pet that lives on your Windows 11 taskbar (and your Mac's menu bar or notch) and tells you what Claude is doing.**
+**A tiny pixel pet that lives on your Windows 11 taskbar and shows what Claude is doing.**
+It types while Claude works, waves when Claude has answered, gets its hand slapped when Claude needs your approval, throws confetti when a long task is done, and falls asleep when nothing happens.
 
-[Українською](README.uk.md) · [Protocol](docs/PROTOCOL.md) · [macOS](docs/macos.md) · [Windows](docs/windows.md)
+[Українською](README.uk.md) · [How it works](docs/PROTOCOL.md) · [Windows](docs/windows.md) · [macOS](docs/macos.md)
 
-> **Status:** in development (Windows first, then macOS). Unofficial fan project, not affiliated with or endorsed by Anthropic. "Claude" is a trademark of Anthropic.
+[![Windows build](../../actions/workflows/windows.yml/badge.svg)](../../actions/workflows/windows.yml)
 
-<!-- MEDIA: docs/media/hero.gif: the pet on a real taskbar going working → waiting → walking → click → list -->
+> **Status:** Windows works; macOS (menu bar / next to the notch) comes next. Unofficial fan project, not affiliated with or endorsed by Anthropic. "Claude" is a trademark of Anthropic.
+
+<p align="center"><img src="docs/media/hero.gif" width="510" alt="Clawdy types on a laptop, puts it away, waves with a 'Waiting for you · 2 chats' bubble and walks along the taskbar"></p>
 
 ---
 
-## What it does
+## Meet Clawdy
 
-Clawdy sits in the free space of your taskbar, next to your app icons, and reacts to your Claude sessions:
+Clawdy sits in the free space of your taskbar, next to your app icons, and reacts to every Claude session you have open, in a terminal, in VS Code or in Claude Desktop.
 
-| When | Clawdy | |
+| | When | What Clawdy does |
 |---|---|---|
-| Claude is working on something (any session) | pulls out a laptop and types | <!-- MEDIA: docs/media/working.gif --> |
-| Claude has answered and waits for you | stands and blinks; at **5, 10, 20 and 35 min** waves with a bubble and **walks left and right** in between; then idles and falls asleep at 50 min | <!-- MEDIA: docs/media/waiting.gif --> |
-| Claude needs an approval (permission prompt, question) | reaches for the laptop and a second pet slaps its hand: "not allowed!" (at once, then at 5, 10, 20, 35 min) | <!-- MEDIA: docs/media/attention.gif --> |
-| Claude is not running at all, or nothing happened for 10 min | lies down and sleeps, with floating *z Z Z* | <!-- MEDIA: docs/media/sleeping.gif --> |
-| A long task (2 min+) finished | jumps with confetti | <!-- MEDIA: docs/media/done.gif --> |
-| A session failed | looks around, bubble "Error" | <!-- MEDIA: docs/media/error.gif --> |
-| Several sessions work at once | types faster (1–5 sessions) | |
-| Claude is compacting the context | squeezes itself | |
+| <img src="docs/media/working.gif" width="255" alt="typing"> | **Claude is working** | Pulls a laptop out and types. Puts it away when the work is done. |
+| <img src="docs/media/multi.gif" width="255" alt="typing faster"> | **Several sessions work at once** | Types faster: one speed for each of 1 to 5 sessions. |
+| <img src="docs/media/waiting.gif" width="255" alt="waving and walking"> | **Claude has answered and waits for you** | Waves with a bubble, then strolls along the taskbar, turning around at the edges. |
+| <img src="docs/media/attention.gif" width="255" alt="second pet slaps its hand"> | **Claude needs your approval** (a permission prompt or a question) | Reaches for the laptop, and a second Clawdy runs in and slaps its hand: not without your OK! |
+| <img src="docs/media/done.gif" width="255" alt="jump with confetti"> | **A long task (2 min+) is done** | Jumps for joy in a burst of confetti. |
+| <img src="docs/media/error.gif" width="255" alt="looks around confused"> | **A session failed** | Looks around, confused, with an "Error" bubble. |
+| <img src="docs/media/sleeping.gif" width="255" alt="sleeping"> | **Claude is not running, or nothing happened for 10 min** | Lies down and sleeps with a floating *z Z Z*, and wakes up when something starts. |
 
-**New Year theme** (Automatic from 15 December to 15 January, or pick it in the menu): a knitted beanie and a red-green scarf on every animation, snow while it idles or sleeps, and now and then the beanie falls off and is put back on. <!-- MEDIA: docs/media/newyear.gif -->
+Clawdy also squeezes itself while Claude compacts the context.
 
-### Click it
-A small window opens above the pet with every session that waits for you and how long it has waited:
+### Gentle reminders, not nagging
+When Claude waits for you, Clawdy reminds you at **5, 10, 20 and 35 minutes**: a wave and a bubble, then a walk. After that it stops nagging and idles, and at 50 minutes it falls asleep. A permission request reminds you at once, then on the same schedule.
 
-```
-Waiting for you
-  ● my-api              Terminal         waiting 15 min
-  ● landing-page        Claude · Code    waiting 5 min
-  ● Trip plan           Claude · Chat    waiting 3 min
-```
+- **You are away** (no mouse or keyboard for 5 min): no reminders. When you come back, one bubble tells you how long it has been waiting and how many chats wait.
+- **You opened the list:** reminders pause for 15 min.
+- **Do Not Disturb** or a presentation: no bubbles.
+- **Locked screen:** everything pauses.
 
-Click a row and Clawdy brings that session's **existing** window to the front: the right Windows Terminal tab, VS Code window or Claude Desktop. It never opens a new one.
+No sounds, ever.
 
-<!-- MEDIA: docs/media/click-list.gif -->
+### New Year theme 🎄
 
-### Where it sits
-- **Windows 11:** to the **left** or the **right** of your taskbar icons (Settings). It measures the real free space, so it moves aside for Widgets, search, the system tray and your app icons, and follows when they change. "Left" is available only when the icons are centered. Main monitor only.
-- **macOS:** next to the **notch** (MacBooks with a notch, you can choose) or in the **menu bar**.
+<p align="center"><img src="docs/media/newyear.gif" width="510" alt="Clawdy in a knitted beanie and a striped scarf; snow falls, the beanie falls off and goes back on"></p>
 
-### Right-click menu
-Position (left / right of the icons), pet theme (Default / New Year / Automatic), language, start with Windows, quit. The menu, the list and the bubbles follow the system's light or dark theme.
+From 15 December to 15 January (or any time you pick it), Clawdy wears a knitted beanie and a red-green striped scarf in every animation. Snow falls while it idles or sleeps. Every few minutes the beanie slides off its head, and Clawdy looks at it, squats and puts it back on. In a confetti jump the beanie flies up, and in sleep it slips over the eyes.
 
-### Languages
-English and Ukrainian, picked from your system language (any other language → English).
+---
 
-### Light
-Native code, no browser engine: about 10–20 MB of RAM and near-zero CPU. It redraws only when a frame changes and pauses when the taskbar is hidden or a full-screen app is running.
+## Click it
+
+<img src="docs/media/list-en.png" width="332" align="right" alt="The waiting list: my-api waiting 15 min, landing-page waiting 6 min, mobile-app needs approval 2 min">
+
+**Left-click** the pet: a small list opens above it with every session that waits for you and for how long.
+
+Click a row and Clawdy brings that session's **existing** window to the front: the right Windows Terminal tab, the VS Code window or Claude Desktop. It never opens a new one.
+
+Click the pet again, or anywhere else, to close it.
+
+<br clear="right">
+
+<img src="docs/media/menu-en.png" width="366" align="right" alt="The menu: Position, Pet theme (Default, New Year, Automatic), Language, Start with the system, Quit">
+
+**Right-click** for the menu:
+- **Position:** left or right of your taskbar icons
+- **Pet theme:** Default, New Year or Automatic
+- **Language:** Automatic, Українська, English
+- **Start with the system**, **Quit**
+
+The list, the menu and the bubbles follow Windows' light or dark theme.
+
+<br clear="right">
+
+---
+
+## Where it sits
+
+- **Windows 11:** left or right of your taskbar icons. Clawdy measures the real free space, so it moves aside for Widgets, search, the system tray and your app icons, and follows when they change. "Left" is available when the icons are centered. Main monitor. A smaller taskbar ("Show smaller taskbar buttons") is supported: the pet stands on its bottom edge.
+- **macOS (coming):** next to the notch on MacBooks that have one (you can choose), otherwise in the menu bar.
+
+**Languages:** English and Ukrainian, picked from your system language (anything else: English).
+
+**Light:** native code, no browser engine. A ~600 KB app using about 20 MB of RAM and next to no CPU; it redraws only when a frame changes.
 
 ---
 
@@ -63,13 +91,12 @@ Native code, no browser engine: about 10–20 MB of RAM and near-zero CPU. It re
 | Claude Code in a terminal | ✅ | Claude Code hooks |
 | Claude Code in VS Code | ✅ | Claude Code hooks |
 | Claude Desktop, **Code** tab | ✅ | Claude Code hooks |
-| Claude Desktop, **Chat** and **Design** | ⚠️ partly: "answered, waiting for you" only, no "working" | Claude Desktop's notifications as Windows stored them (keep them on in Claude → Settings → Notifications). Opening Claude Desktop clears them from the list |
+| Claude Desktop, **Chat** and **Design** | ⚠️ "answered, waiting for you" only, no "working" | Claude Desktop's notifications as Windows stored them (keep them on in Claude → Settings → Notifications). Opening Claude Desktop clears them from the list. |
 | Is Claude running at all | ✅ | process check |
 
-**Privacy:** Clawdy never reads your prompts, files or answers (for Claude Desktop chats it reads only the title line of Claude's own notifications, locally). The hook sends only the event name, session id, folder, and process id to Clawdy on your own machine (see [PROTOCOL.md](docs/PROTOCOL.md)). Nothing leaves your computer.
+**Privacy:** Clawdy never reads your prompts, files or answers. For Claude Desktop chats it reads only the title line of Claude's own notifications, locally. The hook passes only the event name, session id, folder and process id to Clawdy on your own machine (see [PROTOCOL.md](docs/PROTOCOL.md)). Nothing leaves your computer.
 
-### What the installer changes
-It adds Clawdy's hooks to `~/.claude/settings.json`. Your own hooks and settings stay as they are, a backup is saved as `settings.json.clawdy-bak`, and uninstalling removes only Clawdy's entries.
+**What the installer changes:** it adds Clawdy's hooks to `~/.claude/settings.json`. Your own hooks and settings stay as they are, a backup is saved as `settings.json.clawdy-bak`, and uninstalling removes only Clawdy's entries. If you install Claude Code later, Clawdy adds its hooks the first time Claude starts.
 
 ---
 
@@ -77,12 +104,10 @@ It adds Clawdy's hooks to `~/.claude/settings.json`. Your own hooks and settings
 
 ### Windows 11
 1. Download `Clawdy-Setup-x.y.z.exe` from [Releases](../../releases).
-2. Run it. No admin rights needed.
-3. Clawdy appears on your taskbar. **Right-click** it for the menu: left/right of the icons,
-   start with Windows, language (Automatic / Українська / English), quit.
+2. Run it. No admin rights needed (it installs for your user into `%LOCALAPPDATA%\Programs\Clawdy`).
+3. Clawdy appears on your taskbar. Start a Claude session and watch it get to work.
 
-The installer needs no admin rights (per-user, `%LOCALAPPDATA%\Programs\Clawdy`), merges Clawdy's
-hooks into `~/.claude/settings.json`, and the uninstaller removes them again.
+Uninstall it from Windows Settings → Apps like any other app.
 
 ### macOS
 Coming after Windows. See [docs/macos.md](docs/macos.md).
@@ -96,17 +121,18 @@ Coming after Windows. See [docs/macos.md](docs/macos.md).
 | Windows | [docs/windows.md](docs/windows.md): Rust (stable, MSVC) |
 | macOS | [docs/macos.md](docs/macos.md): Swift / Xcode |
 
-Repository layout:
-
 ```
-docs/            design, protocol, per-platform guides, media for this README
-shared/          things both apps use: i18n strings, sprites
-windows/         Rust workspace: clawdy (app) + clawdy-hook (hook helper)
+docs/            protocol, per-platform guides, media for this README
+shared/          what both apps use: i18n strings, sprite atlases, icon
+windows/         Rust workspace: clawdy (app) + clawdy-hook (hook helper), installer
 macos/           Swift app (built on a Mac)
+tools/           GIF previews and README media from the sprite atlases
 ```
+
+The GIFs above are rendered from the same sprite atlases the app draws (`python tools/readme_media.py`).
 
 ## Credits
-Pixel art: drawn for this project. Clawdy is an unofficial fan project inspired by Claude's mascot.
+Pixel art drawn for this project. Clawdy is an unofficial fan project inspired by Claude's mascot.
 
 ## License
 MIT. See [LICENSE](LICENSE).

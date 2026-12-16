@@ -41,7 +41,8 @@ impl PetTheme {
             PetTheme::Default => false,
             PetTheme::NewYear => true,
             PetTheme::Auto => {
-                let mut t: windows_sys::Win32::Foundation::SYSTEMTIME = unsafe { std::mem::zeroed() };
+                let mut t: windows_sys::Win32::Foundation::SYSTEMTIME =
+                    unsafe { std::mem::zeroed() };
                 unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t) };
                 (t.wMonth == 12 && t.wDay >= 15) || (t.wMonth == 1 && t.wDay <= 15)
             }
@@ -58,7 +59,11 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { side: Side::Right, language: Language::Auto, theme: PetTheme::Auto }
+        Settings {
+            side: Side::Right,
+            language: Language::Auto,
+            theme: PetTheme::Auto,
+        }
     }
 }
 
@@ -112,10 +117,13 @@ impl Settings {
     }
 }
 
+/// Whether Windows starts this very exe at sign-in (an entry left by a moved install does not
+/// count: turning autostart on again points it here).
 pub fn autostart_enabled() -> bool {
     let key = wide(RUN_KEY);
     let name = wide(RUN_VALUE);
-    let mut size = 0u32;
+    let mut buf = [0u16; 1024];
+    let mut size = (buf.len() * 2) as u32;
     let rc = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
@@ -123,11 +131,22 @@ pub fn autostart_enabled() -> bool {
             name.as_ptr(),
             RRF_RT_REG_SZ,
             std::ptr::null_mut(),
-            std::ptr::null_mut(),
+            buf.as_mut_ptr().cast(),
             &mut size,
         )
     };
-    rc == 0
+    if rc != 0 {
+        return false;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let value = String::from_utf16_lossy(&buf[..len]);
+    let Ok(exe) = std::env::current_exe() else {
+        return true;
+    };
+    value
+        .trim()
+        .trim_matches('"')
+        .eq_ignore_ascii_case(&exe.display().to_string())
 }
 
 pub fn set_autostart(enabled: bool) {
@@ -135,7 +154,9 @@ pub fn set_autostart(enabled: bool) {
     let name = wide(RUN_VALUE);
     unsafe {
         if enabled {
-            let Ok(exe) = std::env::current_exe() else { return };
+            let Ok(exe) = std::env::current_exe() else {
+                return;
+            };
             let command = wide(&format!("\"{}\"", exe.display()));
             RegSetKeyValueW(
                 HKEY_CURRENT_USER,
@@ -157,9 +178,16 @@ mod tests {
 
     #[test]
     fn json_round_trip_and_defaults() {
-        let s = Settings { side: Side::Left, language: Language::Uk, theme: PetTheme::NewYear };
+        let s = Settings {
+            side: Side::Left,
+            language: Language::Uk,
+            theme: PetTheme::NewYear,
+        };
         assert_eq!(Settings::from_json(&s.to_json()), s);
         assert_eq!(Settings::from_json(&json!({})), Settings::default());
-        assert_eq!(Settings::from_json(&json!({"side": "nonsense"})).side, Side::Right);
+        assert_eq!(
+            Settings::from_json(&json!({"side": "nonsense"})).side,
+            Side::Right
+        );
     }
 }

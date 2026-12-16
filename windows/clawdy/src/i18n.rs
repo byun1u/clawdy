@@ -23,7 +23,9 @@ impl I18n {
             (Some("en"), _) => false,
             (_, Language::Uk) => true,
             (_, Language::En) => false,
-            (_, Language::Auto) => (unsafe { GetUserDefaultUILanguage() } & 0x3FF) == LANG_UKRAINIAN,
+            (_, Language::Auto) => {
+                (unsafe { GetUserDefaultUILanguage() } & 0x3FF) == LANG_UKRAINIAN
+            }
         };
         let mut strings: HashMap<String, String> = serde_json::from_str(EN).unwrap_or_default();
         if ukrainian {
@@ -34,7 +36,10 @@ impl I18n {
     }
 
     pub fn t(&self, key: &str) -> String {
-        self.strings.get(key).cloned().unwrap_or_else(|| key.to_owned())
+        self.strings
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| key.to_owned())
     }
 
     /// `t` with `{name}` placeholders replaced.
@@ -53,7 +58,13 @@ impl I18n {
         } else if minutes < 60 {
             self.f("duration.minutes", &[("n", minutes.to_string())])
         } else {
-            self.f("duration.hours", &[("n", (minutes / 60).to_string()), ("m", (minutes % 60).to_string())])
+            self.f(
+                "duration.hours",
+                &[
+                    ("n", (minutes / 60).to_string()),
+                    ("m", (minutes % 60).to_string()),
+                ],
+            )
         }
     }
 
@@ -79,10 +90,15 @@ mod tests {
 
     #[test]
     fn durations() {
-        let i = I18n { strings: serde_json::from_str(EN).unwrap() };
+        let i = I18n {
+            strings: serde_json::from_str(EN).unwrap(),
+        };
         assert_eq!(i.duration(30_000), "just now");
         assert_eq!(i.duration(5 * 60_000), "5 min");
         assert_eq!(i.duration(75 * 60_000), "1 h 15 min");
-        assert_eq!(i.f("bubble.waiting.many", &[("count", "3".into())]), "Waiting for you · 3 chats");
+        assert_eq!(
+            i.f("bubble.waiting.many", &[("count", "3".into())]),
+            "Waiting for you · 3 chats"
+        );
     }
 }

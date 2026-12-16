@@ -27,7 +27,8 @@ pub fn pipe_name() -> String {
 }
 
 /// Runs forever on its own thread; posts each parsed event to `target` as `msg` with a
-/// `Box<Event>` in LPARAM.
+/// `Box<Event>` in LPARAM. Each connected client is read on a short-lived thread, so the next
+/// pipe instance exists again at once: a hook that finds no instance loses its event.
 pub fn serve(target: usize, msg: u32) {
     let name = wide(&pipe_name());
     loop {
@@ -50,20 +51,32 @@ pub fn serve(target: usize, msg: u32) {
         }
         let connected = unsafe { ConnectNamedPipe(pipe, null_mut()) } != 0
             || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
-        if connected {
-            let data = read_all(pipe);
-            for line in String::from_utf8_lossy(&data).lines() {
-                if let Some(event) = Event::parse(line) {
-                    let boxed = Box::into_raw(Box::new(event));
-                    if unsafe { PostMessageW(target as HWND, msg, 0, boxed as LPARAM) } == 0 {
-                        drop(unsafe { Box::from_raw(boxed) });
-                    }
-                }
-            }
+        if !connected {
+            unsafe { CloseHandle(pipe) };
+            continue;
         }
-        unsafe {
-            DisconnectNamedPipe(pipe);
-            CloseHandle(pipe);
+        let handle = pipe as usize; // HANDLE is not Send
+        let spawned = std::thread::Builder::new()
+            .name("clawdy-pipe-client".into())
+            .spawn(move || handle_client(handle as HANDLE, target, msg));
+        if spawned.is_err() {
+            handle_client(pipe, target, msg);
+        }
+    }
+}
+
+fn handle_client(pipe: HANDLE, target: usize, msg: u32) {
+    let data = read_all(pipe);
+    unsafe {
+        DisconnectNamedPipe(pipe);
+        CloseHandle(pipe);
+    }
+    for line in String::from_utf8_lossy(&data).lines() {
+        if let Some(event) = Event::parse(line) {
+            let boxed = Box::into_raw(Box::new(event));
+            if unsafe { PostMessageW(target as HWND, msg, 0, boxed as LPARAM) } == 0 {
+                drop(unsafe { Box::from_raw(boxed) });
+            }
         }
     }
 }
@@ -73,7 +86,15 @@ fn read_all(pipe: HANDLE) -> Vec<u8> {
     let mut buf = [0u8; 4096];
     while data.len() < MAX_MESSAGE {
         let mut read = 0u32;
-        let ok = unsafe { ReadFile(pipe, buf.as_mut_ptr(), buf.len() as u32, &mut read, null_mut()) };
+        let ok = unsafe {
+            ReadFile(
+                pipe,
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                &mut read,
+                null_mut(),
+            )
+        };
         if ok == 0 || read == 0 {
             break;
         }

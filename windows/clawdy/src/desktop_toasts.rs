@@ -13,6 +13,8 @@ use crate::sessions::Event;
 use crate::taskbar::wide;
 
 const POLL: Duration = Duration::from_secs(3);
+/// Pause before reopening the notification database after repeated failures.
+const REOPEN: Duration = Duration::from_secs(30);
 const SQLITE_OK: c_int = 0;
 const SQLITE_ROW: c_int = 100;
 const SQLITE_OPEN_READONLY: c_int = 0x1;
@@ -31,7 +33,8 @@ type Stmt = *mut c_void;
 /// The few SQLite entry points we need, resolved from winsqlite3.dll at run time.
 struct Sqlite {
     open: unsafe extern "system" fn(*const c_char, *mut Db, c_int, *const c_char) -> c_int,
-    prepare: unsafe extern "system" fn(Db, *const c_char, c_int, *mut Stmt, *mut *const c_char) -> c_int,
+    prepare:
+        unsafe extern "system" fn(Db, *const c_char, c_int, *mut Stmt, *mut *const c_char) -> c_int,
     bind_i64: unsafe extern "system" fn(Stmt, c_int, i64) -> c_int,
     step: unsafe extern "system" fn(Stmt) -> c_int,
     column_i64: unsafe extern "system" fn(Stmt, c_int) -> i64,
@@ -39,15 +42,18 @@ struct Sqlite {
     column_bytes: unsafe extern "system" fn(Stmt, c_int) -> c_int,
     finalize: unsafe extern "system" fn(Stmt) -> c_int,
     busy_timeout: unsafe extern "system" fn(Db, c_int) -> c_int,
+    close: unsafe extern "system" fn(Db) -> c_int,
 }
 
 impl Sqlite {
+    #[allow(clippy::missing_transmute_annotations)] // sym!: the target is the field's type
     fn load() -> Option<Sqlite> {
         let name = wide("winsqlite3.dll");
         let lib = unsafe { LoadLibraryW(name.as_ptr()) };
         if lib.is_null() {
             return None;
         }
+        // Each symbol is transmuted to the type of the field it fills (the struct above).
         macro_rules! sym {
             ($name:literal) => {{
                 let f = unsafe { GetProcAddress(lib, concat!($name, "\0").as_ptr()) }?;
@@ -64,6 +70,7 @@ impl Sqlite {
             column_bytes: sym!("sqlite3_column_bytes"),
             finalize: sym!("sqlite3_finalize"),
             busy_timeout: sym!("sqlite3_busy_timeout"),
+            close: sym!("sqlite3_close"),
         })
     }
 }
@@ -74,26 +81,52 @@ struct Store {
     last_arrival: i64,
 }
 
+impl Drop for Store {
+    fn drop(&mut self) {
+        unsafe { (self.sql.close)(self.db) };
+    }
+}
+
 impl Store {
     fn open() -> Option<Store> {
         let sql = Sqlite::load()?;
         let local = std::env::var("LOCALAPPDATA").ok()?;
-        let path = CString::new(format!("{local}\\Microsoft\\Windows\\Notifications\\wpndatabase.db")).ok()?;
+        let path = CString::new(format!(
+            "{local}\\Microsoft\\Windows\\Notifications\\wpndatabase.db"
+        ))
+        .ok()?;
         let mut db: Db = null_mut();
-        if unsafe { (sql.open)(path.as_ptr(), &mut db, SQLITE_OPEN_READONLY, null()) } != SQLITE_OK {
+        if unsafe { (sql.open)(path.as_ptr(), &mut db, SQLITE_OPEN_READONLY, null()) } != SQLITE_OK
+        {
+            if !db.is_null() {
+                unsafe { (sql.close)(db) };
+            }
             return None;
         }
         unsafe { (sql.busy_timeout)(db, 200) };
-        let mut store = Store { sql, db, last_arrival: 0 };
+        let mut store = Store {
+            sql,
+            db,
+            last_arrival: 0,
+        };
         // Start from "now": toasts that arrived before Clawdy started are not new.
-        store.last_arrival = store.query(LATEST, None, |s, stmt| unsafe { (s.column_i64)(stmt, 0) })?.pop()?;
+        store.last_arrival = store
+            .query(LATEST, None, |s, stmt| unsafe { (s.column_i64)(stmt, 0) })?
+            .pop()?;
         Some(store)
     }
 
-    fn query<T>(&self, sql: &str, arg: Option<i64>, mut row: impl FnMut(&Sqlite, Stmt) -> T) -> Option<Vec<T>> {
+    fn query<T>(
+        &self,
+        sql: &str,
+        arg: Option<i64>,
+        mut row: impl FnMut(&Sqlite, Stmt) -> T,
+    ) -> Option<Vec<T>> {
         let text = CString::new(sql).ok()?;
         let mut stmt: Stmt = null_mut();
-        if unsafe { (self.sql.prepare)(self.db, text.as_ptr(), -1, &mut stmt, null_mut()) } != SQLITE_OK {
+        if unsafe { (self.sql.prepare)(self.db, text.as_ptr(), -1, &mut stmt, null_mut()) }
+            != SQLITE_OK
+        {
             return None;
         }
         if let Some(a) = arg {
@@ -144,7 +177,9 @@ pub fn toast_texts(xml: &str) -> Vec<String> {
             continue; // <text/>
         }
         let body = &after[gt + 1..];
-        let Some(end) = body.find("</text>") else { break };
+        let Some(end) = body.find("</text>") else {
+            break;
+        };
         out.push(unescape(&body[..end]));
         rest = &body[end + 7..];
     }
@@ -163,7 +198,11 @@ fn unescape(s: &str) -> String {
 pub fn toast_title(texts: &[String]) -> Option<String> {
     let first = texts.iter().find(|t| !t.trim().is_empty())?;
     let pick = if first.trim().eq_ignore_ascii_case("claude") {
-        texts.iter().skip(1).find(|t| !t.trim().is_empty()).unwrap_or(first)
+        texts
+            .iter()
+            .skip(1)
+            .find(|t| !t.trim().is_empty())
+            .unwrap_or(first)
     } else {
         first
     };
@@ -181,14 +220,32 @@ pub fn watch(target: usize, msg: u32) {
         return;
     };
     eprintln!("desktop toasts: watching");
+    let mut failures = 0;
     loop {
         std::thread::sleep(POLL);
         let Some(rows) = store.poll() else {
-            eprintln!("desktop toasts: query failed, chat tracking off");
-            return;
+            // Windows may hold the database lock for a moment (SQLITE_BUSY): retry, and after
+            // several failures in a row reopen the database instead of giving up.
+            failures += 1;
+            if failures >= 5 {
+                eprintln!("desktop toasts: query keeps failing, reopening");
+                drop(store);
+                loop {
+                    std::thread::sleep(REOPEN);
+                    if let Some(s) = Store::open() {
+                        store = s;
+                        break;
+                    }
+                }
+                failures = 0;
+            }
+            continue;
         };
+        failures = 0;
         for (arrival, payload) in rows {
-            let Some(title) = toast_title(&toast_texts(&payload)) else { continue };
+            let Some(title) = toast_title(&toast_texts(&payload)) else {
+                continue;
+            };
             let event = Event {
                 event: "Stop".into(),
                 session_id: format!("desktop-chat:{title}"),
@@ -196,7 +253,6 @@ pub fn watch(target: usize, msg: u32) {
                 notification_type: None,
                 host: "desktop-chat".into(),
                 claude_pid: None,
-                wt_session: None,
                 ts: filetime_to_unix_ms(arrival),
             };
             let boxed = Box::into_raw(Box::new(event));
@@ -217,7 +273,10 @@ mod tests {
         let xml = r#"<toast><header id="x" title="Claude" arguments=""/><visual><binding template="ToastGeneric"><text>Claude</text><text>Trip plan &amp; budget is ready</text></binding></visual></toast>"#;
         let texts = toast_texts(xml);
         assert_eq!(texts, vec!["Claude", "Trip plan & budget is ready"]);
-        assert_eq!(toast_title(&texts).as_deref(), Some("Trip plan & budget is ready"));
+        assert_eq!(
+            toast_title(&texts).as_deref(),
+            Some("Trip plan & budget is ready")
+        );
         let own = vec!["План поїздки".to_string(), "Відповідь готова".to_string()];
         assert_eq!(toast_title(&own).as_deref(), Some("План поїздки"));
         assert_eq!(toast_title(&[]), None);
@@ -226,6 +285,9 @@ mod tests {
     #[test]
     fn filetime_conversion() {
         // 1970-01-01 00:00:00.123 UTC
-        assert_eq!(filetime_to_unix_ms(116_444_736_000_000_000 + 1_230_000), 123);
+        assert_eq!(
+            filetime_to_unix_ms(116_444_736_000_000_000 + 1_230_000),
+            123
+        );
     }
 }

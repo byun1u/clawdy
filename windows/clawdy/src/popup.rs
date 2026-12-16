@@ -15,7 +15,9 @@ use windows_sys::Win32::Graphics::Gdi::{
     PAINTSTRUCT, SRCCOPY, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::focus::{self, Target};
@@ -76,9 +78,50 @@ pub fn just_closed() -> bool {
     CLOSED_AT.with(|c| c.borrow().is_some_and(|t| t.elapsed().as_millis() < 400))
 }
 
+/// Replaces the rows of the open list (sessions changed while it is open), growing or shrinking
+/// it upwards so its bottom stays above the pet.
+pub fn set_rows(rows: Vec<Row>) {
+    let resize = POPUP.with(|p| {
+        let mut g = p.try_borrow_mut().ok()?;
+        let s = g.as_mut()?;
+        let grew = rows.len().max(1) != s.rows.len().max(1);
+        s.rows = rows;
+        if s.hover.is_some_and(|i| i >= s.rows.len()) {
+            s.hover = None;
+        }
+        let (header, row_h, _) = layout(s.scale);
+        let pad = (6.0 * s.scale).round() as i32;
+        Some((
+            s.hwnd,
+            grew.then_some(header + row_h * (s.rows.len().max(1) as i32) + pad),
+        ))
+    });
+    let Some((hwnd, new_h)) = resize else { return };
+    unsafe {
+        if let Some(h) = new_h {
+            let mut r: RECT = std::mem::zeroed();
+            GetWindowRect(hwnd, &mut r);
+            SetWindowPos(
+                hwnd,
+                null_mut(),
+                r.left,
+                r.bottom - h,
+                r.right - r.left,
+                h,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+        InvalidateRect(hwnd, null(), 0);
+    }
+}
+
 /// Whether `hwnd` is the list window.
 pub fn contains(hwnd: HWND) -> bool {
-    POPUP.with(|p| p.try_borrow().ok().is_some_and(|g| g.as_ref().is_some_and(|s| s.hwnd == hwnd)))
+    POPUP.with(|p| {
+        p.try_borrow()
+            .ok()
+            .is_some_and(|g| g.as_ref().is_some_and(|s| s.hwnd == hwnd))
+    })
 }
 
 pub fn close() {
@@ -95,7 +138,7 @@ pub fn open(rows: Vec<Row>, anchor_x: i32, bottom: i32, scale: f32, i18n: Rc<I18
     let (w, header, row_h, pad) = (px(300.0), px(34.0), px(42.0), px(6.0));
     let h = header + row_h * (rows.len().max(1) as i32) + pad;
     let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
-    let x = (anchor_x - w / 2).clamp(px(8.0), (screen_w - w - px(8.0)).max(0));
+    let x = (anchor_x - w / 2).clamp(px(8.0), (screen_w - w - px(8.0)).max(px(8.0)));
     let y = bottom - h - px(8.0);
 
     let class = wide(CLASS);
@@ -117,20 +160,36 @@ pub fn open(rows: Vec<Row>, anchor_x: i32, bottom: i32, scale: f32, i18n: Rc<I18
         )
     };
     if hwnd.is_null() {
-        eprintln!("popup: CreateWindowEx failed: {}", std::io::Error::last_os_error());
+        eprintln!(
+            "popup: CreateWindowEx failed: {}",
+            std::io::Error::last_os_error()
+        );
         return;
     }
     eprintln!("popup: opened at {x},{y} {w}x{h}");
     let theme = gfx::theme();
     let dark: u32 = (theme.bg < 0x808080) as u32;
     unsafe {
-        DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE as _, (&dark as *const u32).cast(), 4);
-        DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE as _, (&DWMWCP_ROUND as *const u32).cast(), 4);
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE as _,
+            (&dark as *const u32).cast(),
+            4,
+        );
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE as _,
+            (&DWMWCP_ROUND as *const u32).cast(),
+            4,
+        );
     }
-    let fonts = [gfx::font(px(12.0), 600), gfx::font(px(13.0), 600), gfx::font(px(12.0), 400)];
+    let fonts = [
+        gfx::font(px(12.0), 600),
+        gfx::font(px(13.0), 600),
+        gfx::font(px(12.0), 400),
+    ];
     POPUP.with(|p| {
-        *p.borrow_mut() =
-            Some(State {
+        *p.borrow_mut() = Some(State {
             hwnd,
             rows,
             hover: None,
@@ -174,11 +233,11 @@ pub unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
     match msg {
         WM_PAINT => {
             POPUP.with(|p| {
-                if let Ok(guard) = p.try_borrow() {
-                    if let Some(state) = guard.as_ref() {
-                        paint(hwnd, state);
-                        return;
-                    }
+                if let Ok(guard) = p.try_borrow()
+                    && let Some(state) = guard.as_ref()
+                {
+                    paint(hwnd, state);
+                    return;
                 }
                 let mut ps: PAINTSTRUCT = unsafe { std::mem::zeroed() };
                 unsafe {
@@ -192,23 +251,23 @@ pub unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         WM_MOUSEMOVE => {
             let y = ((lp >> 16) & 0xFFFF) as i16 as i32;
             POPUP.with(|p| {
-                if let Ok(mut guard) = p.try_borrow_mut() {
-                    if let Some(state) = guard.as_mut() {
-                        let hover = row_at(state, y);
-                        if hover != state.hover {
-                            state.hover = hover;
-                            unsafe { InvalidateRect(hwnd, null(), 0) };
-                        }
-                        if !state.tracking {
-                            let mut tme = TRACKMOUSEEVENT {
-                                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                                dwFlags: TME_LEAVE,
-                                hwndTrack: hwnd,
-                                dwHoverTime: 0,
-                            };
-                            unsafe { TrackMouseEvent(&mut tme) };
-                            state.tracking = true;
-                        }
+                if let Ok(mut guard) = p.try_borrow_mut()
+                    && let Some(state) = guard.as_mut()
+                {
+                    let hover = row_at(state, y);
+                    if hover != state.hover {
+                        state.hover = hover;
+                        unsafe { InvalidateRect(hwnd, null(), 0) };
+                    }
+                    if !state.tracking {
+                        let mut tme = TRACKMOUSEEVENT {
+                            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: hwnd,
+                            dwHoverTime: 0,
+                        };
+                        unsafe { TrackMouseEvent(&mut tme) };
+                        state.tracking = true;
                     }
                 }
             });
@@ -216,12 +275,12 @@ pub unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         }
         WM_MOUSELEAVE => {
             POPUP.with(|p| {
-                if let Ok(mut guard) = p.try_borrow_mut() {
-                    if let Some(state) = guard.as_mut() {
-                        state.tracking = false;
-                        state.hover = None;
-                        unsafe { InvalidateRect(hwnd, null(), 0) };
-                    }
+                if let Ok(mut guard) = p.try_borrow_mut()
+                    && let Some(state) = guard.as_mut()
+                {
+                    state.tracking = false;
+                    state.hover = None;
+                    unsafe { InvalidateRect(hwnd, null(), 0) };
                 }
             });
             0
@@ -230,7 +289,8 @@ pub unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             let y = ((lp >> 16) & 0xFFFF) as i16 as i32;
             let target = POPUP.with(|p| {
                 p.try_borrow().ok().and_then(|g| {
-                    g.as_ref().and_then(|s| row_at(s, y).map(|i| s.rows[i].target.clone()))
+                    g.as_ref()
+                        .and_then(|s| row_at(s, y).map(|i| s.rows[i].target.clone()))
                 })
             });
             if let Some(target) = target {
@@ -247,7 +307,10 @@ pub unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             // The click that opened us landed on the taskbar (our pet is its child window), and
             // Explorer may take the foreground back a moment later: keep focus during that time.
             let fresh = POPUP.with(|p| {
-                p.try_borrow().ok().is_some_and(|g| g.as_ref().is_some_and(|s| s.opened_at.elapsed().as_millis() < 400))
+                p.try_borrow().ok().is_some_and(|g| {
+                    g.as_ref()
+                        .is_some_and(|s| s.opened_at.elapsed().as_millis() < 400)
+                })
             });
             eprintln!("popup: deactivated (fresh={fresh})");
             if fresh {
@@ -296,19 +359,48 @@ fn paint(hwnd: HWND, s: &State) {
         let old_bmp = SelectObject(dc, bmp as HGDIOBJ);
         SetBkMode(dc, TRANSPARENT as _);
 
-        gfx::fill(dc, RECT { left: 0, top: 0, right: w, bottom: h }, t.bg);
+        gfx::fill(
+            dc,
+            RECT {
+                left: 0,
+                top: 0,
+                right: w,
+                bottom: h,
+            },
+            t.bg,
+        );
 
         // Header
         SelectObject(dc, s.fonts[0] as HGDIOBJ);
         SetTextColor(dc, rgb(t.muted));
-        let mut r = RECT { left: margin, top: 0, right: w - margin, bottom: header };
-        gfx::text(dc, &i18n.t("list.title"), &mut r, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+        let mut r = RECT {
+            left: margin,
+            top: 0,
+            right: w - margin,
+            bottom: header,
+        };
+        gfx::text(
+            dc,
+            &i18n.t("list.title"),
+            &mut r,
+            DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+        );
 
         if s.rows.is_empty() {
             SelectObject(dc, s.fonts[2] as HGDIOBJ);
             SetTextColor(dc, rgb(t.muted));
-            let mut r = RECT { left: margin, top: header, right: w - margin, bottom: header + row_h };
-            gfx::text(dc, &i18n.t("list.empty"), &mut r, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+            let mut r = RECT {
+                left: margin,
+                top: header,
+                right: w - margin,
+                bottom: header + row_h,
+            };
+            gfx::text(
+                dc,
+                &i18n.t("list.empty"),
+                &mut r,
+                DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+            );
         }
 
         let now = now_ms();
@@ -316,7 +408,17 @@ fn paint(hwnd: HWND, s: &State) {
         for (i, row) in s.rows.iter().enumerate() {
             let top = header + i as i32 * row_h;
             if s.hover == Some(i) {
-                gfx::round_fill(dc, RECT { left: px(4.0), top, right: w - px(4.0), bottom: top + row_h }, px(4.0), t.hover);
+                gfx::round_fill(
+                    dc,
+                    RECT {
+                        left: px(4.0),
+                        top,
+                        right: w - px(4.0),
+                        bottom: top + row_h,
+                    },
+                    px(4.0),
+                    t.hover,
+                );
             }
             // Status dot
             let dot = CreateSolidBrush(rgb(if row.attention { t.attention } else { t.accent }));
@@ -329,7 +431,6 @@ fn paint(hwnd: HWND, s: &State) {
             DeleteObject(dot as HGDIOBJ);
 
             let text_left = margin + px(16.0);
-            let right_w = px(96.0);
             // Duration on the right
             SelectObject(dc, s.fonts[2] as HGDIOBJ);
             SetTextColor(dc, rgb(t.muted));
@@ -339,21 +440,56 @@ fn paint(hwnd: HWND, s: &State) {
             } else if elapsed < 60_000 {
                 i18n.t("duration.just_now")
             } else if row.attention {
-                i18n.f("list.attention_for", &[("duration", i18n.duration(elapsed))])
+                i18n.f(
+                    "list.attention_for",
+                    &[("duration", i18n.duration(elapsed))],
+                )
             } else {
                 i18n.f("list.waiting_for", &[("duration", i18n.duration(elapsed))])
             };
-            let mut r = RECT { left: w - margin - right_w, top, right: w - margin, bottom: top + row_h };
-            gfx::text(dc, &waited, &mut r, DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+            // as wide as the text (the title gets the rest, never less than half the row)
+            let right_w = gfx::text_width(s.fonts[2], &waited).min((w - text_left - margin) / 2);
+            let mut r = RECT {
+                left: w - margin - right_w,
+                top,
+                right: w - margin,
+                bottom: top + row_h,
+            };
+            gfx::text(
+                dc,
+                &waited,
+                &mut r,
+                DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
+            );
             // Title and subtitle
             SelectObject(dc, s.fonts[1] as HGDIOBJ);
             SetTextColor(dc, rgb(t.fg));
-            let mut r = RECT { left: text_left, top: top + px(5.0), right: w - margin - right_w - px(8.0), bottom: top + px(23.0) };
-            gfx::text(dc, &row.title, &mut r, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+            let mut r = RECT {
+                left: text_left,
+                top: top + px(5.0),
+                right: w - margin - right_w - px(8.0),
+                bottom: top + px(23.0),
+            };
+            gfx::text(
+                dc,
+                &row.title,
+                &mut r,
+                DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+            );
             SelectObject(dc, s.fonts[2] as HGDIOBJ);
             SetTextColor(dc, rgb(t.muted));
-            let mut r = RECT { left: text_left, top: top + px(22.0), right: w - margin - right_w - px(8.0), bottom: top + px(38.0) };
-            gfx::text(dc, &row.subtitle, &mut r, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+            let mut r = RECT {
+                left: text_left,
+                top: top + px(22.0),
+                right: w - margin - right_w - px(8.0),
+                bottom: top + px(38.0),
+            };
+            gfx::text(
+                dc,
+                &row.subtitle,
+                &mut r,
+                DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+            );
         }
 
         BitBlt(hdc, 0, 0, w, h, dc, 0, 0, SRCCOPY);

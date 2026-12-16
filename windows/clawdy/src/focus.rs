@@ -70,13 +70,19 @@ pub fn print_console_of(pid: u32) -> i32 {
         let root = GetAncestor(console, GA_ROOTOWNER);
         FreeConsole();
         let root = if root.is_null() { console } else { root };
-        println!("{}\t{}", root as usize, String::from_utf16_lossy(&buf[..len.min(buf.len())]));
+        println!(
+            "{}\t{}",
+            root as usize,
+            String::from_utf16_lossy(&buf[..len.min(buf.len())])
+        );
     }
     0
 }
 
 fn focus_terminal(pid: u32) -> bool {
-    let Ok(exe) = std::env::current_exe() else { return false };
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
     let Ok(out) = std::process::Command::new(exe)
         .args(["--console-of", &pid.to_string()])
         .creation_flags(CREATE_NO_WINDOW)
@@ -85,8 +91,12 @@ fn focus_terminal(pid: u32) -> bool {
         return false;
     };
     let text = String::from_utf8_lossy(&out.stdout);
-    let Some((root, title)) = text.trim_end().split_once('\t') else { return false };
-    let Ok(root) = root.parse::<usize>() else { return false };
+    let Some((root, title)) = text.trim_end().split_once('\t') else {
+        return false;
+    };
+    let Ok(root) = root.parse::<usize>() else {
+        return false;
+    };
     let root = root as HWND;
     if root.is_null() {
         return false;
@@ -100,7 +110,9 @@ fn focus_terminal(pid: u32) -> bool {
 
 /// Tab names carry a status glyph (✳, ◐, …) that changes; compare without it.
 fn normalize(title: &str) -> &str {
-    title.trim_start_matches(|c: char| !c.is_alphanumeric()).trim()
+    title
+        .trim_start_matches(|c: char| !c.is_alphanumeric())
+        .trim()
 }
 
 fn select_terminal_tab(window: HWND, title: &str) {
@@ -115,20 +127,31 @@ fn select_terminal_tab(window: HWND, title: &str) {
         else {
             return;
         };
-        let Ok(root) = uia.ElementFromHandle(WHWND(window)) else { return };
-        let Ok(cache) = uia.CreateCacheRequest() else { return };
+        let Ok(root) = uia.ElementFromHandle(WHWND(window)) else {
+            return;
+        };
+        let Ok(cache) = uia.CreateCacheRequest() else {
+            return;
+        };
         let _ = cache.AddProperty(UIA_NamePropertyId);
         let _ = cache.AddProperty(UIA_ControlTypePropertyId);
-        let Ok(all) = uia.CreateTrueCondition() else { return };
+        let Ok(all) = uia.CreateTrueCondition() else {
+            return;
+        };
         let Ok(found) = root.FindAllBuildCache(TreeScope_Descendants, &all, &cache) else {
             return;
         };
         for i in 0..found.Length().unwrap_or(0) {
-            let Ok(el) = found.GetElement(i) else { continue };
+            let Ok(el) = found.GetElement(i) else {
+                continue;
+            };
             if el.CachedControlType().ok() != Some(UIA_TabItemControlTypeId) {
                 continue;
             }
-            let name = el.CachedName().map(|n| String::from_utf16_lossy(&n)).unwrap_or_default();
+            let name = el
+                .CachedName()
+                .map(|n| String::from_utf16_lossy(&n))
+                .unwrap_or_default();
             if normalize(&name) == wanted {
                 if let Ok(pattern) = el.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
                     UIA_SelectionItemPatternId,
@@ -143,7 +166,9 @@ fn select_terminal_tab(window: HWND, title: &str) {
 
 fn activate_claude_desktop() -> bool {
     let window = top_level_windows().into_iter().find(|&h| {
-        let path = image_path(window_pid(h)).unwrap_or_default().to_ascii_lowercase();
+        let path = image_path(window_pid(h))
+            .unwrap_or_default()
+            .to_ascii_lowercase();
         path.contains("\\windowsapps\\claude_") && path.ends_with("\\claude.exe")
     });
     window.is_some_and(|h| {
@@ -160,7 +185,10 @@ fn activate_vscode(cwd: Option<&str>) -> bool {
     let windows: Vec<HWND> = top_level_windows()
         .into_iter()
         .filter(|&h| {
-            image_path(window_pid(h)).unwrap_or_default().to_ascii_lowercase().ends_with("\\code.exe")
+            image_path(window_pid(h))
+                .unwrap_or_default()
+                .to_ascii_lowercase()
+                .ends_with("\\code.exe")
         })
         .collect();
     let chosen = windows

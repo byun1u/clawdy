@@ -1,6 +1,6 @@
 //! Clawdy for Windows: a pixel pet in the taskbar's free zone that shows Claude's state.
 //!
-//! Run:  `clawdy.exe [--side left|right] [--fast-reminders]`
+//! Run:  `clawdy.exe [--side left|right]`
 //! Hooks: `clawdy.exe --install-hooks [--settings <path>]`, `clawdy.exe --uninstall-hooks [...]`
 //! Input: left click opens the waiting list, right click opens the menu (side, autostart,
 //! language, quit). `--log <file>` writes diagnostics to a file (release builds have no console).
@@ -29,11 +29,11 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use anim::{Atlas, Bounds, PET_H, PET_W, Player, Shot};
+use behavior::{Base, Brain, Reminder, World};
 use bubble::Bubble;
 use gfx::Dib;
 use i18n::I18n;
-use anim::{Atlas, Bounds, PET_H, PET_W, Player, Shot};
-use behavior::{Base, Brain, Reminder, World};
 use sessions::{Event, OneShot, SessionState, Store};
 use settings::{Language, PetTheme, Settings, Side};
 use taskbar::{Layout, Rect, Span, wide};
@@ -92,6 +92,9 @@ struct Pet {
 struct App {
     settings: Settings,
     side: Side,
+    /// The side the pet is actually on: "left" falls back to the right zone when the icons are
+    /// not centered.
+    placed_side: Side,
     pet: Option<Pet>,
     layout: Option<Layout>,
     store: Store,
@@ -135,11 +138,21 @@ fn main() {
     if let Some(i) = args.iter().position(|a| a == "--focus-test") {
         let host = args.get(i + 1).cloned().unwrap_or_else(|| "cli".into());
         let claude_pid = args.get(i + 2).and_then(|p| p.parse().ok());
-        let ok = focus::focus_now(&focus::Target { host, claude_pid, cwd: None });
-        eprintln!("focus-test: {}", if ok { "window found" } else { "no window" });
+        let ok = focus::focus_now(&focus::Target {
+            host,
+            claude_pid,
+            cwd: None,
+        });
+        eprintln!(
+            "focus-test: {}",
+            if ok { "window found" } else { "no window" }
+        );
         std::process::exit(if ok { 0 } else { 1 });
     }
-    if args.iter().any(|a| a == "--install-hooks" || a == "--uninstall-hooks") {
+    if args
+        .iter()
+        .any(|a| a == "--install-hooks" || a == "--uninstall-hooks")
+    {
         std::process::exit(run_hooks_command(&args));
     }
 
@@ -180,7 +193,10 @@ fn main() {
             wc.lpfnWndProc = *proc;
             wc.hInstance = hinstance;
             wc.lpszClassName = name.as_ptr();
-            wc.hCursor = LoadCursorW(null_mut(), if cursor.is_null() { IDC_ARROW } else { *cursor });
+            wc.hCursor = LoadCursorW(
+                null_mut(),
+                if cursor.is_null() { IDC_ARROW } else { *cursor },
+            );
             RegisterClassExW(&wc);
         }
     }
@@ -211,6 +227,7 @@ fn main() {
         *app.borrow_mut() = Some(App {
             settings,
             side,
+            placed_side: side,
             pet: None,
             layout: None,
             store: Store::default(),
@@ -270,13 +287,52 @@ fn main() {
 fn redirect_stderr(path: &str) {
     use std::os::windows::io::IntoRawHandle;
     use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, SetStdHandle};
-    if let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+    if let Ok(file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
         unsafe { SetStdHandle(STD_ERROR_HANDLE, file.into_raw_handle() as _) };
     }
 }
 
 fn arg_value<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
-    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(String::as_str)
+    args.iter()
+        .position(|a| a == name)
+        .and_then(|i| args.get(i + 1))
+        .map(String::as_str)
+}
+
+/// Claude Code installed after Clawdy: when Claude starts and `~/.claude/settings.json` has no
+/// Clawdy hooks yet, add them (PROTOCOL §1). Only for an installed copy, never a dev build.
+fn ensure_hooks() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    if exe
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .contains("\\target\\")
+    {
+        return;
+    }
+    let Some(settings) = hooks_install::default_settings_path() else {
+        return;
+    };
+    let text = std::fs::read_to_string(&settings).unwrap_or_default();
+    if text.contains("clawdy-hook") {
+        return;
+    }
+    let Some(helper) = exe
+        .parent()
+        .map(|d| d.join("clawdy-hook.exe"))
+        .filter(|h| h.is_file())
+    else {
+        return;
+    };
+    let result =
+        hooks_install::apply_to_file(&settings, Some(&hooks_install::hook_command(&helper)));
+    eprintln!("hooks: {} -> {result:?}", settings.display());
 }
 
 /// `--install-hooks` / `--uninstall-hooks`: used by the installer and for development.
@@ -302,7 +358,11 @@ fn run_hooks_command(args: &[String]) -> i32 {
     };
     match hooks_install::apply_to_file(&settings, command.as_deref()) {
         Ok(changed) => {
-            eprintln!("{}: {}", settings.display(), if changed { "updated" } else { "no change" });
+            eprintln!(
+                "{}: {}",
+                settings.display(),
+                if changed { "updated" } else { "no change" }
+            );
             0
         }
         Err(e) => {
@@ -327,13 +387,20 @@ fn layout_worker(controller: usize) {
         }
     };
     let class = wide("Shell_TrayWnd");
-    let mut last_procs = Instant::now() - PROCS_POLL;
+    let mut last_procs = Instant::now()
+        .checked_sub(PROCS_POLL)
+        .unwrap_or_else(Instant::now);
     loop {
         let tray = unsafe { FindWindowW(class.as_ptr(), null()) };
         if !tray.is_null() {
             let mut r: RECT = unsafe { std::mem::zeroed() };
             unsafe { GetWindowRect(tray, &mut r) };
-            let rect = Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+            let rect = Rect {
+                left: r.left,
+                top: r.top,
+                right: r.right,
+                bottom: r.bottom,
+            };
             match probe.layout(tray as usize, rect) {
                 Ok(layout) => {
                     if !post_boxed(controller, WM_APP_LAYOUT, layout) {
@@ -364,7 +431,9 @@ unsafe extern "system" fn on_foreground(
 ) {
     let mut pid = 0u32;
     unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
-    let path = procs::image_path(pid).unwrap_or_default().to_ascii_lowercase();
+    let path = procs::image_path(pid)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     if path.contains("\\windowsapps\\claude_") {
         let controller = CONTROLLER.load(Ordering::SeqCst) as HWND;
         unsafe { PostMessageW(controller, WM_APP_DESKTOP_SEEN, 0, 0) };
@@ -381,7 +450,9 @@ fn post_boxed<T>(target: usize, msg: u32, value: T) -> bool {
 }
 
 fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -394,7 +465,10 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
         WM_APP_EVENT => {
             let event = *unsafe { Box::from_raw(lp as *mut Event) };
             with_app(|app| {
-                eprintln!("event {} from {} ({})", event.event, event.host, event.session_id);
+                eprintln!(
+                    "event {} from {} ({})",
+                    event.event, event.host, event.session_id
+                );
                 match app.store.apply(&event) {
                     Some(OneShot::Done) => app.player.request(Shot::Done),
                     Some(OneShot::Error) => {
@@ -405,6 +479,7 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                     None => {}
                 }
             });
+            refresh_popup();
             0
         }
         WM_APP_PROCS => {
@@ -412,11 +487,13 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             with_app(|app| {
                 if snap.claude_running && !app.claude_running {
                     app.last_activity = now_ms(); // Claude was just started: wake up
+                    ensure_hooks();
                 }
                 app.claude_running = snap.claude_running;
                 app.refresh_theme(); // "Automatic" switches on 15 December and 16 January
                 app.store.retain_alive(|pid| snap.pids.contains(&pid));
             });
+            refresh_popup();
             0
         }
         WM_TIMER if wp == TIMER_ANIM => {
@@ -439,7 +516,11 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 "click: open={} just_closed={} -> {}",
                 popup::is_open(),
                 popup::just_closed(),
-                if request.is_some() { "open list" } else { "ignore" }
+                if request.is_some() {
+                    "open list"
+                } else {
+                    "ignore"
+                }
             );
             if let Some((rows, x, bottom, scale, i18n)) = request {
                 // Opening the list means "seen": reminders wait 15 min (PROTOCOL §5.3).
@@ -463,6 +544,7 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
         }
         WM_APP_DESKTOP_SEEN => {
             with_app(|app| app.store.clear_host("desktop-chat"));
+            refresh_popup();
             0
         }
         WM_APP_MENU => {
@@ -482,7 +564,11 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
         WM_SETTINGCHANGE => {
             // Light/dark switch: bubbles re-render in the new theme (the list and the menu read
             // the theme every time they open).
-            let name = if lp == 0 { String::new() } else { unsafe { wstr(lp as *const u16) } };
+            let name = if lp == 0 {
+                String::new()
+            } else {
+                unsafe { wstr(lp as *const u16) }
+            };
             if name == "ImmersiveColorSet" {
                 with_app(|app| {
                     if let Some(b) = app.bubble.as_mut() {
@@ -558,10 +644,10 @@ unsafe extern "system" fn bubble_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
 
 fn with_app(f: impl FnOnce(&mut App)) {
     APP.with(|cell| {
-        if let Ok(mut guard) = cell.try_borrow_mut() {
-            if let Some(app) = guard.as_mut() {
-                f(app);
-            }
+        if let Ok(mut guard) = cell.try_borrow_mut()
+            && let Some(app) = guard.as_mut()
+        {
+            f(app);
         }
     });
 }
@@ -574,10 +660,16 @@ impl App {
         self.layout = Some(layout);
 
         // "Left" exists only with centered icons; otherwise fall back to the right zone.
-        let zone = match self.side {
-            Side::Left => layout.left_zone.or(layout.right_zone),
-            Side::Right => layout.right_zone,
+        let (zone, placed) = match (self.side, layout.left_zone) {
+            (Side::Left, Some(left)) => (Some(left), Side::Left),
+            _ => (layout.right_zone, Side::Right),
         };
+        if placed != self.placed_side {
+            // home, facing and the mirrored drawing follow the zone the pet really is in
+            self.placed_side = placed;
+            self.player.mirror_all = placed == Side::Left;
+            self.relocate = true;
+        }
         eprintln!(
             "layout: centered={} left={:?} right={:?} -> zone={:?}",
             layout.centered, layout.left_zone, layout.right_zone, zone
@@ -604,7 +696,9 @@ impl App {
 
     /// UI scale of the taskbar's monitor (1.0 at 96 DPI).
     fn scale(&self) -> f32 {
-        let dpi = self.layout.map_or(96, |l| unsafe { GetDpiForWindow(l.tray as HWND) });
+        let dpi = self
+            .layout
+            .map_or(96, |l| unsafe { GetDpiForWindow(l.tray as HWND) });
         if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 }
     }
 
@@ -618,8 +712,17 @@ impl App {
         let w = pet.surface.as_ref()?.w;
         let scale = pet.scale;
         let max_x = (w - PET_W * scale).max(0);
-        let home = if self.side == Side::Right { max_x } else { 0 };
-        Some(Bounds { min_x: 0, max_x, home, scale })
+        let home = if self.placed_side == Side::Right {
+            max_x
+        } else {
+            0
+        };
+        Some(Bounds {
+            min_x: 0,
+            max_x,
+            home,
+            scale,
+        })
     }
 
     /// Moves the snowflakes (New Year, idle and sleeping); returns true when the frame changed.
@@ -627,15 +730,24 @@ impl App {
         if !snowing {
             let had = !self.snow.is_empty();
             self.snow.clear();
+            self.snow_at = 0;
             return had;
         }
         if now < self.snow_at + 60 {
             return false;
         }
-        let dt = if self.snow_at == 0 { 0.0 } else { (now - self.snow_at) as f32 / 1000.0 };
+        let dt = if self.snow_at == 0 {
+            0.0
+        } else {
+            (now - self.snow_at) as f32 / 1000.0
+        };
         self.snow_at = now;
-        let Some(pet) = self.pet.as_ref() else { return false };
-        let Some(surface) = pet.surface.as_ref() else { return false };
+        let Some(pet) = self.pet.as_ref() else {
+            return false;
+        };
+        let Some(surface) = pet.surface.as_ref() else {
+            return false;
+        };
         let (w, h) = (surface.w as f32, surface.h as f32);
         let mut seed = now as u32 ^ 0x9E37_79B9;
         let mut rnd = move || {
@@ -674,7 +786,8 @@ impl App {
 
     fn waiting_text(&self, count: usize) -> String {
         if count > 1 {
-            self.i18n.f("bubble.waiting.many", &[("count", count.to_string())])
+            self.i18n
+                .f("bubble.waiting.many", &[("count", count.to_string())])
         } else {
             self.i18n.t("bubble.waiting.one")
         }
@@ -725,7 +838,10 @@ impl App {
                 Reminder::Return { oldest, count } => {
                     self.player.request(Shot::Wave);
                     let waited = self.i18n.duration(now.saturating_sub(oldest));
-                    self.i18n.f("bubble.return", &[("duration", waited), ("count", count.to_string())])
+                    self.i18n.f(
+                        "bubble.return",
+                        &[("duration", waited), ("count", count.to_string())],
+                    )
                 }
             };
             self.show_bubble(text, now);
@@ -737,7 +853,13 @@ impl App {
             self.next_hat_fall = now + 180_000 + (now.wrapping_mul(2654435761) % 180_000);
         }
         let snowing = self.new_year
-            && matches!(base, Base::Idle | Base::Sleep | Base::Waiting(behavior::Phase::Sleep) | Base::Attention(behavior::Phase::Sleep));
+            && matches!(
+                base,
+                Base::Idle
+                    | Base::Sleep
+                    | Base::Waiting(behavior::Phase::Sleep)
+                    | Base::Attention(behavior::Phase::Sleep)
+            );
         let snow_moved = self.step_snow(now, snowing);
 
         let Some(b) = self.bounds() else { return };
@@ -756,7 +878,9 @@ impl App {
         let scale = self.scale();
         if let Some(bubble) = self.bubble.as_mut() {
             match &self.bubble_text {
-                Some(text) if now < self.bubble_until && !popup::is_open() => bubble.show(text, tip_x, tip_y, scale),
+                Some(text) if now < self.bubble_until && !popup::is_open() => {
+                    bubble.show(text, tip_x, tip_y, scale)
+                }
                 _ => bubble.hide(),
             }
         }
@@ -768,8 +892,18 @@ impl App {
         if popup::is_open() || popup::just_closed() {
             return None; // the click that closed it must not reopen it
         }
-        let rows = self
-            .store
+        let rows = self.popup_rows();
+        let pet = self.pet.as_ref()?;
+        let (x, _) = pet.head_screen_pos(self.player.x);
+        if let Some(b) = self.bubble.as_mut() {
+            b.hide();
+        }
+        Some((rows, x, pet.taskbar_top, self.scale(), self.i18n.clone()))
+    }
+
+    /// One row per session waiting for the user, for the list.
+    fn popup_rows(&self) -> Vec<popup::Row> {
+        self.store
             .waiting()
             .into_iter()
             .map(|s| popup::Row {
@@ -778,15 +912,25 @@ impl App {
                 since: s.since,
                 attention: s.state == SessionState::Attention,
                 error: s.error,
-                target: focus::Target { host: s.host.clone(), claude_pid: s.pid, cwd: s.cwd.clone() },
+                target: focus::Target {
+                    host: s.host.clone(),
+                    claude_pid: s.pid,
+                    cwd: s.cwd.clone(),
+                },
             })
-            .collect();
-        let pet = self.pet.as_ref()?;
-        let (x, _) = pet.head_screen_pos(self.player.x);
-        if let Some(b) = self.bubble.as_mut() {
-            b.hide();
-        }
-        Some((rows, x, pet.taskbar_top, self.scale(), self.i18n.clone()))
+            .collect()
+    }
+}
+
+/// Keeps an open list in step with the sessions (called after anything that changes them).
+fn refresh_popup() {
+    if !popup::is_open() {
+        return;
+    }
+    let mut rows = None;
+    with_app(|app| rows = Some(app.popup_rows()));
+    if let Some(rows) = rows {
+        popup::set_rows(rows);
     }
 }
 
@@ -881,7 +1025,10 @@ impl Pet {
 
     /// Screen point just above the pet's head (where the bubble's tail points).
     fn head_screen_pos(&self, x: i32) -> (i32, i32) {
-        (self.origin_x + x + PET_W * self.scale / 2, self.taskbar_top - 2)
+        (
+            self.origin_x + x + PET_W * self.scale / 2,
+            self.taskbar_top - 2,
+        )
     }
 
     fn render(&mut self, atlas: &Atlas, p: &Player, snow: &[(f32, f32, f32)]) {
@@ -889,11 +1036,22 @@ impl Pet {
         if self.last == Some(key) && snow.is_empty() {
             return; // nothing changed: no redraw
         }
-        let Some(s) = self.surface.as_ref() else { return };
+        let Some(s) = self.surface.as_ref() else {
+            return;
+        };
         let buf = s.pixels();
         buf.fill(0);
-        let y = (s.h - PET_H * self.scale) / 2;
-        atlas.draw(buf, s.w as usize, p.clip, p.frame, p.x, y, self.scale, p.mirrored());
+        let y = pet_top(s.h, PET_H * self.scale);
+        atlas.draw(
+            buf,
+            s.w as usize,
+            p.clip,
+            p.frame,
+            p.x,
+            y,
+            self.scale,
+            p.mirrored(),
+        );
         for &(fx, fy, _) in snow {
             let (x0, y0) = (fx as i32, fy as i32);
             for dy in 0..self.scale {
@@ -918,10 +1076,23 @@ impl Pet {
             AlphaFormat: AC_SRC_ALPHA as u8,
         };
         let ok = unsafe {
-            UpdateLayeredWindow(self.hwnd, null_mut(), null(), &size, s.dc, &src, 0, &blend, ULW_ALPHA)
+            UpdateLayeredWindow(
+                self.hwnd,
+                null_mut(),
+                null(),
+                &size,
+                s.dc,
+                &src,
+                0,
+                &blend,
+                ULW_ALPHA,
+            )
         };
         if ok == 0 {
-            eprintln!("UpdateLayeredWindow failed: {}", std::io::Error::last_os_error());
+            eprintln!(
+                "UpdateLayeredWindow failed: {}",
+                std::io::Error::last_os_error()
+            );
         }
         self.last = Some(key);
     }
@@ -931,7 +1102,10 @@ impl Pet {
 fn user_idle_ms() -> u64 {
     use windows_sys::Win32::System::SystemInformation::GetTickCount;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
-    let mut info = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    let mut info = LASTINPUTINFO {
+        cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
     if unsafe { GetLastInputInfo(&mut info) } == 0 {
         return 0;
     }
@@ -956,7 +1130,9 @@ fn close_on_outside_click() {
     }
     let down = unsafe {
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-        [0x01, 0x02, 0x04].iter().any(|&vk| (GetAsyncKeyState(vk) as u16 & 0x8000) != 0)
+        [0x01, 0x02, 0x04]
+            .iter()
+            .any(|&vk| (GetAsyncKeyState(vk) as u16 & 0x8000) != 0)
     };
     if !down {
         return;
@@ -973,6 +1149,17 @@ fn close_on_outside_click() {
     }
     menu::close();
     popup::close();
+}
+
+/// Top of the pet's frame in a taskbar `bar_h` pixels high: centred, or, on a taskbar lower
+/// than the frame (Windows 11 "smaller taskbar buttons"), standing on its bottom edge so the feet
+/// stay visible and only the empty sky above the head (confetti, z Z Z) is cut.
+fn pet_top(bar_h: i32, pet_h: i32) -> i32 {
+    if bar_h >= pet_h {
+        (bar_h - pet_h) / 2
+    } else {
+        bar_h - pet_h
+    }
 }
 
 /// Reads a NUL-terminated UTF-16 string.
@@ -992,27 +1179,86 @@ fn show_menu(controller: HWND) {
         let left_ok = app.layout.is_none_or(|l| l.centered);
         let st = app.settings;
         let i = &app.i18n;
-        let choice = |id, text: String, checked, enabled| menu::Item::Choice { id, text, checked, enabled };
+        let choice = |id, text: String, checked, enabled| menu::Item::Choice {
+            id,
+            text,
+            checked,
+            enabled,
+        };
         let sub = |text: String, items: Vec<menu::Item>| menu::Item::Sub { text, items };
         items = Some(vec![
-            sub(i.t("menu.position"), vec![
-                choice(ID_SIDE_LEFT, i.t("settings.side.left"), st.side == Side::Left, left_ok),
-                choice(ID_SIDE_RIGHT, i.t("settings.side.right"), st.side == Side::Right, true),
-            ]),
-            sub(i.t("menu.theme"), vec![
-                choice(ID_THEME_DEFAULT, i.t("settings.theme.default"), st.theme == PetTheme::Default, true),
-                choice(ID_THEME_NEWYEAR, i.t("settings.theme.newyear"), st.theme == PetTheme::NewYear, true),
-                menu::Item::Separator,
-                choice(ID_THEME_AUTO, i.t("settings.theme.auto"), st.theme == PetTheme::Auto, true),
-            ]),
-            sub(i.t("settings.language"), vec![
-                choice(ID_LANG_AUTO, i.t("settings.language.auto"), st.language == Language::Auto, true),
-                menu::Item::Separator,
-                choice(ID_LANG_UK, i.t("settings.language.uk"), st.language == Language::Uk, true),
-                choice(ID_LANG_EN, i.t("settings.language.en"), st.language == Language::En, true),
-            ]),
+            sub(
+                i.t("menu.position"),
+                vec![
+                    choice(
+                        ID_SIDE_LEFT,
+                        i.t("settings.side.left"),
+                        st.side == Side::Left,
+                        left_ok,
+                    ),
+                    choice(
+                        ID_SIDE_RIGHT,
+                        i.t("settings.side.right"),
+                        st.side == Side::Right,
+                        true,
+                    ),
+                ],
+            ),
+            sub(
+                i.t("menu.theme"),
+                vec![
+                    choice(
+                        ID_THEME_DEFAULT,
+                        i.t("settings.theme.default"),
+                        st.theme == PetTheme::Default,
+                        true,
+                    ),
+                    choice(
+                        ID_THEME_NEWYEAR,
+                        i.t("settings.theme.newyear"),
+                        st.theme == PetTheme::NewYear,
+                        true,
+                    ),
+                    menu::Item::Separator,
+                    choice(
+                        ID_THEME_AUTO,
+                        i.t("settings.theme.auto"),
+                        st.theme == PetTheme::Auto,
+                        true,
+                    ),
+                ],
+            ),
+            sub(
+                i.t("settings.language"),
+                vec![
+                    choice(
+                        ID_LANG_AUTO,
+                        i.t("settings.language.auto"),
+                        st.language == Language::Auto,
+                        true,
+                    ),
+                    menu::Item::Separator,
+                    choice(
+                        ID_LANG_UK,
+                        i.t("settings.language.uk"),
+                        st.language == Language::Uk,
+                        true,
+                    ),
+                    choice(
+                        ID_LANG_EN,
+                        i.t("settings.language.en"),
+                        st.language == Language::En,
+                        true,
+                    ),
+                ],
+            ),
             menu::Item::Separator,
-            choice(ID_AUTOSTART, i.t("settings.autostart"), settings::autostart_enabled(), true),
+            choice(
+                ID_AUTOSTART,
+                i.t("settings.autostart"),
+                settings::autostart_enabled(),
+                true,
+            ),
             choice(ID_QUIT, i.t("menu.quit"), false, true),
         ]);
         scale = app.scale();
@@ -1030,7 +1276,11 @@ fn handle_menu(controller: HWND, cmd: usize) {
         },
         ID_AUTOSTART => settings::set_autostart(!settings::autostart_enabled()),
         ID_SIDE_LEFT | ID_SIDE_RIGHT => with_app(|app| {
-            let side = if cmd == ID_SIDE_LEFT { Side::Left } else { Side::Right };
+            let side = if cmd == ID_SIDE_LEFT {
+                Side::Left
+            } else {
+                Side::Right
+            };
             app.settings.side = side;
             app.settings.save();
             app.side = side;
@@ -1060,5 +1310,17 @@ fn handle_menu(controller: HWND, cmd: usize) {
             app.i18n = Rc::new(I18n::load(app.settings.language));
         }),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pet_top;
+
+    #[test]
+    fn pet_is_centred_or_stands_on_a_low_taskbar() {
+        assert_eq!(pet_top(48, 38), 5); // default taskbar, 100 %
+        assert_eq!(pet_top(96, 76), 10); // 200 %
+        assert_eq!(pet_top(32, 38), -6); // small taskbar: feet on the bottom edge
     }
 }

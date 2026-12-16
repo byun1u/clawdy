@@ -56,10 +56,10 @@ impl Atlas {
         let mut colors = [0u32; 128];
         if let Some(p) = v.get("palette").and_then(Value::as_object) {
             for (k, c) in p {
-                if let (Some(ch), Some(hex)) = (k.bytes().next(), c.as_str()) {
-                    if let Ok(rgb) = u32::from_str_radix(hex.trim_start_matches('#'), 16) {
-                        colors[ch as usize & 127] = 0xFF00_0000 | rgb;
-                    }
+                if let (Some(ch), Some(hex)) = (k.bytes().next(), c.as_str())
+                    && let Ok(rgb) = u32::from_str_radix(hex.trim_start_matches('#'), 16)
+                {
+                    colors[ch as usize & 127] = 0xFF00_0000 | rgb;
                 }
             }
         }
@@ -70,30 +70,67 @@ impl Atlas {
                 let h = clip["h"].as_u64().unwrap_or(38) as usize;
                 let frames: Vec<Vec<u8>> = clip["frames"]
                     .as_array()
-                    .map(|a| a.iter().filter_map(Value::as_str).map(|f| decode(f, w)).collect())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .map(|f| decode(f, w))
+                            .collect()
+                    })
                     .unwrap_or_default();
                 let ms: Vec<u32> = clip["ms"]
                     .as_array()
-                    .map(|a| a.iter().filter_map(Value::as_u64).map(|m| m as u32).collect())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_u64)
+                            .map(|m| m as u32)
+                            .collect()
+                    })
                     .unwrap_or_default();
                 let anchor = clip.get("anchor").and_then(Value::as_u64).unwrap_or(0) as usize;
-                clips.insert(name.clone(), Clip { w, h, anchor, frames, ms });
+                clips.insert(
+                    name.clone(),
+                    Clip {
+                        w,
+                        h,
+                        anchor,
+                        frames,
+                        ms,
+                    },
+                );
             }
         }
         Atlas { clips, colors }
     }
 
     pub fn clip(&self, name: &str) -> &Clip {
-        self.clips.get(name).unwrap_or_else(|| panic!("missing clip {name}"))
+        self.clips
+            .get(name)
+            .unwrap_or_else(|| panic!("missing clip {name}"))
     }
 
     /// Draws one frame into a top-down 32-bit buffer; `x` is where the pet's own 52-px frame goes.
     #[allow(clippy::too_many_arguments)]
-    pub fn draw(&self, buf: &mut [u32], buf_w: usize, name: &str, frame: usize, x: i32, y: i32, scale: i32, mirror: bool) {
+    pub fn draw(
+        &self,
+        buf: &mut [u32],
+        buf_w: usize,
+        name: &str,
+        frame: usize,
+        x: i32,
+        y: i32,
+        scale: i32,
+        mirror: bool,
+    ) {
         let clip = self.clip(name);
-        let Some(cells) = clip.frames.get(frame) else { return };
+        let Some(cells) = clip.frames.get(frame) else {
+            return;
+        };
         let buf_h = buf.len() / buf_w;
-        let anchor = if mirror { clip.w - PET_W as usize - clip.anchor } else { clip.anchor } as i32;
+        let anchor = if mirror {
+            clip.w - PET_W as usize - clip.anchor
+        } else {
+            clip.anchor
+        } as i32;
         let left = x - anchor * scale;
         for cy in 0..clip.h {
             for cx in 0..clip.w {
@@ -247,8 +284,28 @@ impl Player {
 
     fn plan(&self, base: Base, b: &Bounds) -> Step {
         #[allow(clippy::too_many_arguments)]
-        fn step(clip: &'static str, looping: bool, laptop: bool, home: bool, sleep: bool, speed: f32, walk: Option<Walk>, shot: bool) -> (Step, bool, bool, bool) {
-            (Step { clip, looping, speed, walk, shot }, laptop, home, sleep)
+        fn step(
+            clip: &'static str,
+            looping: bool,
+            laptop: bool,
+            home: bool,
+            sleep: bool,
+            speed: f32,
+            walk: Option<Walk>,
+            shot: bool,
+        ) -> (Step, bool, bool, bool) {
+            (
+                Step {
+                    clip,
+                    looping,
+                    speed,
+                    walk,
+                    shot,
+                },
+                laptop,
+                home,
+                sleep,
+            )
         }
         let (target, needs_laptop, needs_home, sleep) = if let Some(shot) = self.queue.front() {
             let laptop = *shot == Shot::Scene;
@@ -260,17 +317,39 @@ impl Player {
                     step("typing", true, true, false, false, speed, None, false)
                 }
                 Base::Compacting => step("compacting", true, false, false, false, 1.0, None, false),
-                Base::Waiting(Phase::Walk) => step("walk", true, false, false, false, 1.0, Some(Walk::Roam), false),
-                Base::Attention(Phase::Guard) | Base::Attention(Phase::Stand) => {
-                    step("attention_guard", true, true, false, false, 1.0, None, false)
-                }
+                Base::Waiting(Phase::Walk) => step(
+                    "walk",
+                    true,
+                    false,
+                    false,
+                    false,
+                    1.0,
+                    Some(Walk::Roam),
+                    false,
+                ),
+                Base::Attention(Phase::Guard) | Base::Attention(Phase::Stand) => step(
+                    "attention_guard",
+                    true,
+                    true,
+                    false,
+                    false,
+                    1.0,
+                    None,
+                    false,
+                ),
                 Base::Sleep | Base::Waiting(Phase::Sleep) | Base::Attention(Phase::Sleep) => {
                     step("sleep", true, false, true, true, 1.0, None, false)
                 }
                 _ => step("idle", true, false, true, false, 1.0, None, false),
             }
         };
-        let plain = |clip| Step { clip, looping: false, speed: 1.0, walk: None, shot: false };
+        let plain = |clip| Step {
+            clip,
+            looping: false,
+            speed: 1.0,
+            walk: None,
+            shot: false,
+        };
         if self.asleep && !sleep {
             return plain("wake_up");
         }
@@ -278,7 +357,13 @@ impl Player {
             return plain("working_outro");
         }
         if needs_home && self.x != b.home {
-            return Step { clip: "walk", looping: true, speed: 1.0, walk: Some(Walk::Home), shot: false };
+            return Step {
+                clip: "walk",
+                looping: true,
+                speed: 1.0,
+                walk: Some(Walk::Home),
+                shot: false,
+            };
         }
         if needs_laptop && !self.laptop {
             return plain("working_intro");
@@ -298,7 +383,8 @@ impl Player {
         let mut finished = false;
         loop {
             let clip = atlas.clip(self.clip);
-            let ms = ((clip.ms[self.frame.min(clip.ms.len() - 1)] as f32 * self.speed) as u64).max(16);
+            let ms =
+                ((clip.ms[self.frame.min(clip.ms.len() - 1)] as f32 * self.speed) as u64).max(16);
             if now < self.frame_start + ms {
                 break;
             }
@@ -321,10 +407,20 @@ impl Player {
         // Transition clips and one-shots play to the end; loops may change at any time.
         if finished || self.looping {
             if let Some(turn) = self.bounce(b) {
-                self.start(Step { clip: turn, looping: false, speed: 1.0, walk: None, shot: false }, now);
+                self.start(
+                    Step {
+                        clip: turn,
+                        looping: false,
+                        speed: 1.0,
+                        walk: None,
+                        shot: false,
+                    },
+                    now,
+                );
             } else {
                 let next = self.plan(base, b);
-                let same = next.clip == self.clip && next.walk == self.walk && next.looping && !next.shot;
+                let same =
+                    next.clip == self.clip && next.walk == self.walk && next.looping && !next.shot;
                 if !same || finished {
                     self.start(next, now);
                 } else {
@@ -372,7 +468,12 @@ mod tests {
     use super::*;
 
     fn bounds() -> Bounds {
-        Bounds { min_x: 0, max_x: 300, home: 300, scale: 1 }
+        Bounds {
+            min_x: 0,
+            max_x: 300,
+            home: 300,
+            scale: 1,
+        }
     }
 
     fn run(p: &mut Player, atlas: &Atlas, base: Base, from: u64, ms: u64) -> Vec<&'static str> {
@@ -389,24 +490,47 @@ mod tests {
     }
 
     #[test]
-    fn atlas_has_every_clip_with_matching_sizes() {
+    fn both_atlases_have_every_clip_with_matching_sizes() {
         let a = Atlas::load(false);
-        for name in [
-            "idle", "walk", "turn_left_to_right", "turn_right_to_left", "wave", "lie_down", "sleep",
-            "wake_up", "done", "error", "compacting", "typing", "working_intro", "working_outro",
-            "attention_scene", "attention_guard",
-        ] {
-            let c = a.clip(name);
-            assert!(!c.frames.is_empty(), "{name}");
-            assert_eq!(c.frames.len(), c.ms.len(), "{name}");
-            for f in &c.frames {
-                assert_eq!(f.len(), c.w * c.h, "{name}");
-            }
-        }
-        assert_eq!(a.clip("attention_scene").anchor, 60);
         let ny = Atlas::load(true);
-        assert!(!ny.clip("hat_fall").frames.is_empty());
-        assert_eq!(ny.clip("typing").frames.len(), a.clip("typing").frames.len());
+        for (atlas, extra) in [(&a, &[][..]), (&ny, &["hat_fall"][..])] {
+            let names = [
+                "idle",
+                "walk",
+                "turn_left_to_right",
+                "turn_right_to_left",
+                "wave",
+                "lie_down",
+                "sleep",
+                "wake_up",
+                "done",
+                "error",
+                "compacting",
+                "typing",
+                "working_intro",
+                "working_outro",
+                "attention_scene",
+                "attention_guard",
+            ];
+            for name in names.iter().chain(extra) {
+                let c = atlas.clip(name);
+                assert!(!c.frames.is_empty(), "{name}");
+                assert_eq!(c.frames.len(), c.ms.len(), "{name}");
+                for f in &c.frames {
+                    assert_eq!(f.len(), c.w * c.h, "{name}");
+                }
+                // the New Year clips match the default ones frame for frame
+                if std::ptr::eq(atlas, &ny) && *name != "hat_fall" {
+                    assert_eq!(c.frames.len(), a.clip(name).frames.len(), "{name}");
+                    assert_eq!(
+                        (c.w, c.h, c.anchor),
+                        (a.clip(name).w, a.clip(name).h, a.clip(name).anchor),
+                        "{name}"
+                    );
+                }
+            }
+            assert_eq!(atlas.clip("attention_scene").anchor, 60);
+        }
     }
 
     #[test]

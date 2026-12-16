@@ -76,7 +76,11 @@ pub struct Brain {
 }
 
 fn due(elapsed: u64, attention: bool) -> usize {
-    let times: &[u64] = if attention { &ATTN_REMINDERS } else { &WAIT_REMINDERS };
+    let times: &[u64] = if attention {
+        &ATTN_REMINDERS
+    } else {
+        &WAIT_REMINDERS
+    };
     times.iter().filter(|&&m| m * MIN <= elapsed).count()
 }
 
@@ -109,7 +113,13 @@ impl Brain {
                     }
                 }
             }
-            let base = if w.compacting { Base::Compacting } else { Base::Working { sessions: w.working } };
+            let base = if w.compacting {
+                Base::Compacting
+            } else {
+                Base::Working {
+                    sessions: w.working,
+                }
+            };
             return (base, remind);
         }
 
@@ -118,7 +128,10 @@ impl Brain {
             self.track(wait.newest);
             let mut remind = None;
             if came_back {
-                remind = Some(Reminder::Return { oldest: wait.oldest, count: wait.count });
+                remind = Some(Reminder::Return {
+                    oldest: wait.oldest,
+                    count: wait.count,
+                });
                 self.return_until = Some(w.now + RETURN_IDLE_MS);
                 self.fired = due(elapsed, wait.attention);
             }
@@ -126,11 +139,19 @@ impl Brain {
             if d > self.fired {
                 self.fired = d;
                 if remind.is_none() && !away_now && !snoozed && self.return_until.is_none() {
-                    remind = Some(if wait.attention { Reminder::Scene } else { Reminder::Wave });
+                    remind = Some(if wait.attention {
+                        Reminder::Scene
+                    } else {
+                        Reminder::Wave
+                    });
                 }
             }
             let phase = if let Some(until) = self.return_until {
-                if w.now < until { Phase::Idle } else { Phase::Sleep }
+                if w.now < until {
+                    Phase::Idle
+                } else {
+                    Phase::Sleep
+                }
             } else if elapsed >= LADDER_SLEEP_MS {
                 Phase::Sleep
             } else if elapsed >= LADDER_IDLE_MS {
@@ -142,13 +163,18 @@ impl Brain {
             } else {
                 Phase::Stand
             };
-            let base = if wait.attention { Base::Attention(phase) } else { Base::Waiting(phase) };
+            let base = if wait.attention {
+                Base::Attention(phase)
+            } else {
+                Base::Waiting(phase)
+            };
             return (base, remind);
         }
 
         self.fired = 0;
         self.return_until = None;
-        let base = if !w.claude_running || w.now.saturating_sub(w.last_activity) >= IDLE_TO_SLEEP_MS {
+        let base = if !w.claude_running || w.now.saturating_sub(w.last_activity) >= IDLE_TO_SLEEP_MS
+        {
             Base::Sleep
         } else {
             Base::Idle
@@ -162,11 +188,22 @@ mod tests {
     use super::*;
 
     fn wait(newest: u64, attention: bool) -> Option<Wait> {
-        Some(Wait { newest, oldest: newest, attention, count: 1 })
+        Some(Wait {
+            newest,
+            oldest: newest,
+            attention,
+            count: 1,
+        })
     }
 
     fn world(now: u64, w: Option<Wait>) -> World {
-        World { now, claude_running: true, wait: w, last_activity: now, ..World::default() }
+        World {
+            now,
+            claude_running: true,
+            wait: w,
+            last_activity: now,
+            ..World::default()
+        }
     }
 
     /// Runs the brain minute by minute; returns (minute, reminder) pairs and the base per minute.
@@ -215,7 +252,10 @@ mod tests {
         let (_, r) = b.decide(&world(13 * MIN, wait(13 * MIN, false)));
         assert_eq!(r, None);
         let (base, r) = b.decide(&world(18 * MIN, wait(13 * MIN, false)));
-        assert_eq!((base, r), (Base::Waiting(Phase::Walk), Some(Reminder::Wave)));
+        assert_eq!(
+            (base, r),
+            (Base::Waiting(Phase::Walk), Some(Reminder::Wave))
+        );
     }
 
     #[test]
@@ -249,7 +289,13 @@ mod tests {
         w.now = 31 * MIN;
         w.user_idle_ms = 0;
         let (base, r) = b.decide(&w);
-        assert_eq!(r, Some(Reminder::Return { oldest: 0, count: 1 }));
+        assert_eq!(
+            r,
+            Some(Reminder::Return {
+                oldest: 0,
+                count: 1
+            })
+        );
         assert_eq!(base, Base::Waiting(Phase::Idle));
         w.now = 31 * MIN + RETURN_IDLE_MS;
         assert_eq!(b.decide(&w).0, Base::Waiting(Phase::Sleep));
@@ -258,7 +304,12 @@ mod tests {
     #[test]
     fn idle_falls_asleep_and_stays_asleep_until_activity() {
         let mut b = Brain::default();
-        let mut w = World { now: 0, claude_running: true, last_activity: 0, ..World::default() };
+        let mut w = World {
+            now: 0,
+            claude_running: true,
+            last_activity: 0,
+            ..World::default()
+        };
         assert_eq!(b.decide(&w).0, Base::Idle);
         w.now = IDLE_TO_SLEEP_MS;
         assert_eq!(b.decide(&w).0, Base::Sleep);
@@ -277,7 +328,10 @@ mod tests {
         let mut b = Brain::default();
         let mut w = world(0, wait(0, true));
         w.working = 3;
-        assert_eq!(b.decide(&w), (Base::Working { sessions: 3 }, Some(Reminder::BubbleOnly)));
+        assert_eq!(
+            b.decide(&w),
+            (Base::Working { sessions: 3 }, Some(Reminder::BubbleOnly))
+        );
         w.compacting = true;
         assert_eq!(b.decide(&w).0, Base::Compacting);
     }

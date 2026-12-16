@@ -3,13 +3,13 @@
 use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::RECT;
+use windows_sys::Win32::Foundation::SIZE;
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, CreateFontW,
     CreateSolidBrush, DIB_RGB_COLORS, DeleteDC, DeleteObject, DrawTextW, FillRect, GetDC,
     GetStockObject, GetTextExtentPoint32W, HBITMAP, HDC, HFONT, HGDIOBJ, NULL_PEN, ReleaseDC,
     RoundRect, SelectObject,
 };
-use windows_sys::Win32::Foundation::SIZE;
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 
 use crate::taskbar::wide;
@@ -37,9 +37,23 @@ pub fn theme() -> Theme {
     .unwrap_or(0)
         != 0;
     if light {
-        Theme { bg: 0xF9F9F9, fg: 0x1A1A1A, muted: 0x5F5F5F, hover: 0xEAEAEA, accent: 0x2F7FD1, attention: 0xD97757 }
+        Theme {
+            bg: 0xF9F9F9,
+            fg: 0x1A1A1A,
+            muted: 0x5F5F5F,
+            hover: 0xEAEAEA,
+            accent: 0x2F7FD1,
+            attention: 0xD97757,
+        }
     } else {
-        Theme { bg: 0x2B2B2B, fg: 0xF2F2F2, muted: 0xA8A8A8, hover: 0x3A3A3A, accent: 0x6CB4FF, attention: 0xE8896B }
+        Theme {
+            bg: 0x2B2B2B,
+            fg: 0xF2F2F2,
+            muted: 0xA8A8A8,
+            hover: 0x3A3A3A,
+            accent: 0x6CB4FF,
+            attention: 0xE8896B,
+        }
     }
 }
 
@@ -75,7 +89,15 @@ pub fn round_fill(dc: HDC, r: RECT, radius: i32, color: u32) {
         let old_brush = SelectObject(dc, brush as HGDIOBJ);
         let old_pen = SelectObject(dc, GetStockObject(NULL_PEN));
         // RoundRect leaves out the right and bottom edge with a null pen: add one pixel
-        RoundRect(dc, r.left, r.top, r.right + 1, r.bottom + 1, radius * 2, radius * 2);
+        RoundRect(
+            dc,
+            r.left,
+            r.top,
+            r.right + 1,
+            r.bottom + 1,
+            radius * 2,
+            radius * 2,
+        );
         SelectObject(dc, old_pen);
         SelectObject(dc, old_brush);
         DeleteObject(brush as HGDIOBJ);
@@ -144,7 +166,14 @@ impl Dib {
                 return None;
             }
             let old = SelectObject(dc, bitmap as HGDIOBJ);
-            Some(Dib { dc, bitmap, old, bits: bits.cast(), w, h })
+            Some(Dib {
+                dc,
+                bitmap,
+                old,
+                bits: bits.cast(),
+                w,
+                h,
+            })
         }
     }
 

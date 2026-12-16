@@ -25,6 +25,8 @@ Public, open source (MIT), unofficial fan project. Read before working:
   scarf on the body only, `hat_fall` clip, runtime snow). Extra colours only for it:
   `#D63B3B #A82A2A #F2F2F2 #2E8B57`. Automatic = New Year from 15 Dec to 15 Jan.
 - Menu, list and bubble are our own windows in the system light/dark theme (no Win32 menus).
+- README GIFs are rendered from the atlases: `python tools/readme_media.py` (Pillow). The list and
+  menu screenshots in `docs/media` are taken from the running app with demo sessions only.
 - Click → popup list of waiting sessions with "waiting N min"; click a row → focus the **existing**
   window/tab, never open a new one.
 - Windows: pet lives in the taskbar's free area, left or right of the icons (user setting), shifts

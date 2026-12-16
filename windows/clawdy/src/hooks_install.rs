@@ -28,7 +28,7 @@ pub const EVENTS: &[(&str, Option<&str>)] = &[
 pub enum InstallError {
     /// `~/.claude` does not exist: Claude Code is not installed (yet).
     ClaudeNotFound,
-    /// settings.json is not valid JSON: left untouched.
+    /// settings.json is not valid JSON, or not a settings object we can merge into: left untouched.
     InvalidJson,
     Io(std::io::Error),
 }
@@ -37,7 +37,9 @@ impl std::fmt::Display for InstallError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             InstallError::ClaudeNotFound => f.write_str("Claude Code folder (~/.claude) not found"),
-            InstallError::InvalidJson => f.write_str("settings.json is not valid JSON; left untouched"),
+            InstallError::InvalidJson => {
+                f.write_str("settings.json is not valid JSON or not a Claude Code settings object; left untouched")
+            }
             InstallError::Io(e) => write!(f, "{e}"),
         }
     }
@@ -50,7 +52,8 @@ impl From<std::io::Error> for InstallError {
 }
 
 pub fn default_settings_path() -> Option<PathBuf> {
-    std::env::var_os("USERPROFILE").map(|home| Path::new(&home).join(".claude").join("settings.json"))
+    std::env::var_os("USERPROFILE")
+        .map(|home| Path::new(&home).join(".claude").join("settings.json"))
 }
 
 /// The hook command: the helper's absolute path, forward slashes, quoted (works in cmd and bash).
@@ -59,7 +62,9 @@ pub fn hook_command(helper: &Path) -> String {
 }
 
 fn is_ours(hook: &Value) -> bool {
-    hook.get("command").and_then(Value::as_str).is_some_and(|c| c.contains(MARKER))
+    hook.get("command")
+        .and_then(Value::as_str)
+        .is_some_and(|c| c.contains(MARKER))
 }
 
 /// Removes every Clawdy hook; drops groups/events/the `hooks` key only if we emptied them.
@@ -70,7 +75,9 @@ pub fn uninstall(settings: &mut Value) -> bool {
     let mut changed = false;
     let mut emptied = Vec::new();
     for (event, groups) in hooks.iter_mut() {
-        let Some(groups) = groups.as_array_mut() else { continue };
+        let Some(groups) = groups.as_array_mut() else {
+            continue;
+        };
         let mut removed_here = false;
         groups.retain_mut(|group| {
             let Some(list) = group.get_mut("hooks").and_then(Value::as_array_mut) else {
@@ -94,10 +101,11 @@ pub fn uninstall(settings: &mut Value) -> bool {
     for event in emptied {
         hooks.remove(&event);
     }
-    if changed && hooks.is_empty() {
-        if let Some(root) = settings.as_object_mut() {
-            root.remove("hooks");
-        }
+    if changed
+        && hooks.is_empty()
+        && let Some(root) = settings.as_object_mut()
+    {
+        root.remove("hooks");
     }
     changed
 }
@@ -109,7 +117,9 @@ pub fn install(settings: &mut Value, command: &str) {
         *settings = Value::Object(Map::new());
     }
     let root = settings.as_object_mut().expect("object");
-    let hooks = root.entry("hooks").or_insert_with(|| Value::Object(Map::new()));
+    let hooks = root
+        .entry("hooks")
+        .or_insert_with(|| Value::Object(Map::new()));
     if !hooks.is_object() {
         *hooks = Value::Object(Map::new());
     }
@@ -120,10 +130,24 @@ pub fn install(settings: &mut Value, command: &str) {
             Some(m) => json!({ "matcher": m, "hooks": [entry] }),
             None => json!({ "hooks": [entry] }),
         };
-        let list = hooks.entry(*event).or_insert_with(|| Value::Array(Vec::new()));
+        let list = hooks
+            .entry(*event)
+            .or_insert_with(|| Value::Array(Vec::new()));
         if let Some(list) = list.as_array_mut() {
             list.push(group);
         }
+    }
+}
+
+/// A settings file we can merge into: an object whose `hooks`, if present, is an object of arrays.
+fn shape_ok(settings: &Value) -> bool {
+    let Some(root) = settings.as_object() else {
+        return false;
+    };
+    match root.get("hooks") {
+        None => true,
+        Some(Value::Object(hooks)) => hooks.values().all(Value::is_array),
+        Some(_) => false,
     }
 }
 
@@ -145,6 +169,10 @@ pub fn apply_to_file(path: &Path, command: Option<&str>) -> Result<bool, Install
         }
         _ => Value::Object(Map::new()),
     };
+    if !shape_ok(&settings) {
+        // valid JSON, but not the shape Claude Code uses: never replace the user's data
+        return Err(InstallError::InvalidJson);
+    }
 
     let changed = match command {
         Some(cmd) => {
@@ -165,9 +193,16 @@ pub fn apply_to_file(path: &Path, command: Option<&str>) -> Result<bool, Install
     }
     let mut out = serde_json::to_string_pretty(&settings).map_err(|_| InstallError::InvalidJson)?;
     out.push('\n');
-    let tmp = path.with_extension("json.clawdy-tmp");
+    // A symlinked settings.json (dotfiles sync) keeps its link: write to the file it points to.
+    let is_link = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
+    let target = if is_link {
+        std::fs::canonicalize(path)?
+    } else {
+        path.to_path_buf()
+    };
+    let tmp = target.with_extension("json.clawdy-tmp");
     std::fs::write(&tmp, out)?;
-    std::fs::rename(&tmp, path)?;
+    std::fs::rename(&tmp, &target)?;
     Ok(true)
 }
 
@@ -198,6 +233,29 @@ mod tests {
                     .count()
             })
             .unwrap_or(0)
+    }
+
+    #[test]
+    fn refuses_settings_of_another_shape() {
+        let dir = std::env::temp_dir().join(format!("clawdy-shape-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for text in ["[1, 2]", r#"{"hooks": 5}"#, r#"{"hooks": {"Stop": {}}}"#] {
+            let path = dir.join("settings.json");
+            std::fs::write(&path, text).unwrap();
+            assert!(
+                matches!(
+                    apply_to_file(&path, Some("clawdy-hook.exe")),
+                    Err(InstallError::InvalidJson)
+                ),
+                "{text}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                text,
+                "file must stay untouched"
+            );
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -235,14 +293,22 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("settings.json");
         std::fs::write(&file, "{ not json").unwrap();
-        assert!(matches!(apply_to_file(&file, Some(CMD)), Err(InstallError::InvalidJson)));
+        assert!(matches!(
+            apply_to_file(&file, Some(CMD)),
+            Err(InstallError::InvalidJson)
+        ));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ not json");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn missing_claude_dir_is_reported() {
-        let file = std::env::temp_dir().join("clawdy-no-such-dir-xyz").join("settings.json");
-        assert!(matches!(apply_to_file(&file, Some(CMD)), Err(InstallError::ClaudeNotFound)));
+        let file = std::env::temp_dir()
+            .join("clawdy-no-such-dir-xyz")
+            .join("settings.json");
+        assert!(matches!(
+            apply_to_file(&file, Some(CMD)),
+            Err(InstallError::ClaudeNotFound)
+        ));
     }
 }

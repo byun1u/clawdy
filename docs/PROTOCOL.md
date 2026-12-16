@@ -48,8 +48,11 @@ Rules for editing `settings.json` (both platforms):
 - Our entries are recognised **only** by the command containing `clawdy-hook`. Re-running the
   installer replaces our entries (no duplicates); uninstall removes only them.
 - Write a backup `settings.json.clawdy-bak` before the first change.
-- If `~/.claude` does not exist yet, do nothing and retry when it appears (the app watches for it).
-- If the file is not valid JSON, do not touch it; show a notice in Settings.
+- If `~/.claude` does not exist yet, do nothing. The app retries each time it sees Claude start:
+  if `settings.json` has no `clawdy-hook` entry, it adds ours (installed copies only, not dev builds).
+- If the file is not valid JSON, or valid JSON of another shape (root not an object, `hooks` not an
+  object of arrays), do not touch it; the installer reports it and the app logs it.
+- A symlinked `settings.json` (dotfiles sync) keeps its link: the file it points to is written.
 
 ## 2. Helper → app message
 

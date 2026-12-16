@@ -118,7 +118,10 @@ impl Probe {
                 if r.right <= r.left || r.right <= taskbar.left || r.left >= taskbar.right {
                     continue;
                 }
-                let span = Span { left: r.left, right: r.right };
+                let span = Span {
+                    left: r.left,
+                    right: r.right,
+                };
                 let class = String::from_utf16_lossy(&element.CachedClassName()?);
                 if class.starts_with("SystemTray.") {
                     tray_left = tray_left.min(r.left);
@@ -151,7 +154,10 @@ fn compute(
         .map(|b| b.right)
         .max()
         .unwrap_or(taskbar.left);
-    let right_zone = shrink(Span { left: icons_right, right: tray_left });
+    let right_zone = shrink(Span {
+        left: icons_right,
+        right: tray_left,
+    });
 
     // Left zone: only with centered icons; from the taskbar edge (or a left-side button such
     // as Widgets) up to the first button of the centered group.
@@ -166,16 +172,28 @@ fn compute(
             .map(|b| b.right)
             .max()
             .unwrap_or(taskbar.left);
-        shrink(Span { left: before, right: group_left })
+        shrink(Span {
+            left: before,
+            right: group_left,
+        })
     } else {
         None
     };
 
-    Layout { tray, taskbar, centered, left_zone, right_zone }
+    Layout {
+        tray,
+        taskbar,
+        centered,
+        left_zone,
+        right_zone,
+    }
 }
 
 fn shrink(span: Span) -> Option<Span> {
-    let s = Span { left: span.left + MARGIN, right: span.right - MARGIN };
+    let s = Span {
+        left: span.left + MARGIN,
+        right: span.right - MARGIN,
+    };
     (s.width() >= MIN_ZONE).then_some(s)
 }
 
@@ -187,7 +205,12 @@ pub fn wide(s: &str) -> Vec<u16> {
 mod tests {
     use super::*;
 
-    const TB: Rect = Rect { left: 0, top: 1392, right: 2560, bottom: 1440 };
+    const TB: Rect = Rect {
+        left: 0,
+        top: 1392,
+        right: 2560,
+        bottom: 1440,
+    };
 
     fn span(left: i32, right: i32) -> Span {
         Span { left, right }

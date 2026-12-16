@@ -19,7 +19,6 @@ pub struct Event {
     pub notification_type: Option<String>,
     pub host: String,
     pub claude_pid: Option<u32>,
-    pub wt_session: Option<String>,
     pub ts: u64,
 }
 
@@ -33,8 +32,10 @@ impl Event {
             cwd: s("cwd"),
             notification_type: s("notification_type"),
             host: s("host").unwrap_or_else(|| "cli".into()),
-            claude_pid: v.get("claude_pid").and_then(Value::as_u64).map(|p| p as u32),
-            wt_session: v.pointer("/term/wt_session").and_then(Value::as_str).map(str::to_owned),
+            claude_pid: v
+                .get("claude_pid")
+                .and_then(Value::as_u64)
+                .map(|p| p as u32),
             ts: v.get("ts").and_then(Value::as_u64)?,
         })
     }
@@ -53,7 +54,6 @@ pub struct Session {
     pub cwd: Option<String>,
     pub host: String,
     pub pid: Option<u32>,
-    pub wt_session: Option<String>,
     pub state: SessionState,
     /// When the session started waiting for the user (Waiting / Attention).
     pub since: u64,
@@ -138,18 +138,20 @@ impl Store {
             _ => return None,
         };
 
-        let s = self.sessions.entry(e.session_id.clone()).or_insert_with(|| Session {
-            cwd: None,
-            host: e.host.clone(),
-            pid: None,
-            wt_session: None,
-            state: SessionState::Idle,
-            since: e.ts,
-            error: false,
-            compacting: false,
-            working_since: None,
-            last_ts: 0,
-        });
+        let s = self
+            .sessions
+            .entry(e.session_id.clone())
+            .or_insert_with(|| Session {
+                cwd: None,
+                host: e.host.clone(),
+                pid: None,
+                state: SessionState::Idle,
+                since: e.ts,
+                error: false,
+                compacting: false,
+                working_since: None,
+                last_ts: 0,
+            });
         if e.ts < s.last_ts {
             return None; // hooks run asynchronously: ignore a late, older event
         }
@@ -160,12 +162,9 @@ impl Store {
         if e.claude_pid.is_some() {
             s.pid = e.claude_pid;
         }
-        if e.wt_session.is_some() {
-            s.wt_session.clone_from(&e.wt_session);
-        }
         s.host.clone_from(&e.host);
 
-        let Some(state) = next else { return None };
+        let state = next?;
         let mut shot = None;
         match state {
             SessionState::Working => {
@@ -176,8 +175,10 @@ impl Store {
                 s.compacting = e.event == "PreCompact";
             }
             SessionState::Waiting | SessionState::Attention => {
-                let was_waiting = matches!(s.state, SessionState::Waiting | SessionState::Attention);
-                let escalated = state == SessionState::Attention && s.state == SessionState::Waiting;
+                let was_waiting =
+                    matches!(s.state, SessionState::Waiting | SessionState::Attention);
+                let escalated =
+                    state == SessionState::Attention && s.state == SessionState::Waiting;
                 if !was_waiting || escalated {
                     s.since = e.ts;
                 }
@@ -217,7 +218,11 @@ impl Store {
 
     /// True when every working session is compacting (and at least one works).
     pub fn all_compacting(&self, now: u64) -> bool {
-        let working: Vec<&Session> = self.sessions.values().filter(|s| s.is_working(now)).collect();
+        let working: Vec<&Session> = self
+            .sessions
+            .values()
+            .filter(|s| s.is_working(now))
+            .collect();
         !working.is_empty() && working.iter().all(|s| s.compacting)
     }
 
@@ -265,7 +270,6 @@ mod tests {
             notification_type: None,
             host: "cli".into(),
             claude_pid: Some(42),
-            wt_session: None,
             ts,
         }
     }
@@ -274,8 +278,10 @@ mod tests {
     fn parses_helper_line() {
         let line = r#"{"v":1,"event":"Stop","session_id":"s1","cwd":"D:\\a\\b","host":"desktop-code","claude_pid":7,"term":{"wt_session":"w"},"ts":5}"#;
         let e = Event::parse(line).unwrap();
-        assert_eq!((e.event.as_str(), e.host.as_str(), e.claude_pid, e.ts), ("Stop", "desktop-code", Some(7), 5));
-        assert_eq!(e.wt_session.as_deref(), Some("w"));
+        assert_eq!(
+            (e.event.as_str(), e.host.as_str(), e.claude_pid, e.ts),
+            ("Stop", "desktop-code", Some(7), 5)
+        );
     }
 
     #[test]
@@ -300,7 +306,10 @@ mod tests {
         st.apply(&ev("Stop", "a", 100));
         st.apply(&ev("PermissionRequest", "b", 500));
         let w = st.wait().unwrap();
-        assert_eq!((w.newest, w.oldest, w.attention, w.count), (500, 100, true, 2));
+        assert_eq!(
+            (w.newest, w.oldest, w.attention, w.count),
+            (500, 100, true, 2)
+        );
     }
 
     #[test]
