@@ -91,13 +91,12 @@ impl Bubble {
         let font = gfx::font((13.0 * scale).round() as i32, 600);
         let size = self.render(text, anchor, scale, font);
         unsafe { DeleteObject(font as HGDIOBJ) };
-        if let Some(size) = size {
-            self.shown = Some(Shown {
-                text: text.to_owned(),
-                anchor,
-                size,
-            });
-        }
+        // remembered even when drawing failed, so it is not retried every tick
+        self.shown = Some(Shown {
+            text: text.to_owned(),
+            anchor,
+            size: size.unwrap_or((0, 0)),
+        });
     }
 
     /// Draws the bubble and shows it; returns its size.
@@ -131,7 +130,7 @@ impl Bubble {
             Edge::Right => (body.0 + tail, body.1, 0, 0),
         };
 
-        let dib = Dib::new(w, h)?;
+        let mut dib = Dib::new(w, h)?;
         let mask = shape((w, h), (body_x, body_y), body, tail, radius, anchor.edge);
         let (bg, border) = (0xFF00_0000 | theme.bg, 0xFF00_0000 | theme.muted);
         {

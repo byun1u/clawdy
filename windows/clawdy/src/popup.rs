@@ -53,6 +53,8 @@ struct State {
     scale: f32,
     fonts: [HFONT; 3],
     opened_at: Instant,
+    /// Where the list hangs from (the pet, and which way is away from the taskbar).
+    anchor: Anchor,
 }
 
 impl Drop for State {
@@ -104,7 +106,7 @@ pub fn just_closed() -> bool {
 }
 
 /// Replaces the rows of the open list (sessions changed while it is open), growing or shrinking
-/// it upwards so its bottom stays above the pet.
+/// it away from the taskbar and keeping it on the screen, like when it opened.
 pub fn set_rows(rows: Vec<Row>) {
     let resize = POPUP.with(|p| {
         let mut g = p.try_borrow_mut().ok()?;
@@ -116,25 +118,24 @@ pub fn set_rows(rows: Vec<Row>) {
         }
         let (header, row_h, _) = layout(s.scale);
         let pad = (6.0 * s.scale).round() as i32;
+        let gap = (8.0 * s.scale).round() as i32;
         Some((
             s.hwnd,
+            s.anchor,
+            gap,
             grew.then_some(header + row_h * (s.rows.len().max(1) as i32) + pad),
         ))
     });
-    let Some((hwnd, new_h)) = resize else { return };
+    let Some((hwnd, anchor, gap, new_h)) = resize else {
+        return;
+    };
     unsafe {
         if let Some(h) = new_h {
             let mut r: RECT = std::mem::zeroed();
             GetWindowRect(hwnd, &mut r);
-            SetWindowPos(
-                hwnd,
-                null_mut(),
-                r.left,
-                r.bottom - h,
-                r.right - r.left,
-                h,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            );
+            let w = r.right - r.left;
+            let (x, y) = place(anchor, w, h, gap, screen_size());
+            SetWindowPos(hwnd, null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
         }
         InvalidateRect(hwnd, null(), 0);
     }
@@ -223,6 +224,7 @@ pub fn open(rows: Vec<Row>, anchor: Anchor, scale: f32, i18n: Rc<I18n>) {
             scale,
             fonts,
             opened_at: Instant::now(),
+            anchor,
         })
     });
     unsafe {

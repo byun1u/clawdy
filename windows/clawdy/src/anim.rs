@@ -163,10 +163,17 @@ impl Atlas {
         (first as i32, last as i32)
     }
 
+    /// A clip by name; a name this atlas does not have (`hat_fall` after switching to the
+    /// default theme) gives `idle` rather than stopping the app.
     pub fn clip(&self, name: &str) -> &Clip {
         self.clips
             .get(name)
-            .unwrap_or_else(|| panic!("missing clip {name}"))
+            .or_else(|| self.clips.get("idle"))
+            .expect("atlas has an idle clip")
+    }
+
+    pub fn has(&self, name: &str) -> bool {
+        self.clips.contains_key(name)
     }
 
     /// Draws one frame into a top-down 32-bit buffer; `x` is where the pet's own 52-px frame goes.
@@ -288,6 +295,8 @@ pub struct Player {
     knock_dir: i32,
     scale: i32,
     vertical: bool,
+    /// Time of the previous tick: a long gap means the app was paused (screen locked).
+    last_tick: u64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -327,6 +336,7 @@ impl Player {
             knock_dir: 1,
             scale: 1,
             vertical: false,
+            last_tick: 0,
         }
     }
 
@@ -449,6 +459,21 @@ impl Player {
         self.frame = 0;
         self.looping = true;
         self.walk = None;
+    }
+
+    /// After the atlas changed (theme, size): drop what it cannot play and start afresh.
+    pub fn atlas_changed(&mut self, atlas: &Atlas, now: u64) {
+        self.queue.retain(|s| atlas.has(s.clip()));
+        if !atlas.has(self.clip) {
+            self.script.clear();
+            self.guest = None;
+            self.shadow = false;
+            self.clip = "idle";
+            self.frame = 0;
+            self.frame_start = now;
+            self.looping = true;
+            self.walk = None;
+        }
     }
 
     fn show_beat(&mut self) {
@@ -582,9 +607,10 @@ impl Player {
         }
         self.scale = b.scale;
         self.vertical = b.vertical;
-        if now.saturating_sub(self.frame_start) > 2_000 {
+        if self.last_tick != 0 && now.saturating_sub(self.last_tick) > 2_000 {
             self.frame_start = now; // resumed after a pause: do not fast-forward
         }
+        self.last_tick = now;
         let mut finished = false;
         if !self.script.is_empty() {
             while let Some(beat) = self.script.front() {
@@ -929,5 +955,40 @@ mod tests {
         p.tick(t, Base::Attention(Phase::Guard), &a, &b);
         assert_eq!(p.guest, None);
         assert!((0..=300).contains(&p.draw_pos(&a)));
+    }
+
+    #[test]
+    fn idle_plays_all_its_frames_including_after_the_long_first_one() {
+        // the first idle frame lasts 2.5 s: longer than the pause guard
+        let a = Atlas::load(false, false);
+        let mut p = Player::new(false);
+        p.x = 300;
+        let mut seen = std::collections::BTreeSet::new();
+        let mut t = 0;
+        while t < 20_000 {
+            p.tick(t, Base::Idle, &a, &bounds());
+            if p.clip == "idle" {
+                seen.insert(p.frame);
+            }
+            t += 25;
+        }
+        assert!(seen.len() > 3, "idle frames seen: {seen:?}");
+    }
+
+    #[test]
+    fn switching_to_the_default_theme_during_hat_fall_goes_on_with_idle() {
+        let ny = Atlas::load(true, false);
+        let a = Atlas::load(false, false);
+        let mut p = Player::new(false);
+        p.x = 300;
+        run(&mut p, &ny, Base::Idle, 0, 3_000);
+        p.request(Shot::HatFall);
+        p.request(Shot::HatFall);
+        run(&mut p, &ny, Base::Idle, 3_000, 500);
+        assert_eq!(p.clip, "hat_fall");
+        p.atlas_changed(&a, 3_500);
+        assert_eq!(p.clip, "idle");
+        let seen = run(&mut p, &a, Base::Idle, 3_500, 5_000);
+        assert!(!seen.contains(&"hat_fall"), "{seen:?}");
     }
 }

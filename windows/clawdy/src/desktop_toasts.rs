@@ -19,6 +19,7 @@ const POLL: Duration = Duration::from_secs(3);
 const REOPEN: Duration = Duration::from_secs(30);
 const SQLITE_OK: c_int = 0;
 const SQLITE_ROW: c_int = 100;
+const SQLITE_DONE: c_int = 101;
 const SQLITE_OPEN_READONLY: c_int = 0x1;
 const TITLE_MAX: usize = 60;
 const QUERY: &str = "SELECT n.ArrivalTime, n.Payload FROM Notification n \
@@ -137,11 +138,14 @@ impl Store {
             unsafe { (self.sql.bind_i64)(stmt, 1, a) };
         }
         let mut out = Vec::new();
-        while unsafe { (self.sql.step)(stmt) } == SQLITE_ROW {
+        let mut rc = unsafe { (self.sql.step)(stmt) };
+        while rc == SQLITE_ROW {
             out.push(row(&self.sql, stmt));
+            rc = unsafe { (self.sql.step)(stmt) };
         }
         unsafe { (self.sql.finalize)(stmt) };
-        Some(out)
+        // anything but "done" (the database busy midway): no partial result, try again later
+        (rc == SQLITE_DONE).then_some(out)
     }
 
     /// New Claude toasts since the last call: (arrival FILETIME, payload XML).

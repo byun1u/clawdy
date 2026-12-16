@@ -69,7 +69,9 @@ pub enum Reminder {
 /// State kept between ticks.
 #[derive(Debug, Default)]
 pub struct Brain {
-    ladder_since: u64,
+    ladder_since: Option<u64>,
+    /// Which ladder the count below belongs to (needs permission or waiting).
+    ladder_attention: bool,
     fired: usize,
     away: bool,
     return_until: Option<u64>,
@@ -85,12 +87,18 @@ fn due(elapsed: u64, attention: bool) -> usize {
 }
 
 impl Brain {
-    fn track(&mut self, newest: u64) {
-        if newest != self.ladder_since {
+    fn track(&mut self, newest: u64, attention: bool, elapsed: u64) {
+        if self.ladder_since != Some(newest) {
             // A new reply restarts the ladder.
-            self.ladder_since = newest;
+            self.ladder_since = Some(newest);
+            self.ladder_attention = attention;
             self.fired = 0;
             self.return_until = None;
+        } else if attention != self.ladder_attention {
+            // The same wait moved to the other ladder (e.g. approved, now just waiting): count
+            // that ladder's steps already passed as done instead of skipping or repeating them.
+            self.ladder_attention = attention;
+            self.fired = due(elapsed, attention);
         }
     }
 
@@ -104,7 +112,7 @@ impl Brain {
             let mut remind = None;
             if let Some(wait) = w.wait {
                 let elapsed = w.now.saturating_sub(wait.newest);
-                self.track(wait.newest);
+                self.track(wait.newest, wait.attention, elapsed);
                 let d = due(elapsed, wait.attention);
                 if d > self.fired {
                     self.fired = d;
@@ -125,7 +133,7 @@ impl Brain {
 
         if let Some(wait) = w.wait {
             let elapsed = w.now.saturating_sub(wait.newest);
-            self.track(wait.newest);
+            self.track(wait.newest, wait.attention, elapsed);
             let mut remind = None;
             if came_back {
                 remind = Some(Reminder::Return {
@@ -334,5 +342,23 @@ mod tests {
         );
         w.compacting = true;
         assert_eq!(b.decide(&w).0, Base::Compacting);
+    }
+
+    #[test]
+    fn from_needs_permission_to_waiting_the_waiting_ladder_goes_on_in_step() {
+        let mut b = Brain::default();
+        let mut w = world(0, wait(0, true));
+        let mut reminded = vec![];
+        for m in 0..=12 {
+            w.now = m * MIN;
+            if m == 6 {
+                w.wait = wait(0, false); // approved; now it just waits (same start time)
+            }
+            if b.decide(&w).1.is_some() {
+                reminded.push(m);
+            }
+        }
+        // needs permission at 0 and 5, then the waiting ladder's 10-minute step (not 20)
+        assert_eq!(reminded, vec![0, 5, 10]);
     }
 }

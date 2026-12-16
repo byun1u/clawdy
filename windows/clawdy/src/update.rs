@@ -132,6 +132,23 @@ pub fn download(r: &Release) -> Result<PathBuf, String> {
     Ok(file)
 }
 
+/// Deletes the folders of earlier downloads (`%TEMP%\clawdy-update-*`).
+pub fn remove_old_downloads() {
+    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with("clawdy-update-")
+            && entry.file_type().is_ok_and(|t| t.is_dir())
+        {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 /// Runs the installer silently: it stops this app, keeps (or not) the autostart entry, merges the
 /// hooks and starts the new version (`/LAUNCH=1`).
 pub fn install(installer: &Path, autostart: bool) -> Result<(), String> {

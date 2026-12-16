@@ -15,10 +15,17 @@ pub struct Snapshot {
     /// Any `claude.exe`: the CLI, Claude Code inside Claude Desktop, or Claude Desktop itself.
     pub claude_running: bool,
     pub pids: HashSet<u32>,
+    /// When it was taken (Unix ms): a session heard from after that is not judged by it.
+    pub taken: u64,
 }
 
 pub fn snapshot() -> Snapshot {
-    let mut snap = Snapshot::default();
+    let mut snap = Snapshot {
+        taken: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64),
+        ..Snapshot::default()
+    };
     unsafe {
         let h = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if h == INVALID_HANDLE_VALUE {

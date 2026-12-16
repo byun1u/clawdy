@@ -69,6 +69,12 @@ pub struct Session {
 impl Session {
     /// Short display name: the last folder of `cwd`.
     pub fn title(&self) -> String {
+        if self.host == "desktop-chat" {
+            // a Claude Desktop chat: `cwd` holds the chat's title, slashes and all
+            if let Some(t) = self.cwd.as_deref().filter(|t| !t.is_empty()) {
+                return t.to_owned();
+            }
+        }
         self.cwd
             .as_deref()
             .and_then(|c| c.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next())
@@ -103,10 +109,14 @@ pub struct Wait {
 
 /// At most this many sessions are kept (PROTOCOL §3).
 const MAX_SESSIONS: usize = 256;
+/// How long an ended session is remembered (late async hook events).
+const ENDED_MEMORY_MS: u64 = 10 * 60 * 1000;
 
 #[derive(Default)]
 pub struct Store {
     sessions: HashMap<String, Session>,
+    /// Sessions that ended, with the time: late events from them are ignored.
+    ended: HashMap<String, u64>,
     /// Time of the last hook event of any kind ("activity", PROTOCOL §5.1).
     pub last_event: u64,
 }
@@ -117,7 +127,15 @@ impl Store {
         self.last_event = self.last_event.max(e.ts);
         if e.event == "SessionEnd" {
             self.sessions.remove(&e.session_id);
+            self.ended
+                .retain(|_, t| e.ts.saturating_sub(*t) < ENDED_MEMORY_MS);
+            if self.ended.len() < MAX_SESSIONS {
+                self.ended.insert(e.session_id.clone(), e.ts);
+            }
             return None;
+        }
+        if self.ended.get(&e.session_id).is_some_and(|&t| e.ts <= t) {
+            return None; // a late event of a session that has already ended
         }
         let current = self.sessions.get(&e.session_id).map(|s| s.state);
         let next = match e.event.as_str() {
@@ -221,8 +239,11 @@ impl Store {
     }
 
     /// Drops sessions whose Claude Code process is gone.
-    pub fn retain_alive(&mut self, alive: impl Fn(u32) -> bool) {
-        self.sessions.retain(|_, s| s.pid.is_none_or(&alive));
+    /// Drops sessions whose Claude process is gone. `taken` is when the process list was read:
+    /// a session heard from since then may belong to a process that list does not show yet.
+    pub fn retain_alive(&mut self, alive: impl Fn(u32) -> bool, taken: u64) {
+        self.sessions
+            .retain(|_, s| s.last_ts >= taken || s.pid.is_none_or(&alive));
     }
 
     /// Number of sessions working right now (stale ones excluded).
@@ -390,7 +411,7 @@ mod tests {
     fn dead_process_drops_session() {
         let mut st = Store::default();
         st.apply(&ev("Stop", "a", 1));
-        st.retain_alive(|pid| pid != 42);
+        st.retain_alive(|pid| pid != 42, u64::MAX);
         assert!(st.wait().is_none());
     }
 
@@ -406,5 +427,41 @@ mod tests {
         assert_eq!(store.sessions.len(), MAX_SESSIONS);
         assert!(store.sessions.contains_key("s299"));
         assert!(!store.sessions.contains_key("s0"));
+    }
+
+    #[test]
+    fn a_desktop_chat_title_keeps_its_slashes() {
+        let mut store = Store::default();
+        let line = r#"{"v":1,"event":"Stop","session_id":"c1","cwd":"Fix auth/login flow","host":"desktop-chat","ts":5}"#;
+        store.apply(&Event::parse(line).unwrap());
+        assert_eq!(store.sessions["c1"].title(), "Fix auth/login flow");
+    }
+
+    #[test]
+    fn a_late_event_does_not_bring_an_ended_session_back() {
+        let mut store = Store::default();
+        let ev = |name: &str, ts: u64| {
+            Event::parse(&format!(
+                r#"{{"v":1,"event":"{name}","session_id":"s","host":"cli","ts":{ts}}}"#
+            ))
+            .unwrap()
+        };
+        store.apply(&ev("UserPromptSubmit", 10));
+        store.apply(&ev("SessionEnd", 20));
+        store.apply(&ev("PostToolUse", 15)); // sent before the end, arrived after it
+        assert!(store.sessions.is_empty());
+        store.apply(&ev("UserPromptSubmit", 30)); // the same id used again later
+        assert_eq!(store.sessions.len(), 1);
+    }
+
+    #[test]
+    fn a_session_newer_than_the_process_list_is_kept() {
+        let mut store = Store::default();
+        let line = r#"{"v":1,"event":"PermissionRequest","session_id":"s","host":"cli","claude_pid":77,"ts":1000}"#;
+        store.apply(&Event::parse(line).unwrap());
+        store.retain_alive(|_| false, 900); // the list was read just before Claude started
+        assert_eq!(store.sessions.len(), 1);
+        store.retain_alive(|_| false, 2000);
+        assert!(store.sessions.is_empty());
     }
 }

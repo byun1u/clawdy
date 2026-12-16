@@ -178,8 +178,7 @@ impl Dib {
     }
 
     /// The pixels, row by row. GDI must not draw into the DC while this slice is in use.
-    #[allow(clippy::mut_from_ref)]
-    pub fn pixels(&self) -> &mut [u32] {
+    pub fn pixels(&mut self) -> &mut [u32] {
         unsafe { std::slice::from_raw_parts_mut(self.bits, (self.w * self.h) as usize) }
     }
 }

@@ -61,8 +61,12 @@ const WM_APP_DESKTOP_SEEN: u32 = WM_APP + 7;
 const WM_APP_MENU_CMD: u32 = WM_APP + 8;
 const WM_APP_UPDATE: u32 = WM_APP + 9;
 const ID_UPDATE: usize = 104;
-/// Update checks: right after the start, then every 24 h (PROTOCOL §7).
+/// Update checks: right after the start, then every 24 h (PROTOCOL §7); after a failed
+/// automatic check (no network yet at logon), again in 15 min.
 const UPDATE_EVERY_MS: u64 = 24 * 60 * 60 * 1000;
+const UPDATE_RETRY_MS: u64 = 15 * 60 * 1000;
+/// An update worker could not report back: the check or download is no longer running.
+static UPDATE_LOST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 const ID_THEME_DEFAULT: usize = 120;
 const ID_THEME_NEWYEAR: usize = 121;
 const ID_THEME_AUTO: usize = 122;
@@ -289,6 +293,11 @@ fn main() {
     }
     let target = controller as usize;
     std::thread::spawn(move || layout_worker(target));
+    // installers of earlier updates: gone once the update that ran them is done
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(60));
+        update::remove_old_downloads();
+    });
     std::thread::spawn(move || ipc::serve(target, WM_APP_EVENT));
     std::thread::spawn(move || desktop_toasts::watch(target, WM_APP_EVENT));
     // Claude Desktop chats count as seen once its window comes to the foreground.
@@ -334,8 +343,6 @@ fn arg_value<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
         .map(String::as_str)
 }
 
-/// Claude Code installed after Clawdy: when Claude starts and `~/.claude/settings.json` has no
-/// Clawdy hooks yet, add them (PROTOCOL §1). Only for an installed copy, never a dev build.
 /// The installed app, not a development build run from `target\` (no hooks, no updates).
 fn installed_copy() -> bool {
     std::env::current_exe().is_ok_and(|exe| {
@@ -367,6 +374,8 @@ enum UpdateNews {
     },
 }
 
+/// Claude Code installed after Clawdy: when Claude starts and `~/.claude/settings.json` has no
+/// Clawdy hooks yet, add them (PROTOCOL §1). Only for an installed copy, never a dev build.
 fn ensure_hooks() {
     if !installed_copy() {
         return;
@@ -430,27 +439,33 @@ fn run_hooks_command(args: &[String]) -> i32 {
     }
 }
 
-/// Polls the taskbar layout and the process list on a COM (MTA) worker thread.
+/// Set by the UI thread when it needs the taskbar layout again (after a position change or a
+/// lost pet window); the worker then sends it even if nothing changed.
+static LAYOUT_WANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Polls the taskbar layout and the process list on a COM (MTA) worker thread. A layout is sent
+/// only when it changed (or was asked for); a missing UI Automation is retried, and the process
+/// list keeps coming either way.
 fn layout_worker(controller: usize) {
     use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
-    if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
-        eprintln!("COM init failed");
-        return;
+    let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+    if !com {
+        eprintln!("COM init failed: no taskbar layout");
     }
-    let probe = match taskbar::Probe::new() {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("UI Automation unavailable: {e}");
-            return;
-        }
-    };
+    let mut probe: Option<taskbar::Probe> = None;
+    let mut last: Option<Layout> = None;
     let class = wide("Shell_TrayWnd");
     let mut last_procs = Instant::now()
         .checked_sub(PROCS_POLL)
         .unwrap_or_else(Instant::now);
-    loop {
+    while unsafe { IsWindow(controller as HWND) } != 0 {
+        if com && probe.is_none() {
+            probe = taskbar::Probe::new()
+                .map_err(|e| eprintln!("UI Automation unavailable: {e}"))
+                .ok();
+        }
         let tray = unsafe { FindWindowW(class.as_ptr(), null()) };
-        if !tray.is_null() {
+        if let (Some(p), false) = (probe.as_ref(), tray.is_null()) {
             let mut r: RECT = unsafe { std::mem::zeroed() };
             unsafe { GetWindowRect(tray, &mut r) };
             let rect = Rect {
@@ -460,20 +475,26 @@ fn layout_worker(controller: usize) {
                 bottom: r.bottom,
             };
             let edge = Edge::of(rect, monitor_of(tray));
-            match probe.layout(tray as usize, rect, edge) {
+            match p.layout(tray as usize, rect, edge) {
                 Ok(layout) => {
-                    if !post_boxed(controller, WM_APP_LAYOUT, layout) {
-                        return; // controller is gone
+                    let wanted = LAYOUT_WANTED.swap(false, Ordering::SeqCst);
+                    if wanted || last.as_ref() != Some(&layout) {
+                        if post_boxed(controller, WM_APP_LAYOUT, layout.clone()) {
+                            last = Some(layout);
+                        } else {
+                            LAYOUT_WANTED.store(true, Ordering::SeqCst); // again next time
+                        }
                     }
                 }
-                Err(e) => eprintln!("taskbar read failed: {e}"),
+                Err(e) => {
+                    eprintln!("taskbar read failed: {e}");
+                    probe = None; // a new one next time (Explorer may have restarted)
+                }
             }
         }
         if last_procs.elapsed() >= PROCS_POLL {
             last_procs = Instant::now();
-            if !post_boxed(controller, WM_APP_PROCS, procs::snapshot()) {
-                return;
-            }
+            post_boxed(controller, WM_APP_PROCS, procs::snapshot());
         }
         std::thread::sleep(LAYOUT_POLL);
     }
@@ -550,7 +571,8 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 }
                 app.claude_running = snap.claude_running;
                 app.refresh_theme(); // "Automatic" switches on 15 December and 16 January
-                app.store.retain_alive(|pid| snap.pids.contains(&pid));
+                app.store
+                    .retain_alive(|pid| snap.pids.contains(&pid), snap.taken);
             });
             refresh_popup();
             0
@@ -652,6 +674,7 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                     app.drop_guest();
                     app.pet = None;
                     app.layout = None;
+                    LAYOUT_WANTED.store(true, Ordering::SeqCst);
                 }
             });
             0
@@ -790,6 +813,7 @@ impl App {
         if compact != self.compact {
             self.compact = compact;
             self.atlas = Atlas::load(self.new_year, compact);
+            self.player.atlas_changed(&self.atlas, now_ms());
             self.relocate = true;
         }
         let geometry_changed = self
@@ -842,14 +866,13 @@ impl App {
         self.update.busy = true;
         let controller = CONTROLLER.load(Ordering::SeqCst);
         std::thread::spawn(move || {
-            post_boxed(
-                controller,
-                WM_APP_UPDATE,
-                UpdateNews::Checked {
-                    manual,
-                    result: update::check(),
-                },
-            );
+            let news = UpdateNews::Checked {
+                manual,
+                result: update::check(),
+            };
+            if !post_boxed(controller, WM_APP_UPDATE, news) {
+                UPDATE_LOST.store(true, Ordering::SeqCst);
+            }
         });
     }
 
@@ -868,14 +891,13 @@ impl App {
         self.update.busy = true;
         let controller = CONTROLLER.load(Ordering::SeqCst);
         std::thread::spawn(move || {
-            post_boxed(
-                controller,
-                WM_APP_UPDATE,
-                UpdateNews::Downloaded {
-                    manual,
-                    result: update::download(&release),
-                },
-            );
+            let news = UpdateNews::Downloaded {
+                manual,
+                result: update::download(&release),
+            };
+            if !post_boxed(controller, WM_APP_UPDATE, news) {
+                UPDATE_LOST.store(true, Ordering::SeqCst);
+            }
         });
     }
 
@@ -906,6 +928,8 @@ impl App {
                     eprintln!("update check failed: {e}");
                     if manual {
                         self.show_bubble(self.i18n.t("bubble.update.failed"), now);
+                    } else {
+                        self.update.next_check = self.update.next_check.min(now + UPDATE_RETRY_MS);
                     }
                 }
             },
@@ -1038,8 +1062,12 @@ impl App {
         if ny != self.new_year {
             self.new_year = ny;
             self.atlas = Atlas::load(ny, self.compact);
+            self.player.atlas_changed(&self.atlas, now_ms());
             if let Some(pet) = self.pet.as_mut() {
                 pet.last = None;
+            }
+            if let Some(g) = self.guest.as_mut() {
+                g.last = None; // the second pet in the new theme's colours
             }
         }
     }
@@ -1107,6 +1135,9 @@ impl App {
             self.show_bubble(text, now);
         }
 
+        if UPDATE_LOST.swap(false, Ordering::SeqCst) {
+            self.update.busy = false;
+        }
         if now >= self.update.next_check {
             self.update.next_check = now + UPDATE_EVERY_MS;
             if installed_copy() {
@@ -1160,6 +1191,7 @@ impl App {
         if let Some(b) = self.bubble.as_mut() {
             b.hide();
         }
+        self.bubble_text = None; // seen: it must not come back when the list closes
         Some((rows, anchor, self.scale(), self.i18n.clone()))
     }
 
@@ -1350,14 +1382,15 @@ impl Pet {
             return; // nothing changed: no redraw
         }
         let (x, y) = self.frame_at(pos, atlas);
-        let Some(s) = self.surface.as_ref() else {
+        let Some(s) = self.surface.as_mut() else {
             return;
         };
+        let (sw, sh) = (s.w, s.h);
         let buf = s.pixels();
         buf.fill(0);
         atlas.draw(
             buf,
-            s.w as usize,
+            sw as usize,
             p.clip,
             p.frame,
             x,
@@ -1375,14 +1408,14 @@ impl Pet {
             };
             let sc = self.scale;
             for px in (x + (f0 - 1) * sc)..(x + (f1 + 2) * sc) {
-                if px < 0 || px >= s.w {
+                if px < 0 || px >= sw {
                     continue;
                 }
-                let Some(top) = (0..s.h).find(|&py| buf[(py * s.w + px) as usize] != 0) else {
+                let Some(top) = (0..sh).find(|&py| buf[(py * sw + px) as usize] != 0) else {
                     continue;
                 };
-                for py in top..(top + 2 * sc).min(s.h) {
-                    let i = (py * s.w + px) as usize;
+                for py in top..(top + 2 * sc).min(sh) {
+                    let i = (py * sw + px) as usize;
                     if let Some(d) = darker(buf[i]) {
                         buf[i] = d;
                     }
@@ -1394,8 +1427,8 @@ impl Pet {
             for dy in 0..self.scale {
                 for dx in 0..self.scale {
                     let (x, y) = (x0 + dx, y0 + dy);
-                    if x >= 0 && y >= 0 && x < s.w && y < s.h {
-                        let i = (y * s.w + x) as usize;
+                    if x >= 0 && y >= 0 && x < sw && y < sh {
+                        let i = (y * sw + x) as usize;
                         if buf[i] == 0 {
                             buf[i] = 0xFFF2_F2F2;
                         }
@@ -1477,7 +1510,7 @@ fn show_guest(slot: &mut Option<GuestWin>, pet: &Pet, atlas: &Atlas, p: &Player)
     if win.last == Some((g, s)) {
         return;
     }
-    let Some(d) = win.surface.as_ref() else {
+    let Some(d) = win.surface.as_mut() else {
         return;
     };
     let buf = d.pixels();
@@ -1754,9 +1787,12 @@ fn handle_menu(controller: HWND, cmd: usize) {
             app.settings.save();
             app.side = side;
             app.relocate = true;
-            app.layout = None; // forces re-placement on the next layout poll
             if let Some(pet) = app.pet.as_mut() {
                 pet.surface = None;
+            }
+            // re-place at once with the layout we have (no wait for the next poll)
+            if let Some(layout) = app.layout.take() {
+                app.apply_layout(layout);
             }
         }),
         ID_THEME_DEFAULT | ID_THEME_NEWYEAR | ID_THEME_AUTO => with_app(|app| {
