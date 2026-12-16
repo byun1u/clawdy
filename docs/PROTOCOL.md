@@ -36,7 +36,7 @@ forwards one event line to the running Clawdy app.
 {
   "hooks": {
     "Stop": [
-      { "hooks": [ { "type": "command", "command": "\"C:\\Users\\me\\AppData\\Local\\Programs\\Clawdy\\clawdy-hook.exe\"", "async": true, "timeout": 5 } ] }
+      { "hooks": [ { "type": "command", "command": "\"C:/Users/me/AppData/Local/Programs/Clawdy/clawdy-hook.exe\"", "async": true, "timeout": 5 } ] }
     ]
   }
 }
@@ -51,7 +51,7 @@ Rules for editing `settings.json` (both platforms):
 - If `~/.claude` does not exist yet, do nothing. The app retries each time it sees Claude start:
   if `settings.json` has no `clawdy-hook` entry, it adds ours (installed copies only, not dev builds).
 - If the file is not valid JSON, or valid JSON of another shape (root not an object, `hooks` not an
-  object of arrays), do not touch it; the installer reports it and the app logs it.
+  object of arrays), do not touch it (the app logs it with `--log`; the installer goes on silently).
 - A symlinked `settings.json` (dotfiles sync) keeps its link: the file it points to is written.
 
 ## 2. Helper → app message
@@ -106,7 +106,7 @@ idle ──UserPromptSubmit──▶ working ──Stop──▶ waiting ──U
 ```
 
 - `waiting_since` = `ts` of the `Stop` (or of the first `attention` event). Shown as "waiting 5 min".
-- A session is dropped on `SessionEnd`, or when `claude_pid` no longer exists (check every 10 s).
+- A session is dropped on `SessionEnd`, or when `claude_pid` no longer exists (checked every few seconds; Windows: 3 s).
 - The app keeps sessions in memory only.
 
 ## 5. Mascot behaviour (approved 2026-12-16)
@@ -184,7 +184,7 @@ The second pet is drawn in its own click-through window over the icons.
 before and the pet's zone shrinks from the icon side only, by at most four frame lengths, past a
 quarter of the frame), the icon knocks it away:
 the `knocked` clip (hit, tumbles away from the icon, lands on its side, lies a moment, sits up,
-stands, shakes the dust off; ~1.9 s, per-frame offsets `dx` along the taskbar). It interrupts
+stands, shakes the dust off; ~1.6 s, per-frame offsets `dx` along the taskbar). It interrupts
 whatever was playing, the laptop is gone, and the pet then carries on with its state (back to work:
 `working_intro`, then `typing`). A whole re-layout (the taskbar moving) never knocks. On a vertical
 taskbar it tumbles in place. A scene in progress stops when the taskbar turns horizontal or the
@@ -201,7 +201,7 @@ striped scarf, plus:
 - in `done` the beanie flies up with the jump; asleep it covers the eyes; it never covers an arm
   raised beside the head;
 - in `knocked` the beanie flies off at the hit and lands beside the pet; the pet picks it up and
-  puts it back on, and the scarf flutters while it tumbles and shakes (~2.3 s).
+  puts it back on, and the scarf flutters while it tumbles and shakes (~2.1 s).
 
 ### 5.6 Transitions (always played to the end, ≤ ~1 s)
 
@@ -233,7 +233,7 @@ accessibility tree unless a screen reader is on). Sources:
   - Undocumented store: if the schema changes, the feature switches itself off silently.
   - `UserNotificationListener` was rejected: it needs package identity (MSIX / sparse package).
 - **macOS:** to be investigated (Notification Center has no public read API; see docs/macos.md).
-- Fallback on both: Claude Desktop process activity → aggregate `working` only.
+- Possible fallback (not implemented): Claude Desktop process activity → aggregate `working`.
 
 Opening: `claude://claude.ai/chat/{conversation-id}` when the id is known, otherwise just
 activate the Claude Desktop window.

@@ -2,8 +2,9 @@
 //!
 //! Run:  `clawdy.exe [--side left|right]`
 //! Hooks: `clawdy.exe --install-hooks [--settings <path>]`, `clawdy.exe --uninstall-hooks [...]`
-//! Input: left click opens the waiting list, right click opens the menu (side, autostart,
-//! language, quit). `--log <file>` writes diagnostics to a file (release builds have no console).
+//! Input: left click opens the waiting list, right click opens the menu (position, pet theme,
+//! language, autostart, check for updates, quit). `--log <file>` writes diagnostics to a file
+//! (release builds have no console).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod anim;

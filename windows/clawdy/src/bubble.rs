@@ -1,4 +1,5 @@
-//! The small "SMS" bubble above the pet: a top-most layered window with per-pixel alpha.
+//! The small "SMS" bubble next to the pet (above a bottom taskbar, below a top one, beside a side
+//! one): a top-most layered window with per-pixel alpha.
 
 use std::ptr::{null, null_mut};
 

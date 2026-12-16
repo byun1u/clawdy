@@ -1,4 +1,5 @@
-"""Renders every clip of shared/sprites/clawdy.json and clawdy-newyear.json to a GIF for review (×3, dark ground).
+"""Renders every clip of the four atlases in shared/sprites (default, New Year and their compact
+versions; prefixes "", "newyear-", "compact-", "compact-newyear-") to a GIF for review (×3, dark ground).
 
 Usage: python tools/preview_gifs.py <out_dir> [ffmpeg_path]
 New or changed animations are shown to the user as GIFs before they go into the app.
@@ -50,7 +51,8 @@ def main():
     out = Path(sys.argv[1])
     ffmpeg = sys.argv[2] if len(sys.argv) > 2 else "ffmpeg"
     out.mkdir(parents=True, exist_ok=True)
-    for prefix, file in (("", "clawdy.json"), ("newyear-", "clawdy-newyear.json")):
+    for prefix, file in (("", "clawdy.json"), ("newyear-", "clawdy-newyear.json"),
+                         ("compact-", "clawdy-compact.json"), ("compact-newyear-", "clawdy-newyear-compact.json")):
         render(json.loads((ROOT / "shared" / "sprites" / file).read_text(encoding="utf-8")), out, prefix, ffmpeg)
 
 

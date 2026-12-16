@@ -8,7 +8,7 @@ Requirements: Rust stable (MSVC toolchain), Visual Studio Build Tools (C++ workl
 cd windows
 cargo build --release
 # target\release\clawdy.exe, target\release\clawdy-hook.exe
-cargo run -p clawdy -- --side right     # PoC: run from source
+cargo run -p clawdy -- --side right     # run from source (no hooks installed, no updates)
 ```
 
 Installer: Inno Setup 6 (`winget install JRSoftware.InnoSetup`), then from the repo root:
@@ -19,32 +19,45 @@ python tools/make_icon.py                      # only when the sprite changes
 # -> windows\installer\Output\Clawdy-Setup-0.1.0.exe
 ```
 
-CI (`.github/workflows/windows.yml`) runs the tests, builds the release binaries and the installer on
-every push; a `v*` tag publishes a GitHub Release. Code signing (SignPath) is a placeholder step.
+CI (`.github/workflows/windows.yml`) checks formatting and lints, runs the tests and builds the release
+binaries and the installer on pushes to `main`, `v*` tags and pull requests; a `v*` tag (which must match
+the workspace version) publishes a GitHub Release. Code signing is not set up yet (a SignPath Foundation
+application is planned; a comment marks where the step goes).
 
 Clean Windows: the C runtime is linked statically (`windows/.cargo/config.toml`, `+crt-static`), so
 both executables import only Windows system DLLs (kernel32, user32, gdi32, ole32, oleaut32,
-advapi32, shell32, dwmapi, wtsapi32, ntdll, bcryptprimitives) and need no Visual C++
+advapi32, shell32, dwmapi, wtsapi32, winhttp, bcrypt, ntdll, bcryptprimitives, api-ms-win-core-synch)
+and need no Visual C++
 Redistributable. Desktop notifications are read through the system `winsqlite3.dll`, loaded at run
 time; without it that one feature is off. Python is used only by the dev tools in `tools/`.
 
-Useful flags: `--log <file>` (release builds have no console), `--fast-reminders` (20 s instead of
-5 min), `--side left|right` (overrides the saved setting), `--focus-test <host> [pid]`,
-`--install-hooks` / `--uninstall-hooks [--settings <path>]`, `CLAWDY_LANG=uk|en`.
+Useful flags: `--log <file>` (release builds have no console), `--side left|right` (overrides the saved
+setting), `--focus-test <host> [pid]`, `--install-hooks` / `--uninstall-hooks [--settings <path>]`,
+`CLAWDY_LANG=uk|en`.
 
-Settings: `%APPDATA%\Clawdy\settings.json` (`side`, `language`); autostart is the `Clawdy` value in
+Settings: `%APPDATA%\Clawdy\settings.json` (`side`, `language`, `theme`); autostart is the `Clawdy` value in
 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
 
 ## Architecture
 
 | Module | Responsibility |
 |---|---|
-| `taskbar` | Find `Shell_TrayWnd`, read element bounds with UI Automation, compute the free zone |
-| `host` | The pet window: a child of `Shell_TrayWnd` (fallback: top-most popup), per-pixel alpha via `UpdateLayeredWindow` |
-| `sprite` | Pixel frames, scaled by integer factor with nearest-neighbour |
-| `ipc` (next) | Named pipe server `\\.\pipe\clawdy-<USERNAME>` |
-| `sessions` (next) | Session model and mascot state (PROTOCOL §4–5) |
-| `popup`, `focus`, `settings`, `i18n`, `hooks_install` (next) | |
+| `main` | Windows, message loop, the pet window (a child of `Shell_TrayWnd`, fallback: top-most popup; per-pixel alpha via `UpdateLayeredWindow`), layout and size choice, menu commands, the second pet's window |
+| `taskbar` | Find `Shell_TrayWnd`, read the buttons with UI Automation, compute the free zones and the icon list |
+| `anim` | The sprite atlases (default/New Year × full/compact) and the clip player (transitions, knocked, scripted scenes) |
+| `scenes` | Scripted scenes on a vertical taskbar: hops, the higher done jump, the second pet coming down the icons |
+| `behavior` | The mascot's base state and the reminder ladder (PROTOCOL §5.1–5.3) |
+| `sessions` | Session model (PROTOCOL §4) |
+| `ipc` | Named pipe server `\\.\pipe\clawdy-<USERNAME>` (one thread per client) |
+| `desktop_toasts` | Claude Desktop chat notifications from the Windows notification database (PROTOCOL §6) |
+| `procs` | Is Claude running, which Claude processes exist (polled every 3 s) |
+| `bubble`, `popup`, `menu` | The speech bubble, the waiting list and the right-click menu (own windows, system light/dark theme) |
+| `focus` | Bring a session's existing window or terminal tab to the front |
+| `gfx` | GDI helpers: DIB surfaces, rounded shapes, text |
+| `settings`, `i18n` | Saved settings and autostart; UI strings |
+| `hooks_install` | Merge/remove our hooks in `~/.claude/settings.json` |
+| `update` | Updates from GitHub Releases (PROTOCOL §7) |
+| `clawdy-hook` (crate) | The hook helper: reads the hook JSON, sends one line to the pipe, always exits 0 |
 
 ## Taskbar layout facts (Windows 11, verified 2026-12-16)
 

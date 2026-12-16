@@ -57,8 +57,8 @@ jobs:
           & $iscc /Q "/DAppVersion=$version" windows/installer/clawdy.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      # Code signing (SignPath Foundation) goes here once the project is approved:
-      # sign windows/target/release/*.exe before "Build installer", then the installer itself.
+      # Code signing (SignPath Foundation, not applied for yet) will sign the two .exe files
+      # between "Build release" and "Build installer", and then the installer itself.
 
       - uses: actions/upload-artifact@v4
         with:

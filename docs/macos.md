@@ -7,7 +7,7 @@ Behaviour must match [PROTOCOL.md](PROTOCOL.md) exactly; this file covers only w
 ## 0. Getting started on the Mac
 
 ```bash
-git clone <repo-url> ~/Work/Projects/MY/clawdy
+git clone https://github.com/byun1u/clawdy ~/Work/Projects/MY/clawdy
 cd ~/Work/Projects/MY/clawdy
 claude      # then: "Read CLAUDE.md and docs/macos.md and start the macOS app, step 1"
 ```
@@ -26,6 +26,11 @@ Same states, timings, list and focusing behaviour as Windows (PROTOCOL.md §4–
 | Walking (`waiting` after first reminder) | Notch mode: walks along the bottom edge of the ear (the ear widens a little). Menu bar mode: the status item image plays a walk-in-place cycle |
 | Click | Popover / panel below the pet with the waiting list |
 | Monitor | Main screen only (`NSScreen.main`, follow changes) |
+| Pet size | The menu bar is ~24 pt high: use the compact atlas (`*-compact.json`, 39×28) at the Retina backing scale (×2 px per cell), the full atlas only where it fits (notch ear). Same choice rule as PROTOCOL §5.4: the biggest that fits the bar's height |
+| Themes | Default, New Year, Automatic (PROTOCOL §5.5): the New Year atlases, `hat_fall`, snow all the time |
+| Not on macOS | `knocked` and the side-taskbar scenes (PROTOCOL §5.4) are Windows taskbar behaviours |
+| Away / locked / Do Not Disturb | Idle time from `CGEventSource.secondsSinceLastEventType`, lock from the `com.apple.screenIsLocked` / `screenIsUnlocked` distributed notifications; Focus has no public API: skip bubbles only when it can be detected |
+| Menu | Our own panel in the system light/dark theme like on Windows (CLAUDE.md), not `NSMenu`: Position, Pet theme, Language, Start at login, Check for updates, Quit |
 
 ## 2. Architecture
 
@@ -46,7 +51,7 @@ Clawdy.app
 | `MenuBarHost` | `NSStatusItem` with per-frame `button.image` | `NSStatusBar.system.statusItem(withLength:)`; image not a template (colored pet) |
 | `ListPopover` | Waiting list | `NSPopover` (menu bar) / child `NSPanel` (notch), SwiftUI content inside is fine |
 | `Focuser` | Bring the **existing** session window forward | see §3 |
-| `Settings` | placement, autostart, language override | `UserDefaults`, `SMAppService.mainApp.register()` for login item |
+| `Settings` | placement, theme, autostart, language override | `UserDefaults`, `SMAppService.mainApp.register()` for login item |
 | `L10n` | `shared/i18n/en.json`, `uk.json` copied into the bundle | `Locale.preferredLanguages.first?.hasPrefix("uk")` → uk, else en |
 
 ### Hook helper (`clawdy-hook`)
@@ -86,11 +91,11 @@ API to read other apps' notifications.
 
 | Step | Tool |
 |---|---|
-| Apple Developer Program | $99/year, needed for Developer ID |
+| Apple Developer Program | $99/year, needed for Developer ID. Without it: ad-hoc signing only, users must use System Settings → Privacy & Security → "Open Anyway" (or `xattr -dr com.apple.quarantine`) |
 | Sign app + helper | Xcode "Developer ID Application", Hardened Runtime on |
 | Notarize | `xcrun notarytool submit Clawdy.dmg --keychain-profile … --wait`, then `xcrun stapler staple` |
 | Package | DMG (`hdiutil create` or `create-dmg`) |
-| Updates (later) | Sparkle 2 |
+| Updates | PROTOCOL §7: GitHub `releases/latest`, tag = version, menu "Check for updates" / "Update to X.Y.Z". Asset `Clawdy-X.Y.Z.dmg` (or `.zip`); install = replace `/Applications/Clawdy.app` and relaunch (a small helper process). Add the asset name to PROTOCOL §7 first |
 
 ## 6. Known macOS 27 issues
 Developer-forum reports for macOS 27 betas: `NSStatusItem` hover/drag/highlight/occlusion

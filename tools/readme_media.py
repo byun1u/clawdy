@@ -54,6 +54,19 @@ def load(name):
     return clips, pal
 
 
+def save_gif(images, durations, path):
+    """GIF delays are in 1/100 s and browsers slow down anything under 20 ms: round each frame to
+    10 ms carrying the remainder over, so the whole clip keeps the app's pace (83 ms frames become
+    80, 80, 90, ... instead of all 80)."""
+    out, carry = [], 0.0
+    for ms in durations:
+        want = ms + carry
+        cs = max(2, round(want / 10))
+        carry = want - cs * 10
+        out.append(cs * 10)
+    images[0].save(path, save_all=True, append_images=images[1:], duration=out, loop=0, optimize=True)
+
+
 class Scene:
     def __init__(self, clips, pal, lang="en", snow=False, width=W_CELLS, bar=BAR):
         self.clips, self.pal, self.t = clips, pal, TEXT[lang]
@@ -146,7 +159,15 @@ class Scene:
 
     def render(self, path):
         images, durations = [], []
+        # the app moves the snow every 60-100 ms whatever the pet does: long frames are split so
+        # the snow does not stand still while the pet sleeps or stands
+        steps = []
         for clip, i, x, mirror, ms, bubble, icons in self.frames:
+            parts = max(1, ms // 100) if self.snow else 1
+            for k in range(parts):
+                part = ms // parts + (1 if k < ms % parts else 0)
+                steps.append((clip, i, x, mirror, part, bubble, icons))
+        for clip, i, x, mirror, ms, bubble, icons in steps:
             img = self.base(icons)
             self.sprite(img, clip, i, x, mirror)
             if self.snow:
@@ -165,8 +186,8 @@ class Scene:
             if bubble:
                 self.bubble(img, self.t[bubble], x)
             images.append(img)
-            durations.append(max(20, ms))
-        images[0].save(path, save_all=True, append_images=images[1:], duration=durations, loop=0, optimize=True)
+            durations.append(ms)
+        save_gif(images, durations, path)
         print(path)
 
 
@@ -426,8 +447,8 @@ class SideScene:
                 d.polygon([(bx + 1, ay - tail), (bx + 1, ay + tail), (ax, ay)], fill=BUBBLE_BG)
                 d.text((bx + w // 2, by + h // 2), text, font=self.font, fill=BUBBLE_FG, anchor="mm")
             images.append(img)
-            durations.append(max(20, ms))
-        images[0].save(path, save_all=True, append_images=images[1:], duration=durations, loop=0, optimize=True)
+            durations.append(ms)
+        save_gif(images, durations, path)
         print(path)
 
 

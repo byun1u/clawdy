@@ -1,7 +1,7 @@
 """Builds shared/icons/clawdy.ico from the pet's standing frame (stdlib only).
 
 Usage: python tools/make_icon.py
-The frame below must match `STAND` in windows/clawdy/src/sprite.rs.
+The frame below is a small hand-drawn version of the pet for the icon (not taken from the atlas).
 """
 
 import struct

@@ -1,5 +1,6 @@
-//! Sprite atlas (`shared/sprites/clawdy.json`) and the clip player that turns the wanted state
-//! into clips, with the transitions of docs/PROTOCOL.md §5.6.
+//! Sprite atlases (`shared/sprites/*.json`: default and New Year, full and compact) and the clip
+//! player that turns the wanted state into clips, with the transitions of docs/PROTOCOL.md §5.6,
+//! the knocked clip and the scripted scenes of a vertical taskbar (`scenes.rs`).
 
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;

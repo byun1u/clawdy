@@ -1,5 +1,5 @@
-//! UI strings from `shared/i18n/*.json`: Ukrainian if the Windows UI language is Ukrainian,
-//! English otherwise. `CLAWDY_LANG=uk|en` overrides (for testing).
+//! UI strings from `shared/i18n/*.json`: the Language setting, or (Automatic) Ukrainian if the
+//! Windows UI language is Ukrainian, English otherwise. `CLAWDY_LANG=uk|en` overrides (for testing).
 
 use std::collections::HashMap;
 

@@ -3,11 +3,11 @@
 **A tiny pixel pet that lives on your Windows 11 taskbar and shows what Claude is doing.**
 It types while Claude works, waves when Claude has answered, gets its hand slapped when Claude needs your approval, throws confetti when a long task is done, and falls asleep when nothing happens. It fits any taskbar, and it even gets knocked aside when a new app's icon lands on its spot.
 
-[Українською](README.uk.md) · [How it works](docs/PROTOCOL.md) · [Windows](docs/windows.md) · [macOS](docs/macos.md)
+[Українською](README.uk.md) · [How it works](docs/PROTOCOL.md) · [Windows](docs/windows.md)
 
 [![Windows build](../../actions/workflows/windows.yml/badge.svg)](../../actions/workflows/windows.yml)
 
-> **Status:** Windows 11 works; the first release is on its way (until then, [build it from source](#build-from-source)). macOS (menu bar / next to the notch) comes next. Unofficial fan project, not affiliated with or endorsed by Anthropic. "Claude" is a trademark of Anthropic.
+> **Status:** Windows 11 works; the first release is on its way (until then, [build it from source](#build-from-source)). macOS: coming soon. Unofficial fan project, not affiliated with or endorsed by Anthropic. "Claude" is a trademark of Anthropic.
 
 <p align="center"><img src="docs/media/hero.gif" width="510" alt="Clawdy types on a laptop, puts it away, waves with a 'Waiting for you · 2 chats' bubble and walks along the taskbar"></p>
 
@@ -59,7 +59,7 @@ Click the pet again, or anywhere else, to close it.
 
 <br clear="right">
 
-<img src="docs/media/menu-en.png" width="366" align="right" alt="The menu: Position, Pet theme (Default, New Year, Automatic), Language, Start with the system, Quit">
+<img src="docs/media/menu-en.png" width="366" align="right" alt="The menu: Position, Pet theme (Default, New Year, Automatic), Language, Start with the system, Check for updates, Quit">
 
 **Right-click** for the menu:
 - **Position:** left or right of your taskbar icons (above or below them on a side taskbar)
@@ -83,8 +83,8 @@ Clawdy lives in the free space of your taskbar, left or right of your icons (you
 |---|---|
 | **Bottom or top**, default size | The full-size pet. On a top taskbar the bubbles and the list open below it. |
 | **Small** ("Show smaller taskbar buttons") | The same pet at 3/4 size, so it fits the 32-px bar. |
-| **Left or right** | The 3/4 pet stands above or below the icons and faces your desktop. It hops up and down instead of walking, jumps higher when a task is done, and its bubbles open beside the bar. |
-| **Higher display scaling** (125–200 %) | The pixels scale up with Windows, staying crisp. |
+| **Left or right** | The pet (3/4 size on the default 48-px bar) stands above or below the icons and faces your desktop. It hops up and down instead of walking, jumps higher when a task is done, and its bubbles open beside the bar. |
+| **Display scaling 150 % and up** | The pixels double (or more) with Windows and stay crisp. At 100–149 % they stay 1:1. |
 
 <p align="center">
 <img src="docs/media/small.gif" width="510" alt="On a small taskbar the 3/4 Clawdy types, waves with a 'Waiting for you' bubble and walks"><br>
@@ -114,7 +114,7 @@ On a side taskbar, when Claude needs your approval, the second Clawdy comes out 
 | Claude Desktop, **Chat** and **Design** | ⚠️ "answered, waiting for you" only, no "working" | Claude Desktop's notifications as Windows stored them (keep them on in Claude → Settings → Notifications). Opening Claude Desktop clears them from the list. |
 | Is Claude running at all | ✅ | process check |
 
-**Privacy:** Clawdy never reads your prompts, files or answers. For Claude Desktop chats it reads only the title line of Claude's own notifications, locally. The hook passes only the event name, session id, folder and process id to Clawdy on your own machine (see [PROTOCOL.md](docs/PROTOCOL.md)). None of it leaves your computer: the only thing Clawdy sends out is a daily question to GitHub, "what is the latest version?".
+**Privacy:** Clawdy never reads your prompts, files or answers. For Claude Desktop chats it reads only the title line of Claude's own notifications, locally. The hook passes the event name, the session id, the folder, Claude's process id and a few technical fields (the tool name, the transcript file's path, the terminal tab id) to Clawdy on your own machine, and Clawdy never opens the transcript (see [PROTOCOL.md](docs/PROTOCOL.md)). None of it leaves your computer. The only thing Clawdy sends out is a question to GitHub, "what is the latest version?", when it starts and once a day, plus the download of a new version.
 
 **What the installer changes:** it adds Clawdy's hooks to `~/.claude/settings.json`. Your own hooks and settings stay as they are, a backup is saved as `settings.json.clawdy-bak`, and uninstalling removes only Clawdy's entries. If you install Claude Code later, Clawdy adds its hooks the first time Claude starts.
 
@@ -125,7 +125,7 @@ On a side taskbar, when Claude needs your approval, the second Clawdy comes out 
 ### Windows 11
 **You need:** Windows 11 and Claude (Claude Code in a terminal or VS Code, and/or Claude Desktop). Nothing else: no runtimes, no Python.
 
-1. Download `Clawdy-Setup-x.y.z.exe` from [Releases](../../releases).
+1. Download `Clawdy-Setup-x.y.z.exe` from [Releases](../../releases) (the first release is coming soon; until then, [build it from source](#build-from-source)).
 2. Run it. No admin rights needed (it installs for your user into `%LOCALAPPDATA%\Programs\Clawdy`).
    Until the builds are code-signed, Windows SmartScreen may say "Windows protected your PC": click **More info → Run anyway**.
 3. Clawdy appears on your taskbar. Start a Claude session and watch it get to work.
@@ -135,7 +135,7 @@ Uninstall it from Windows Settings → Apps like any other app: its hooks are re
 **Updates are automatic.** Clawdy checks GitHub for a new release when it starts and once a day, and installs it by itself in a few seconds (your settings, hooks and "start with the system" choice stay as they are). You can also check now from the right-click menu: **Check for updates** turns into **Update to X.Y.Z** when there is one.
 
 ### macOS
-Coming after Windows. See [docs/macos.md](docs/macos.md).
+Coming soon.
 
 ---
 
@@ -156,13 +156,13 @@ Coming after Windows. See [docs/macos.md](docs/macos.md).
 | Platform | Guide |
 |---|---|
 | Windows | [docs/windows.md](docs/windows.md): Rust (stable, MSVC) |
-| macOS | [docs/macos.md](docs/macos.md): Swift / Xcode |
+| macOS | coming soon |
 
 ```
 docs/            protocol, per-platform guides, media for this README
 shared/          what both apps use: i18n strings, sprite atlases, icon
 windows/         Rust workspace: clawdy (app) + clawdy-hook (hook helper), installer
-macos/           Swift app (built on a Mac)
+macos/           macOS app (coming soon)
 tools/           GIF previews and README media from the sprite atlases
 ```
 
