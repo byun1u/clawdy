@@ -5,6 +5,8 @@ use std::collections::HashMap;
 
 use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
 
+use crate::settings::Language;
+
 const EN: &str = include_str!("../../../shared/i18n/en.json");
 const UK: &str = include_str!("../../../shared/i18n/uk.json");
 const LANG_UKRAINIAN: u16 = 0x22;
@@ -14,11 +16,14 @@ pub struct I18n {
 }
 
 impl I18n {
-    pub fn load() -> I18n {
-        let ukrainian = match std::env::var("CLAWDY_LANG").ok().as_deref() {
-            Some("uk") => true,
-            Some("en") => false,
-            _ => (unsafe { GetUserDefaultUILanguage() } & 0x3FF) == LANG_UKRAINIAN,
+    /// `CLAWDY_LANG=uk|en` overrides the setting (for testing).
+    pub fn load(language: Language) -> I18n {
+        let ukrainian = match (std::env::var("CLAWDY_LANG").ok().as_deref(), language) {
+            (Some("uk"), _) => true,
+            (Some("en"), _) => false,
+            (_, Language::Uk) => true,
+            (_, Language::En) => false,
+            (_, Language::Auto) => (unsafe { GetUserDefaultUILanguage() } & 0x3FF) == LANG_UKRAINIAN,
         };
         let mut strings: HashMap<String, String> = serde_json::from_str(EN).unwrap_or_default();
         if ukrainian {

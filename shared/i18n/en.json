@@ -30,5 +30,7 @@
   "settings.hooks": "Claude Code connection",
   "settings.hooks.connected": "Connected",
   "settings.hooks.not_found": "Claude Code not found yet",
-  "settings.hooks.invalid": "~/.claude/settings.json is not valid JSON, so it was left untouched"
+  "settings.hooks.invalid": "~/.claude/settings.json is not valid JSON, so it was left untouched",
+  "settings.language.uk": "Українська",
+  "settings.language.en": "English"
 }

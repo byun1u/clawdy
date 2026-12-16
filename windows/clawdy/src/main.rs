@@ -2,7 +2,8 @@
 //!
 //! Run:  `clawdy.exe [--side left|right] [--fast-reminders]`
 //! Hooks: `clawdy.exe --install-hooks [--settings <path>]`, `clawdy.exe --uninstall-hooks [...]`
-//! Input: left click opens the waiting list, right click quits (PoC; a menu comes later).
+//! Input: left click opens the waiting list, right click opens the menu (side, autostart,
+//! language, quit). `--log <file>` writes diagnostics to a file (release builds have no console).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod bubble;
@@ -14,6 +15,7 @@ mod ipc;
 mod popup;
 mod procs;
 mod sessions;
+mod settings;
 mod sprite;
 mod taskbar;
 
@@ -28,6 +30,7 @@ use bubble::Bubble;
 use gfx::Dib;
 use i18n::I18n;
 use sessions::{Event, Mascot, SessionState, Store};
+use settings::{Language, Settings, Side};
 use sprite::Frame;
 use taskbar::{Layout, Rect, Span, wide};
 use windows_sys::Win32::Foundation::{
@@ -46,6 +49,14 @@ const WM_APP_CLICK: u32 = WM_APP + 2;
 const WM_APP_PET_GONE: u32 = WM_APP + 3;
 const WM_APP_EVENT: u32 = WM_APP + 4;
 const WM_APP_PROCS: u32 = WM_APP + 5;
+const WM_APP_MENU: u32 = WM_APP + 6;
+const ID_SIDE_LEFT: usize = 101;
+const ID_SIDE_RIGHT: usize = 102;
+const ID_AUTOSTART: usize = 103;
+const ID_LANG_AUTO: usize = 110;
+const ID_LANG_UK: usize = 111;
+const ID_LANG_EN: usize = 112;
+const ID_QUIT: usize = 199;
 const TIMER_ANIM: usize = 1;
 const ANIM_MS: u32 = 100;
 const LAYOUT_POLL: Duration = Duration::from_millis(1500);
@@ -55,12 +66,6 @@ const FAST_REMIND_MS: u64 = 20_000;
 const PET_HEIGHT_SHARE: f32 = 0.6;
 
 static CONTROLLER: AtomicUsize = AtomicUsize::new(0);
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Side {
-    Left,
-    Right,
-}
 
 /// The visible pet window plus its drawing surface.
 struct Pet {
@@ -79,6 +84,7 @@ struct Pet {
 }
 
 struct App {
+    settings: Settings,
     side: Side,
     tick: u32,
     pet: Option<Pet>,
@@ -97,6 +103,9 @@ thread_local! {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if let Some(path) = arg_value(&args, "--log") {
+        redirect_stderr(path);
+    }
     if let Some(pid) = arg_value(&args, "--console-of").and_then(|p| p.parse().ok()) {
         std::process::exit(focus::print_console_of(pid));
     }
@@ -122,9 +131,12 @@ fn main() {
         }
     }
 
+    let settings = Settings::load();
+    // `--side` overrides the saved setting for this run (development).
     let side = match arg_value(&args, "--side") {
         Some(s) if s.eq_ignore_ascii_case("left") => Side::Left,
-        _ => Side::Right,
+        Some(_) => Side::Right,
+        None => settings.side,
     };
     let remind_ms = if args.iter().any(|a| a == "--fast-reminders") {
         FAST_REMIND_MS
@@ -179,6 +191,7 @@ fn main() {
 
     APP.with(|app| {
         *app.borrow_mut() = Some(App {
+            settings,
             side,
             tick: 0,
             pet: None,
@@ -187,7 +200,7 @@ fn main() {
             claude_running: procs::snapshot().claude_running,
             remind_ms,
             last_mascot: None,
-            i18n: Rc::new(I18n::load()),
+            i18n: Rc::new(I18n::load(settings.language)),
             bubble: Bubble::new(),
         })
     });
@@ -204,6 +217,15 @@ fn main() {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+    }
+}
+
+/// Sends stderr (all `eprintln!` diagnostics) to a file.
+fn redirect_stderr(path: &str) {
+    use std::os::windows::io::IntoRawHandle;
+    use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, SetStdHandle};
+    if let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        unsafe { SetStdHandle(STD_ERROR_HANDLE, file.into_raw_handle() as _) };
     }
 }
 
@@ -341,6 +363,10 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             }
             0
         }
+        WM_APP_MENU => {
+            show_menu(hwnd);
+            0
+        }
         WM_APP_PET_GONE => {
             // Explorer restarted (our child window died with the old taskbar) or a re-embed.
             with_app(|app| {
@@ -380,7 +406,7 @@ unsafe extern "system" fn pet_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             0
         }
         WM_RBUTTONUP => {
-            unsafe { PostMessageW(controller, WM_CLOSE, 0, 0) };
+            unsafe { PostMessageW(controller, WM_APP_MENU, 0, 0) };
             0
         }
         WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
@@ -703,5 +729,92 @@ impl Pet {
             eprintln!("UpdateLayeredWindow failed: {}", std::io::Error::last_os_error());
         }
         self.last = Some((frame, self.x, flip));
+    }
+}
+
+/// The right-click menu. Built from a snapshot of the state and shown without holding the APP
+/// borrow: TrackPopupMenu runs a modal loop that keeps dispatching our timer messages.
+fn show_menu(controller: HWND) {
+    let mut snapshot = None;
+    with_app(|app| {
+        let left_ok = app.layout.is_none_or(|l| l.centered);
+        snapshot = Some((app.settings, left_ok, app.i18n.clone()));
+    });
+    let Some((settings, left_ok, i18n)) = snapshot else { return };
+    let autostart = settings::autostart_enabled();
+
+    let item = |menu: HMENU, id: usize, text: &str, checked: bool, enabled: bool| {
+        let w = wide(text);
+        let mut flags = MF_STRING;
+        if checked {
+            flags |= MF_CHECKED;
+        }
+        if !enabled {
+            flags |= MF_GRAYED;
+        }
+        unsafe { AppendMenuW(menu, flags, id, w.as_ptr()) };
+    };
+    let cmd = unsafe {
+        let menu = CreatePopupMenu();
+        let lang = CreatePopupMenu();
+        let left_text = if left_ok {
+            i18n.t("settings.side.left")
+        } else {
+            format!("{} ({})", i18n.t("settings.side.left"), i18n.t("settings.side.left_unavailable"))
+        };
+        item(menu, ID_SIDE_LEFT, &left_text, settings.side == Side::Left, left_ok);
+        item(menu, ID_SIDE_RIGHT, &i18n.t("settings.side.right"), settings.side == Side::Right, true);
+        AppendMenuW(menu, MF_SEPARATOR, 0, null());
+        item(menu, ID_AUTOSTART, &i18n.t("settings.autostart"), autostart, true);
+        item(lang, ID_LANG_AUTO, &i18n.t("settings.language.auto"), settings.language == Language::Auto, true);
+        item(lang, ID_LANG_UK, &i18n.t("settings.language.uk"), settings.language == Language::Uk, true);
+        item(lang, ID_LANG_EN, &i18n.t("settings.language.en"), settings.language == Language::En, true);
+        let lang_title = wide(&i18n.t("settings.language"));
+        AppendMenuW(menu, MF_POPUP, lang as usize, lang_title.as_ptr());
+        AppendMenuW(menu, MF_SEPARATOR, 0, null());
+        item(menu, ID_QUIT, &i18n.t("menu.quit"), false, true);
+
+        let mut pt = POINT { x: 0, y: 0 };
+        GetCursorPos(&mut pt);
+        SetForegroundWindow(controller);
+        let cmd = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_NONOTIFY | TPM_BOTTOMALIGN | TPM_RIGHTALIGN,
+            pt.x,
+            pt.y,
+            0,
+            controller,
+            null(),
+        );
+        PostMessageW(controller, WM_NULL, 0, 0);
+        DestroyMenu(menu); // also destroys the language submenu
+        cmd as usize
+    };
+
+    match cmd {
+        ID_QUIT => unsafe {
+            PostMessageW(controller, WM_CLOSE, 0, 0);
+        },
+        ID_AUTOSTART => settings::set_autostart(!autostart),
+        ID_SIDE_LEFT | ID_SIDE_RIGHT => with_app(|app| {
+            let side = if cmd == ID_SIDE_LEFT { Side::Left } else { Side::Right };
+            app.settings.side = side;
+            app.settings.save();
+            app.side = side;
+            app.layout = None; // forces re-placement on the next layout poll
+            if let Some(pet) = app.pet.as_mut() {
+                pet.surface = None;
+            }
+        }),
+        ID_LANG_AUTO | ID_LANG_UK | ID_LANG_EN => with_app(|app| {
+            app.settings.language = match cmd {
+                ID_LANG_UK => Language::Uk,
+                ID_LANG_EN => Language::En,
+                _ => Language::Auto,
+            };
+            app.settings.save();
+            app.i18n = Rc::new(I18n::load(app.settings.language));
+        }),
+        _ => {}
     }
 }

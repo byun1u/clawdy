@@ -30,5 +30,7 @@
   "settings.hooks": "Підключення до Claude Code",
   "settings.hooks.connected": "Підключено",
   "settings.hooks.not_found": "Claude Code ще не знайдено",
-  "settings.hooks.invalid": "~/.claude/settings.json містить некоректний JSON, тому його не змінено"
+  "settings.hooks.invalid": "~/.claude/settings.json містить некоректний JSON, тому його не змінено",
+  "settings.language.uk": "Українська",
+  "settings.language.en": "English"
 }

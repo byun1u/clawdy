@@ -69,7 +69,11 @@ It adds Clawdy's hooks to `~/.claude/settings.json`. Your own hooks and settings
 ### Windows 11
 1. Download `Clawdy-Setup-x.y.z.exe` from [Releases](../../releases).
 2. Run it. No admin rights needed.
-3. Clawdy appears on your taskbar. Right-click it for Settings.
+3. Clawdy appears on your taskbar. **Right-click** it for the menu: left/right of the icons,
+   start with Windows, language (Automatic / Українська / English), quit.
+
+The installer needs no admin rights (per-user, `%LOCALAPPDATA%\Programs\Clawdy`), merges Clawdy's
+hooks into `~/.claude/settings.json`, and the uninstaller removes them again.
 
 ### macOS
 Coming after Windows. See [docs/macos.md](docs/macos.md).

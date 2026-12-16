@@ -11,7 +11,23 @@ cargo build --release
 cargo run -p clawdy -- --side right     # PoC: run from source
 ```
 
-Installer (later): Inno Setup 6, `windows/installer/clawdy.iss`.
+Installer: Inno Setup 6 (`winget install JRSoftware.InnoSetup`), then from the repo root:
+
+```powershell
+python tools/make_icon.py                      # only when the sprite changes
+& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" /DAppVersion=0.1.0 windows\installer\clawdy.iss
+# -> windows\installer\Output\Clawdy-Setup-0.1.0.exe
+```
+
+CI (`.github/workflows/windows.yml`) runs the tests, builds the release binaries and the installer on
+every push; a `v*` tag publishes a GitHub Release. Code signing (SignPath) is a placeholder step.
+
+Useful flags: `--log <file>` (release builds have no console), `--fast-reminders` (20 s instead of
+5 min), `--side left|right` (overrides the saved setting), `--focus-test <host> [pid]`,
+`--install-hooks` / `--uninstall-hooks [--settings <path>]`, `CLAWDY_LANG=uk|en`.
+
+Settings: `%APPDATA%\Clawdy\settings.json` (`side`, `language`); autostart is the `Clawdy` value in
+`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
 
 ## Architecture
 
