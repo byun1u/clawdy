@@ -42,5 +42,7 @@
   "settings.theme.newyear": "Новорічна",
   "settings.theme.auto": "Автоматично",
   "menu.position": "Розташування",
-  "menu.theme": "Тема маскота"
+  "menu.theme": "Тема маскота",
+  "settings.side.above": "Над іконками",
+  "settings.side.below": "Під іконками"
 }

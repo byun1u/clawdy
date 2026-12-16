@@ -1,5 +1,5 @@
 //! Sprite atlas (`shared/sprites/clawdy.json`) and the clip player that turns the wanted state
-//! into clips, with the transitions of docs/PROTOCOL.md §5.4.
+//! into clips, with the transitions of docs/PROTOCOL.md §5.6.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -317,7 +317,8 @@ impl Player {
                     step("typing", true, true, false, false, speed, None, false)
                 }
                 Base::Compacting => step("compacting", true, false, false, false, 1.0, None, false),
-                Base::Waiting(Phase::Walk) => step(
+                // no room to roam (a vertical taskbar): stand instead
+                Base::Waiting(Phase::Walk) if b.max_x > b.min_x => step(
                     "walk",
                     true,
                     false,

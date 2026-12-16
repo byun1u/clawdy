@@ -10,7 +10,48 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 
-/// A horizontal range in physical screen pixels, `left` inclusive, `right` exclusive.
+/// The screen edge the taskbar is docked to (Windows 11 lets the user pick any of the four).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edge {
+    Bottom,
+    Top,
+    Left,
+    Right,
+}
+
+impl Edge {
+    /// A taskbar along the top or bottom edge: the pet walks left and right.
+    pub fn horizontal(self) -> bool {
+        matches!(self, Edge::Bottom | Edge::Top)
+    }
+
+    /// The edge of a taskbar `bar` on a monitor `screen`.
+    pub fn of(bar: Rect, screen: Rect) -> Edge {
+        if bar.right - bar.left >= bar.bottom - bar.top {
+            if bar.top - screen.top <= screen.bottom - bar.bottom {
+                Edge::Top
+            } else {
+                Edge::Bottom
+            }
+        } else if bar.left - screen.left <= screen.right - bar.right {
+            Edge::Left
+        } else {
+            Edge::Right
+        }
+    }
+}
+
+/// A screen point next to the pet just outside the taskbar, and the taskbar's edge: bubbles and
+/// the list open from it away from the taskbar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Anchor {
+    pub x: i32,
+    pub y: i32,
+    pub edge: Edge,
+}
+
+/// A range along the taskbar in physical screen pixels (x for a horizontal taskbar, y for a
+/// vertical one), `left` inclusive, `right` exclusive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Span {
     pub left: i32,
@@ -32,8 +73,27 @@ pub struct Rect {
 }
 
 impl Rect {
+    pub fn width(&self) -> i32 {
+        self.right - self.left
+    }
+
     pub fn height(&self) -> i32 {
         self.bottom - self.top
+    }
+
+    /// The rectangle's range along a taskbar docked to `edge`.
+    pub fn along(&self, edge: Edge) -> Span {
+        if edge.horizontal() {
+            Span {
+                left: self.left,
+                right: self.right,
+            }
+        } else {
+            Span {
+                left: self.top,
+                right: self.bottom,
+            }
+        }
     }
 }
 
@@ -42,6 +102,7 @@ pub struct Layout {
     /// `Shell_TrayWnd` handle (changes when Explorer restarts).
     pub tray: usize,
     pub taskbar: Rect,
+    pub edge: Edge,
     /// Taskbar icons centered (`TaskbarAl` missing or 1). The left zone exists only then.
     pub centered: bool,
     pub left_zone: Option<Span>,
@@ -101,8 +162,9 @@ impl Probe {
     }
 
     /// Reads every button on the taskbar in one cross-process round trip and computes the zones.
-    pub fn layout(&self, tray: usize, taskbar: Rect) -> windows::core::Result<Layout> {
-        let mut tray_left = taskbar.right;
+    pub fn layout(&self, tray: usize, taskbar: Rect, edge: Edge) -> windows::core::Result<Layout> {
+        let bar = taskbar.along(edge);
+        let mut tray_left = bar.right;
         let mut start: Option<Span> = None;
         let mut buttons: Vec<Span> = Vec::new();
 
@@ -115,16 +177,19 @@ impl Probe {
                     continue;
                 }
                 let r = element.CachedBoundingRectangle()?;
-                if r.right <= r.left || r.right <= taskbar.left || r.left >= taskbar.right {
+                let span = Rect {
+                    left: r.left,
+                    top: r.top,
+                    right: r.right,
+                    bottom: r.bottom,
+                }
+                .along(edge);
+                if span.right <= span.left || span.right <= bar.left || span.left >= bar.right {
                     continue;
                 }
-                let span = Span {
-                    left: r.left,
-                    right: r.right,
-                };
                 let class = String::from_utf16_lossy(&element.CachedClassName()?);
                 if class.starts_with("SystemTray.") {
-                    tray_left = tray_left.min(r.left);
+                    tray_left = tray_left.min(span.left);
                     continue;
                 }
                 if String::from_utf16_lossy(&element.CachedAutomationId()?) == "StartButton" {
@@ -135,25 +200,31 @@ impl Probe {
         }
 
         let centered = icons_centered();
-        Ok(compute(tray, taskbar, centered, tray_left, start, &buttons))
+        Ok(compute(
+            tray, taskbar, edge, centered, tray_left, start, &buttons,
+        ))
     }
 }
 
+/// Zones along the taskbar ("left" = before the icons, "right" = between the icons and the
+/// tray; on a vertical taskbar that is above the icons and below them).
 fn compute(
     tray: usize,
     taskbar: Rect,
+    edge: Edge,
     centered: bool,
     tray_left: i32,
     start: Option<Span>,
     buttons: &[Span],
 ) -> Layout {
+    let bar = taskbar.along(edge);
     // Right zone: from the last app/system button before the tray up to the tray.
     let icons_right = buttons
         .iter()
         .filter(|b| b.right <= tray_left)
         .map(|b| b.right)
         .max()
-        .unwrap_or(taskbar.left);
+        .unwrap_or(bar.left);
     let right_zone = shrink(Span {
         left: icons_right,
         right: tray_left,
@@ -165,13 +236,13 @@ fn compute(
         let group_left = start
             .map(|s| s.left)
             .or_else(|| buttons.iter().map(|b| b.left).min())
-            .unwrap_or(taskbar.right);
+            .unwrap_or(bar.right);
         let before = buttons
             .iter()
             .filter(|b| b.right <= group_left)
             .map(|b| b.right)
             .max()
-            .unwrap_or(taskbar.left);
+            .unwrap_or(bar.left);
         shrink(Span {
             left: before,
             right: group_left,
@@ -183,6 +254,7 @@ fn compute(
     Layout {
         tray,
         taskbar,
+        edge,
         centered,
         left_zone,
         right_zone,
@@ -220,7 +292,15 @@ mod tests {
     fn centered_without_widgets_matches_real_taskbar() {
         // Measured on a 2560 px taskbar (2026-12-16): Start 774..819, last app ends at 1787, tray starts at 2302.
         let buttons = [span(774, 819), span(819, 863), span(1743, 1787)];
-        let l = compute(1, TB, true, 2302, Some(span(774, 819)), &buttons);
+        let l = compute(
+            1,
+            TB,
+            Edge::Bottom,
+            true,
+            2302,
+            Some(span(774, 819)),
+            &buttons,
+        );
         assert_eq!(l.left_zone, Some(span(6, 768)));
         assert_eq!(l.right_zone, Some(span(1793, 2296)));
     }
@@ -228,22 +308,116 @@ mod tests {
     #[test]
     fn widgets_button_pushes_left_zone() {
         let buttons = [span(0, 160), span(774, 819), span(1743, 1787)];
-        let l = compute(1, TB, true, 2302, Some(span(774, 819)), &buttons);
+        let l = compute(
+            1,
+            TB,
+            Edge::Bottom,
+            true,
+            2302,
+            Some(span(774, 819)),
+            &buttons,
+        );
         assert_eq!(l.left_zone, Some(span(166, 768)));
     }
 
     #[test]
     fn left_aligned_icons_have_no_left_zone() {
         let buttons = [span(0, 45), span(45, 89), span(89, 133)];
-        let l = compute(1, TB, false, 2302, Some(span(0, 45)), &buttons);
+        let l = compute(
+            1,
+            TB,
+            Edge::Bottom,
+            false,
+            2302,
+            Some(span(0, 45)),
+            &buttons,
+        );
         assert_eq!(l.left_zone, None);
         assert_eq!(l.right_zone, Some(span(139, 2296)));
     }
 
     #[test]
+    fn edge_of_the_taskbar() {
+        let screen = Rect {
+            left: 0,
+            top: 0,
+            right: 2560,
+            bottom: 1440,
+        };
+        assert_eq!(Edge::of(TB, screen), Edge::Bottom);
+        assert_eq!(
+            Edge::of(
+                Rect {
+                    left: 0,
+                    top: 0,
+                    right: 2560,
+                    bottom: 32
+                },
+                screen
+            ),
+            Edge::Top
+        );
+        assert_eq!(
+            Edge::of(
+                Rect {
+                    left: 0,
+                    top: 0,
+                    right: 48,
+                    bottom: 1440
+                },
+                screen
+            ),
+            Edge::Left
+        );
+        assert_eq!(
+            Edge::of(
+                Rect {
+                    left: 2512,
+                    top: 0,
+                    right: 2560,
+                    bottom: 1440
+                },
+                screen
+            ),
+            Edge::Right
+        );
+    }
+
+    #[test]
+    fn vertical_taskbar_zones_run_along_y() {
+        // Measured on a left taskbar (2026-12-16): icons centered from y 314 to 1126, tray from 1236.
+        let bar = Rect {
+            left: 0,
+            top: 0,
+            right: 48,
+            bottom: 1440,
+        };
+        let buttons = [span(314, 350), span(350, 386), span(1090, 1126)];
+        let l = compute(
+            1,
+            bar,
+            Edge::Left,
+            true,
+            1236,
+            Some(span(314, 350)),
+            &buttons,
+        );
+        assert_eq!(l.left_zone, Some(span(6, 308)));
+        assert_eq!(l.right_zone, Some(span(1132, 1230)));
+    }
+
+    #[test]
     fn crowded_taskbar_has_no_room() {
         let buttons = [span(774, 819), span(819, 2290)];
-        let l = compute(1, TB, true, 2302, Some(span(774, 819)), &buttons);
+        let l = compute(
+            1,
+            TB,
+            Edge::Bottom,
+            true,
+            2302,
+            Some(span(774, 819)),
+            &buttons,
+        );
         assert_eq!(l.right_zone, None);
     }
 }

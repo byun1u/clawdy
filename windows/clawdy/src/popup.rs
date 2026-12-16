@@ -23,7 +23,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use crate::focus::{self, Target};
 use crate::gfx::{self, Theme, rgb};
 use crate::i18n::I18n;
-use crate::taskbar::wide;
+use crate::taskbar::{Anchor, Edge, wide};
 
 pub const CLASS: &str = "ClawdyPopup";
 const TIMER_REFRESH: usize = 1;
@@ -66,6 +66,31 @@ impl Drop for State {
 thread_local! {
     static POPUP: RefCell<Option<State>> = const { RefCell::new(None) };
     static CLOSED_AT: RefCell<Option<Instant>> = const { RefCell::new(None) };
+}
+
+/// Screen size of the main monitor.
+fn screen_size() -> (i32, i32) {
+    unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
+}
+
+/// Top-left corner of a `w`×`h` window opened from `anchor`, `gap` away from the taskbar and
+/// kept `gap` inside the screen.
+pub fn place(
+    anchor: Anchor,
+    w: i32,
+    h: i32,
+    gap: i32,
+    (screen_w, screen_h): (i32, i32),
+) -> (i32, i32) {
+    let (x, y) = match anchor.edge {
+        // the anchor is already 2 px off the taskbar
+        Edge::Bottom => (anchor.x - w / 2, anchor.y - h - gap + 2),
+        Edge::Top => (anchor.x - w / 2, anchor.y + gap - 2),
+        Edge::Left => (anchor.x + gap, anchor.y - h + gap * 4),
+        Edge::Right => (anchor.x - w - gap, anchor.y - h + gap * 4),
+    };
+    let fit = |v: i32, size: i32, total: i32| v.clamp(gap, (total - size - gap).max(gap));
+    (fit(x, w, screen_w), fit(y, h, screen_h))
 }
 
 pub fn is_open() -> bool {
@@ -131,15 +156,14 @@ pub fn close() {
     }
 }
 
-/// Opens the list above the pet: `anchor_x` is the pet's centre, `bottom` the taskbar's top edge.
-pub fn open(rows: Vec<Row>, anchor_x: i32, bottom: i32, scale: f32, i18n: Rc<I18n>) {
+/// Opens the list next to the pet, away from the taskbar (above a bottom taskbar, below a top
+/// one, beside a vertical one), kept on the screen.
+pub fn open(rows: Vec<Row>, anchor: Anchor, scale: f32, i18n: Rc<I18n>) {
     close();
     let px = |v: f32| (v * scale).round() as i32;
     let (w, header, row_h, pad) = (px(300.0), px(34.0), px(42.0), px(6.0));
     let h = header + row_h * (rows.len().max(1) as i32) + pad;
-    let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
-    let x = (anchor_x - w / 2).clamp(px(8.0), (screen_w - w - px(8.0)).max(px(8.0)));
-    let y = bottom - h - px(8.0);
+    let (x, y) = place(anchor, w, h, px(8.0), screen_size());
 
     let class = wide(CLASS);
     let title = wide("Clawdy");
@@ -497,5 +521,39 @@ fn paint(hwnd: HWND, s: &State) {
         DeleteObject(bmp as HGDIOBJ);
         DeleteDC(dc);
         EndPaint(hwnd, &ps);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SCREEN: (i32, i32) = (2560, 1440);
+
+    #[test]
+    fn list_opens_away_from_the_taskbar_and_stays_on_screen() {
+        let at = |x, y, edge| Anchor { x, y, edge };
+        assert_eq!(
+            place(at(2000, 1390, Edge::Bottom), 300, 200, 8, SCREEN),
+            (1850, 1184)
+        );
+        assert_eq!(
+            place(at(2000, 50, Edge::Top), 300, 200, 8, SCREEN),
+            (1850, 56)
+        );
+        assert_eq!(
+            place(at(50, 1200, Edge::Left), 300, 200, 8, SCREEN),
+            (58, 1032)
+        );
+        assert_eq!(
+            place(at(2510, 1200, Edge::Right), 300, 200, 8, SCREEN),
+            (2202, 1032)
+        );
+        // near a corner: pushed back inside
+        assert_eq!(
+            place(at(2550, 1390, Edge::Bottom), 300, 200, 8, SCREEN),
+            (2252, 1184)
+        );
+        assert_eq!(place(at(50, 100, Edge::Left), 300, 200, 8, SCREEN), (58, 8));
     }
 }

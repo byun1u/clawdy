@@ -59,6 +59,30 @@ Free zones = the gaps between the bounding boxes of all **buttons**, inside the 
 
 `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarAl`: 0 = left, 1 or missing = center.
 
+### Taskbar position and size (verified 2026-12-16, build 26300)
+Windows 11 lets the user dock the taskbar to any edge and pick a smaller size (Settings →
+Personalization → Taskbar → Taskbar behaviors). Settings stores them in the same `Advanced` key:
+`TaskbarLocation` (0 left, 1 top, 2 right, 3 bottom) and `TaskbarSize` (0 default, 1 small; small
+has no effect on a vertical taskbar). Writing them and broadcasting `WM_SETTINGCHANGE`
+("TraySettings") applies them live, which is how the test matrix switches them.
+
+| Position | `Shell_TrayWnd` on 2560×1440 at 100 % | Notes |
+|---|---|---|
+| bottom / small | 0,1392 – 2560,1440 / 0,1408 – 2560,1440 | 48 / 32 px high |
+| top / small | 0,0 – 2560,48 / 0,0 – 2560,32 | |
+| left | 0,0 – 48,1440 | icons stacked and centred along y (Start at y 304), tray at the bottom from y 1236 |
+| right | 2512,0 – 2560,1440 | same layout as left |
+
+The app reads the edge from the taskbar rect against its monitor (`Edge::of`) and computes the zones
+along the taskbar's axis (x or y). On a vertical taskbar the "left/right of the icons" setting means
+above/below them; the 52-px frame is centred across the 48-px bar, stands at the bottom of its zone and
+does not roam (no room); it faces the desktop. Bubbles, the list and the menu open away from the
+taskbar (above, below or beside it) and stay on the screen. On a 32-px taskbar the 38-px frame stands
+on the bottom edge: only the empty rows above the head are cut.
+
+Auto-hide: `SHAppBarMessage(ABM_SETSTATE, ABS_AUTOHIDE)` is accepted, but in automated tests the taskbar
+never slid away (synthetic mouse moves do not trigger it): verify by hand.
+
 Re-layout triggers: `TaskbarCreated` (Explorer restart, re-embed), `WM_SETTINGCHANGE`, `WM_DISPLAYCHANGE`,
 `WM_DPICHANGED`, taskbar button changes (PoC: polling every 2 s; next: UIA structure-changed events).
 

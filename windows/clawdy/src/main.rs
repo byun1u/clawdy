@@ -36,7 +36,7 @@ use gfx::Dib;
 use i18n::I18n;
 use sessions::{Event, OneShot, SessionState, Store};
 use settings::{Language, PetTheme, Settings, Side};
-use taskbar::{Layout, Rect, Span, wide};
+use taskbar::{Anchor, Edge, Layout, Rect, Span, wide};
 use windows_sys::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
 };
@@ -83,9 +83,10 @@ struct Pet {
     embedded: bool,
     scale: i32,
     surface: Option<Dib>,
-    /// Screen x of the zone's left edge and the taskbar's top edge.
-    origin_x: i32,
-    taskbar_top: i32,
+    /// Where the pet window sits: its zone along the taskbar, the taskbar and its screen edge.
+    zone: Span,
+    taskbar: Rect,
+    edge: Edge,
     last: Option<(&'static str, usize, i32, bool)>,
 }
 
@@ -401,7 +402,8 @@ fn layout_worker(controller: usize) {
                 right: r.right,
                 bottom: r.bottom,
             };
-            match probe.layout(tray as usize, rect) {
+            let edge = Edge::of(rect, monitor_of(tray));
+            match probe.layout(tray as usize, rect, edge) {
                 Ok(layout) => {
                     if !post_boxed(controller, WM_APP_LAYOUT, layout) {
                         return; // controller is gone
@@ -522,10 +524,10 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                     "ignore"
                 }
             );
-            if let Some((rows, x, bottom, scale, i18n)) = request {
+            if let Some((rows, anchor, scale, i18n)) = request {
                 // Opening the list means "seen": reminders wait 15 min (PROTOCOL §5.3).
                 with_app(|app| app.snooze_until = now_ms() + behavior::SNOOZE_MS);
-                popup::open(rows, x, bottom, scale, i18n);
+                popup::open(rows, anchor, scale, i18n);
             }
             0
         }
@@ -664,10 +666,16 @@ impl App {
             (Side::Left, Some(left)) => (Some(left), Side::Left),
             _ => (layout.right_zone, Side::Right),
         };
-        if placed != self.placed_side {
-            // home, facing and the mirrored drawing follow the zone the pet really is in
+        // Home, facing and the mirrored drawing follow the zone the pet really is in; on a
+        // vertical taskbar it faces the desktop.
+        let mirror = match layout.edge {
+            Edge::Left => true,
+            Edge::Right => false,
+            _ => placed == Side::Left,
+        };
+        if placed != self.placed_side || mirror != self.player.mirror_all {
             self.placed_side = placed;
-            self.player.mirror_all = placed == Side::Left;
+            self.player.mirror_all = mirror;
             self.relocate = true;
         }
         eprintln!(
@@ -688,9 +696,13 @@ impl App {
             }
             self.pet = Pet::create(layout.tray);
         }
-        let scale = self.pixel_scale();
+        let mut scale = self.pixel_scale();
+        if !layout.edge.horizontal() {
+            // a side taskbar is about as wide as the frame at 100 %: never draw wider than it
+            scale = scale.min((layout.taskbar.width() / PET_W).max(1));
+        }
         if let Some(pet) = self.pet.as_mut() {
-            pet.place(zone, layout.taskbar, scale);
+            pet.place(zone, layout.taskbar, layout.edge, scale);
         }
     }
 
@@ -711,6 +723,16 @@ impl App {
         let pet = self.pet.as_ref()?;
         let w = pet.surface.as_ref()?.w;
         let scale = pet.scale;
+        if !pet.edge.horizontal() {
+            // A vertical taskbar is narrower than the frame: the pet stands centred, no walking.
+            let home = (w - PET_W * scale) / 2;
+            return Some(Bounds {
+                min_x: home,
+                max_x: home,
+                home,
+                scale,
+            });
+        }
         let max_x = (w - PET_W * scale).max(0);
         let home = if self.placed_side == Side::Right {
             max_x
@@ -874,12 +896,12 @@ impl App {
             pet.render(&self.atlas, &self.player, &self.snow);
         }
 
-        let (tip_x, tip_y) = pet.head_screen_pos(self.player.x);
+        let anchor = pet.anchor(self.player.x);
         let scale = self.scale();
         if let Some(bubble) = self.bubble.as_mut() {
             match &self.bubble_text {
-                Some(text) if now < self.bubble_until && !popup::is_open() => {
-                    bubble.show(text, tip_x, tip_y, scale)
+                Some(text) if now < self.bubble_until && !popup::is_open() && !menu::is_open() => {
+                    bubble.show(text, anchor, scale)
                 }
                 _ => bubble.hide(),
             }
@@ -888,17 +910,17 @@ impl App {
 
     /// Everything needed to open the list, or None when the click should just close it.
     #[allow(clippy::type_complexity)]
-    fn popup_request(&mut self) -> Option<(Vec<popup::Row>, i32, i32, f32, Rc<I18n>)> {
+    fn popup_request(&mut self) -> Option<(Vec<popup::Row>, Anchor, f32, Rc<I18n>)> {
         if popup::is_open() || popup::just_closed() {
             return None; // the click that closed it must not reopen it
         }
         let rows = self.popup_rows();
         let pet = self.pet.as_ref()?;
-        let (x, _) = pet.head_screen_pos(self.player.x);
+        let anchor = pet.anchor(self.player.x);
         if let Some(b) = self.bubble.as_mut() {
             b.hide();
         }
-        Some((rows, x, pet.taskbar_top, self.scale(), self.i18n.clone()))
+        Some((rows, anchor, self.scale(), self.i18n.clone()))
     }
 
     /// One row per session waiting for the user, for the list.
@@ -980,21 +1002,44 @@ impl Pet {
             embedded,
             scale: 1,
             surface: None,
-            origin_x: 0,
-            taskbar_top: 0,
+            zone: Span { left: 0, right: 0 },
+            taskbar: Rect {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            },
+            edge: Edge::Bottom,
             last: None,
         })
     }
 
-    fn place(&mut self, zone: Span, taskbar: Rect, scale: i32) {
-        let h = taskbar.height();
-        let w = zone.width();
+    /// Puts the window over `zone` of the taskbar: the zone's full length along the taskbar and
+    /// the taskbar's full thickness across it.
+    fn place(&mut self, zone: Span, taskbar: Rect, edge: Edge, scale: i32) {
+        let screen = if edge.horizontal() {
+            Rect {
+                left: zone.left,
+                top: taskbar.top,
+                right: zone.right,
+                bottom: taskbar.bottom,
+            }
+        } else {
+            Rect {
+                left: taskbar.left,
+                top: zone.left,
+                right: taskbar.right,
+                bottom: zone.right,
+            }
+        };
+        let (w, h) = (screen.width(), screen.height());
         if self.surface.as_ref().is_none_or(|s| s.w != w || s.h != h) {
             self.surface = Dib::new(w, h);
         }
         self.scale = scale;
-        self.origin_x = zone.left;
-        self.taskbar_top = taskbar.top;
+        self.zone = zone;
+        self.taskbar = taskbar;
+        self.edge = edge;
         self.last = None;
 
         unsafe {
@@ -1003,8 +1048,8 @@ impl Pet {
                 SetWindowPos(
                     self.hwnd,
                     HWND_TOP,
-                    zone.left - taskbar.left,
-                    0,
+                    screen.left - taskbar.left,
+                    screen.top - taskbar.top,
                     w,
                     h,
                     SWP_NOACTIVATE | SWP_SHOWWINDOW,
@@ -1013,8 +1058,8 @@ impl Pet {
                 SetWindowPos(
                     self.hwnd,
                     HWND_TOPMOST,
-                    zone.left,
-                    taskbar.top,
+                    screen.left,
+                    screen.top,
                     w,
                     h,
                     SWP_NOACTIVATE | SWP_SHOWWINDOW,
@@ -1023,12 +1068,46 @@ impl Pet {
         }
     }
 
-    /// Screen point just above the pet's head (where the bubble's tail points).
-    fn head_screen_pos(&self, x: i32) -> (i32, i32) {
-        (
-            self.origin_x + x + PET_W * self.scale / 2,
-            self.taskbar_top - 2,
-        )
+    /// Top of the pet's frame in the window: on a horizontal taskbar centred (or standing on a
+    /// low taskbar's bottom edge), on a vertical one at the bottom of its zone.
+    fn frame_top(&self, window_h: i32) -> i32 {
+        let pet_h = PET_H * self.scale;
+        if self.edge.horizontal() {
+            pet_top(window_h, pet_h)
+        } else {
+            window_h - pet_h
+        }
+    }
+
+    /// The screen point next to the pet just outside the taskbar, where the bubble's tail points
+    /// and the list opens: above a bottom taskbar, below a top one, beside a vertical one.
+    fn anchor(&self, x: i32) -> Anchor {
+        let s = self.scale;
+        let centre_x = self.zone.left + x + PET_W * s / 2;
+        let h = self.surface.as_ref().map_or(0, |d| d.h);
+        let centre_y = self.zone.left + self.frame_top(h) + PET_H * s * 2 / 3;
+        match self.edge {
+            Edge::Bottom => Anchor {
+                x: centre_x,
+                y: self.taskbar.top - 2,
+                edge: Edge::Bottom,
+            },
+            Edge::Top => Anchor {
+                x: centre_x,
+                y: self.taskbar.bottom + 2,
+                edge: Edge::Top,
+            },
+            Edge::Left => Anchor {
+                x: self.taskbar.right + 2,
+                y: centre_y,
+                edge: Edge::Left,
+            },
+            Edge::Right => Anchor {
+                x: self.taskbar.left - 2,
+                y: centre_y,
+                edge: Edge::Right,
+            },
+        }
     }
 
     fn render(&mut self, atlas: &Atlas, p: &Player, snow: &[(f32, f32, f32)]) {
@@ -1041,7 +1120,7 @@ impl Pet {
         };
         let buf = s.pixels();
         buf.fill(0);
-        let y = pet_top(s.h, PET_H * self.scale);
+        let y = self.frame_top(s.h);
         atlas.draw(
             buf,
             s.w as usize,
@@ -1162,6 +1241,23 @@ fn pet_top(bar_h: i32, pet_h: i32) -> i32 {
     }
 }
 
+/// The full rectangle of the monitor a window is on.
+fn monitor_of(hwnd: HWND) -> Rect {
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow,
+    };
+    let mut mi: MONITORINFO = unsafe { std::mem::zeroed() };
+    mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    unsafe { GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &mut mi) };
+    let m = mi.rcMonitor;
+    Rect {
+        left: m.left,
+        top: m.top,
+        right: m.right,
+        bottom: m.bottom,
+    }
+}
+
 /// Reads a NUL-terminated UTF-16 string.
 unsafe fn wstr(p: *const u16) -> String {
     let mut n = 0;
@@ -1177,6 +1273,13 @@ fn show_menu(controller: HWND) {
     let mut scale = 1.0;
     with_app(|app| {
         let left_ok = app.layout.is_none_or(|l| l.centered);
+        // on a vertical taskbar "left/right of the icons" is above/below them
+        let vertical = app.layout.is_some_and(|l| !l.edge.horizontal());
+        let (left_key, right_key) = if vertical {
+            ("settings.side.above", "settings.side.below")
+        } else {
+            ("settings.side.left", "settings.side.right")
+        };
         let st = app.settings;
         let i = &app.i18n;
         let choice = |id, text: String, checked, enabled| menu::Item::Choice {
@@ -1190,18 +1293,8 @@ fn show_menu(controller: HWND) {
             sub(
                 i.t("menu.position"),
                 vec![
-                    choice(
-                        ID_SIDE_LEFT,
-                        i.t("settings.side.left"),
-                        st.side == Side::Left,
-                        left_ok,
-                    ),
-                    choice(
-                        ID_SIDE_RIGHT,
-                        i.t("settings.side.right"),
-                        st.side == Side::Right,
-                        true,
-                    ),
+                    choice(ID_SIDE_LEFT, i.t(left_key), st.side == Side::Left, left_ok),
+                    choice(ID_SIDE_RIGHT, i.t(right_key), st.side == Side::Right, true),
                 ],
             ),
             sub(
@@ -1284,7 +1377,6 @@ fn handle_menu(controller: HWND, cmd: usize) {
             app.settings.side = side;
             app.settings.save();
             app.side = side;
-            app.player.mirror_all = side == Side::Left;
             app.relocate = true;
             app.layout = None; // forces re-placement on the next layout poll
             if let Some(pet) = app.pet.as_mut() {

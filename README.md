@@ -75,7 +75,8 @@ The list, the menu and the bubbles follow Windows' light or dark theme.
 
 ## Where it sits
 
-- **Windows 11:** left or right of your taskbar icons. Clawdy measures the real free space, so it moves aside for Widgets, search, the system tray and your app icons, and follows when they change. "Left" is available when the icons are centered. Main monitor. A smaller taskbar ("Show smaller taskbar buttons") is supported: the pet stands on its bottom edge.
+- **Windows 11:** left or right of your taskbar icons. Clawdy measures the real free space, so it moves aside for Widgets, search, the system tray and your app icons, and follows when they change. "Left" is available when the icons are centered. Main monitor.
+- **Any taskbar position and size:** bottom, top, left or right, default or small. On a top taskbar the bubbles and the list open below it; on a side taskbar Clawdy stands above or below the icons, faces your desktop and its bubbles open beside the bar.
 - **macOS (coming):** next to the notch on MacBooks that have one (you can choose), otherwise in the menu bar.
 
 **Languages:** English and Ukrainian, picked from your system language (anything else: English).

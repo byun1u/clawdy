@@ -16,7 +16,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::gfx::{self, Dib, rgb};
-use crate::taskbar::wide;
+use crate::taskbar::{Anchor, Edge, wide};
 
 pub const CLASS: &str = "ClawdyBubble";
 
@@ -28,7 +28,7 @@ pub struct Bubble {
 
 struct Shown {
     text: String,
-    tip: (i32, i32),
+    anchor: Anchor,
     size: (i32, i32),
 }
 
@@ -61,48 +61,46 @@ impl Bubble {
         (!hwnd.is_null()).then_some(Bubble { hwnd, shown: None })
     }
 
-    /// Shows `text` with the tail's tip at (`tip_x`, `tip_y`) in screen pixels.
-    pub fn show(&mut self, text: &str, tip_x: i32, tip_y: i32, scale: f32) {
-        if let Some(s) = self.shown.as_mut().filter(|s| s.text == text) {
-            if s.tip != (tip_x, tip_y) {
+    /// Shows `text` with the tail's tip at `anchor` (next to the pet, outside the taskbar),
+    /// the bubble on the side away from the taskbar.
+    pub fn show(&mut self, text: &str, anchor: Anchor, scale: f32) {
+        if let Some(s) = self
+            .shown
+            .as_mut()
+            .filter(|s| s.text == text && s.anchor.edge == anchor.edge)
+        {
+            if s.anchor != anchor {
                 // same bubble, the pet moved: just move the window
-                let (w, h) = s.size;
+                let (x, y) = origin(anchor, s.size);
                 unsafe {
                     SetWindowPos(
                         self.hwnd,
                         HWND_TOPMOST,
-                        tip_x - w / 2,
-                        tip_y - h,
+                        x,
+                        y,
                         0,
                         0,
                         SWP_NOSIZE | SWP_NOACTIVATE,
                     );
                 }
-                s.tip = (tip_x, tip_y);
+                s.anchor = anchor;
             }
             return;
         }
         let font = gfx::font((13.0 * scale).round() as i32, 600);
-        let size = self.render(text, tip_x, tip_y, scale, font);
+        let size = self.render(text, anchor, scale, font);
         unsafe { DeleteObject(font as HGDIOBJ) };
         if let Some(size) = size {
             self.shown = Some(Shown {
                 text: text.to_owned(),
-                tip: (tip_x, tip_y),
+                anchor,
                 size,
             });
         }
     }
 
     /// Draws the bubble and shows it; returns its size.
-    fn render(
-        &self,
-        text: &str,
-        tip_x: i32,
-        tip_y: i32,
-        scale: f32,
-        font: HFONT,
-    ) -> Option<(i32, i32)> {
+    fn render(&self, text: &str, anchor: Anchor, scale: f32, font: HFONT) -> Option<(i32, i32)> {
         let px = |v: f32| (v * scale).round() as i32;
         let (pad_x, pad_y, tail, radius) = (px(12.0), px(7.0), px(6.0), px(7.0));
         let theme = gfx::theme();
@@ -124,11 +122,16 @@ impl Bubble {
         );
         drop(probe);
         let (tw, th) = (r.right - r.left, r.bottom - r.top);
-        let (w, body_h) = (tw + 2 * pad_x, th + 2 * pad_y);
-        let h = body_h + tail;
+        let body = (tw + 2 * pad_x, th + 2 * pad_y);
+        let (w, h, body_x, body_y) = match anchor.edge {
+            Edge::Bottom => (body.0, body.1 + tail, 0, 0),
+            Edge::Top => (body.0, body.1 + tail, 0, tail),
+            Edge::Left => (body.0 + tail, body.1, tail, 0),
+            Edge::Right => (body.0 + tail, body.1, 0, 0),
+        };
 
         let dib = Dib::new(w, h)?;
-        let mask = shape(w, body_h, tail, radius);
+        let mask = shape((w, h), (body_x, body_y), body, tail, radius, anchor.edge);
         let (bg, border) = (0xFF00_0000 | theme.bg, 0xFF00_0000 | theme.muted);
         {
             let buf = dib.pixels();
@@ -151,10 +154,10 @@ impl Bubble {
             SetTextColor(dib.dc, rgb(theme.fg));
         }
         let mut tr = RECT {
-            left: 0,
-            top: 0,
-            right: w,
-            bottom: body_h,
+            left: body_x,
+            top: body_y,
+            right: body_x + body.0,
+            bottom: body_y + body.1,
         };
         gfx::text(
             dib.dc,
@@ -170,10 +173,8 @@ impl Bubble {
             }
         }
 
-        let dst = POINT {
-            x: tip_x - w / 2,
-            y: tip_y - h,
-        };
+        let (x, y) = origin(anchor, (w, h));
+        let dst = POINT { x, y };
         let size = SIZE { cx: w, cy: h };
         let src = POINT { x: 0, y: 0 };
         let blend = BLENDFUNCTION {
@@ -215,35 +216,46 @@ impl Bubble {
     }
 }
 
-/// Rounded rectangle `w`×`body_h` with a downward tail of height `tail` in the middle.
-fn shape(w: i32, body_h: i32, tail: i32, r: i32) -> Vec<bool> {
-    let h = body_h + tail;
+/// Top-left corner of a `w`×`h` bubble whose tail tip is at `anchor`.
+fn origin(anchor: Anchor, (w, h): (i32, i32)) -> (i32, i32) {
+    match anchor.edge {
+        Edge::Bottom => (anchor.x - w / 2, anchor.y - h),
+        Edge::Top => (anchor.x - w / 2, anchor.y),
+        Edge::Left => (anchor.x, anchor.y - h / 2),
+        Edge::Right => (anchor.x - w, anchor.y - h / 2),
+    }
+}
+
+/// A rounded body (`body` size at `body_at`) inside a `w`×`h` canvas, with a tail of length
+/// `tail` pointing at the taskbar's `edge` from the middle of the body's side.
+fn shape(
+    (w, h): (i32, i32),
+    (bx, by): (i32, i32),
+    (bw, bh): (i32, i32),
+    tail: i32,
+    r: i32,
+    edge: Edge,
+) -> Vec<bool> {
     let mut mask = vec![false; (w * h) as usize];
     let rf = r as f32;
     for y in 0..h {
         for x in 0..w {
-            let inside = if y < body_h {
-                let cx = if x < r {
-                    r
-                } else if x >= w - r {
-                    w - r - 1
-                } else {
-                    x
-                };
-                let cy = if y < r {
-                    r
-                } else if y >= body_h - r {
-                    body_h - r - 1
-                } else {
-                    y
-                };
-                let (dx, dy) = ((x - cx) as f32, (y - cy) as f32);
+            let (ix, iy) = (x - bx, y - by);
+            let in_body = ix >= 0 && iy >= 0 && ix < bw && iy < bh && {
+                let cx = ix.clamp(r, bw - r - 1);
+                let cy = iy.clamp(r, bh - r - 1);
+                let (dx, dy) = ((ix - cx) as f32, (iy - cy) as f32);
                 dx * dx + dy * dy <= rf * rf
-            } else {
-                let half = tail - (y - body_h);
-                (x - w / 2).abs() < half
             };
-            mask[(y * w + x) as usize] = inside;
+            // distance into the tail from its base, and offset from the tail's centre line
+            let (depth, off) = match edge {
+                Edge::Bottom => (y - bh, x - w / 2),
+                Edge::Top => (tail - 1 - y, x - w / 2),
+                Edge::Left => (tail - 1 - x, y - h / 2),
+                Edge::Right => (x - bw, y - h / 2),
+            };
+            let in_tail = (0..tail).contains(&depth) && off.abs() < tail - depth;
+            mask[(y * w + x) as usize] = in_body || in_tail;
         }
     }
     mask

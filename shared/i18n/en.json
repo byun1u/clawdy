@@ -42,5 +42,7 @@
   "settings.theme.newyear": "New Year",
   "settings.theme.auto": "Automatic",
   "menu.position": "Position",
-  "menu.theme": "Pet theme"
+  "menu.theme": "Pet theme",
+  "settings.side.above": "Above the icons",
+  "settings.side.below": "Below the icons"
 }

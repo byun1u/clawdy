@@ -155,7 +155,12 @@ Modifiers:
 - **locked screen**: everything paused; re-evaluated on unlock.
 - Bubble: 8 s.
 
-### 5.4 Pet themes
+### 5.4 Taskbar position (Windows)
+The taskbar can be on any edge and small or default size. On top and bottom taskbars the pet walks
+as described; on a left or right taskbar there is no room to walk, so the walk phases stand instead,
+and the pet faces the desktop. Bubbles and the list always open away from the taskbar.
+
+### 5.5 Pet themes
 Setting: **Default**, **New Year** or **Automatic** (New Year from 15 December to 15 January).
 New Year uses its own atlas with the same clips, each dressed in a knitted beanie and a red-green
 striped scarf, plus:
@@ -164,7 +169,7 @@ striped scarf, plus:
 - snow: a few white pixels slowly falling around the pet while idle or sleeping (drawn by the app).
 - in `done` the beanie flies up with the jump; in `error` it is askew; asleep it covers the eyes.
 
-### 5.5 Transitions (always played to the end, ≤ ~1 s)
+### 5.6 Transitions (always played to the end, ≤ ~1 s)
 
 | From → to | Played in between |
 |---|---|

@@ -165,15 +165,18 @@ fn create(x: i32, y: i32, w: i32, h: i32, dark: bool, sub: bool) -> HWND {
     hwnd
 }
 
-/// Opens the menu with its bottom-right corner at (`x`, `y`); a click posts `msg` with the item
-/// id in WPARAM to `target`.
+/// Opens the menu at the cursor (`x`, `y`): above and to the left of it when there is room
+/// (a bottom taskbar), else below or to the right (a top or left taskbar). A click posts `msg`
+/// with the item id in WPARAM to `target`.
 pub fn open(items: Vec<Item>, x: i32, y: i32, scale: f32, target: HWND, msg: u32) {
     close();
     let theme = gfx::theme();
     let font = gfx::font(px(scale, FONT), 400);
     let (tops, w, h) = measure(&items, font, scale);
-    let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
-    let left = (x - w).clamp(0, (screen_w - w).max(0));
+    let (screen_w, screen_h) =
+        unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    let left = if x - w >= 0 { x - w } else { x }.clamp(0, (screen_w - w).max(0));
+    let top = if y - h >= 0 { y - h } else { y }.clamp(0, (screen_h - h).max(0));
     let dark = theme.bg < 0x808080;
     MENU.with(|m| {
         *m.borrow_mut() = Some(Menu {
@@ -186,7 +189,7 @@ pub fn open(items: Vec<Item>, x: i32, y: i32, scale: f32, target: HWND, msg: u32
             opened_at: Instant::now(),
         })
     });
-    let hwnd = create(left, (y - h).max(0), w, h, dark, false);
+    let hwnd = create(left, top, w, h, dark, false);
     if hwnd.is_null() {
         MENU.with(|m| *m.borrow_mut() = None);
         return;
@@ -239,7 +242,8 @@ fn open_sub(index: usize) {
             rc.right + gap
         };
         let row_top = rc.top + root.tops[index].0 - px(s.scale, PAD);
-        let y = row_top.min(rc.bottom - h).max(0);
+        let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
+        let y = row_top.min(screen_h - h).max(0);
         Some((items.clone(), tops, x, y, w, h, s.theme.bg < 0x808080))
     });
     close_sub();
