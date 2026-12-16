@@ -1,22 +1,26 @@
 # Clawdy animation briefs (for Claude Design)
 
-Paste one brief at a time into Claude Design and attach `_local/preview/reference-poses.png`
-(the reference poses; local file, not in the repo). Bring the result back as described in
+Paste the common rules plus one brief at a time into Claude Design and attach
+`_local/preview/reference-poses.png` (10 reference poses from the app, shown ×6; local file,
+not in the repo). The reference poses are, left to right: stand, squash, jump with the laptop,
+laptop falling, laptop on the floor, turning to the back, typing ×3 (the loop), turning back. Bring the result back as described in
 "Delivery"; it is converted, shown as a GIF and only then put into the app (see CLAUDE.md).
 
 ## Common rules (include these with every brief)
 
 - Pixel art, hard edges, **no anti-aliasing, no gradients, no outlines**.
-- Exactly these colours, nothing else:
+- Exactly these colours (measured from the Claude desktop app), nothing else:
   - body `#D87850`
   - body in shade (the side turned away) `#B06040`
   - eyes `#080808`
-  - laptop `#3B82F6` (solid blue)
+  - laptop `#8C8C8C`: one solid grey, a thin lid line leaning back plus a base line, no other shades
   - background: transparent
-- Proportions as in the reference: an 8 × 6 body block, short arms 2 px wide on both sides
-  at rows 3–4, eyes in the top body row, four thin legs 2 px tall. One art pixel = one cell.
-- Canvas per frame: **52 × 38 cells**, the pet stands on the bottom row, horizontally centred
-  unless the brief says otherwise.
+- Every pixel is exactly one of these colours: no in-between edge pixels, no grey on the body.
+- Size and proportions exactly as in the reference (it is the real in-app size, 1 px = 1 cell):
+  body about 23 × 17 px, arms about 6 px wide on both sides, eyes as small black holes in the
+  upper part of the body, four thin legs about 2 px wide and 6 px tall with gaps between them.
+- Canvas per frame: **52 × 38 px**, the pet stands on the bottom row, horizontally centred
+  unless the brief says otherwise. Same scale as the reference: do not enlarge the pet.
 - Style: the Claude mascot (Clawd) as it animates in the Claude desktop app: small, calm,
   slightly squashy motion, a squash before a jump, poses held for about 80–170 ms.
 
@@ -32,8 +36,8 @@ Paste one brief at a time into Claude Design and attach `_local/preview/referenc
 ## Brief 1: walking with turns
 
 The pet walks along a 1-row "floor" from right to left and back.
-- 3/4 side view facing the direction of travel (like the typing pose in the reference, but no
-  laptop and facing the way it walks). The shaded side is the side turned away from the viewer.
+- 3/4 side view facing the direction of travel (like the typing poses 7–9 in the reference, but
+  no laptop, and mirrored when it walks to the right). The shaded side is the side turned away from the viewer.
 - Walk cycle: 4 frames, legs move in alternating pairs, the body bobs 1 cell on the passing
   frames. About 100 ms per frame.
 - Turn: when it reaches the edge it stops, turns to the front (front pose from the reference),
@@ -42,7 +46,7 @@ The pet walks along a 1-row "floor" from right to left and back.
 
 ## Brief 2: waving (waiting for you)
 
-Front view (reference pose 1). The pet raises one arm (the right one, viewer's right) above its
+Front view (reference pose 1, "stand"). The pet raises one arm (the right one, viewer's right) above its
 head and waves it 2–3 times, with a tiny squash on the first raise; the other arm stays down.
 Eyes stay open; optionally a quick blink at the end. About 6–10 frames, 80–120 ms each,
 ends in the standing pose so it can loop with idle.
