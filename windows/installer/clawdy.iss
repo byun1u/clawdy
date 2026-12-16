@@ -52,6 +52,10 @@ Source: "..\target\release\clawdy-hook.exe"; DestDir: "{app}"; Flags: ignorevers
 Source: "..\..\shared\icons\clawdy.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 
+[Icons]
+; Start menu entry: start Clawdy again after "Quit".
+Name: "{autoprograms}\Clawdy"; Filename: "{app}\clawdy.exe"; IconFilename: "{app}\clawdy.ico"
+
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Clawdy"; ValueData: """{app}\clawdy.exe"""; Tasks: autostart; Flags: uninsdeletevalue
 

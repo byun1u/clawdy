@@ -55,12 +55,12 @@ def load(name):
 
 
 class Scene:
-    def __init__(self, clips, pal, lang="en", snow=False, width=W_CELLS):
+    def __init__(self, clips, pal, lang="en", snow=False, width=W_CELLS, bar=BAR):
         self.clips, self.pal, self.t = clips, pal, TEXT[lang]
-        self.width = width
+        self.width, self.bar = width, bar
         self.frames, self.x, self.snow = [], HOME, snow
         self.icons = []  # taskbar icons: (x in cells, size in cells), drawn left of the pet
-        self.flakes = [[random.uniform(0, W_CELLS), random.uniform(0, SKY + BAR), random.uniform(4, 8)] for _ in range(10)]
+        self.flakes = [[random.uniform(0, W_CELLS), random.uniform(0, SKY + bar), random.uniform(4, 8)] for _ in range(10)]
         self.font = ImageFont.truetype(FONT, 13 * S)
         self.clock = ImageFont.truetype(CLOCK_FONT, 12 * S)
 
@@ -90,20 +90,24 @@ class Scene:
 
     # -- drawing -----------------------------------------------------------------------------
     def base(self, icons=()):
-        img = Image.new("RGB", (self.width * S, (SKY + BAR) * S), DESK)
+        img = Image.new("RGB", (self.width * S, (SKY + self.bar) * S), DESK)
         d = ImageDraw.Draw(img)
         top = SKY * S
         d.rectangle((0, top, img.width, img.height), fill=BAR_BG)
         d.line((0, top, img.width, top), fill=BAR_EDGE, width=1)
         for i, (x, size) in enumerate(icons):
-            cy = SKY + BAR // 2
+            cy = SKY + self.bar // 2
             d.rounded_rectangle(((x - size / 2) * S, (cy - size / 2) * S, (x + size / 2) * S, (cy + size / 2) * S),
                                 3 * S, fill=ICON_NEW if i == len(icons) - 1 and len(icons) > 3 else ICON)
         # the tray on the right: chevron and clock
         cx = (self.width - 22) * S
-        d.text((cx - 14 * S, top + 24 * S), "^", font=self.clock, fill=(200, 200, 200), anchor="mm")
-        d.text((cx + 6 * S, top + 17 * S), "12:00", font=self.clock, fill=(230, 230, 230), anchor="mm")
-        d.text((cx + 6 * S, top + 31 * S), "16.12", font=self.clock, fill=(230, 230, 230), anchor="mm")
+        mid = top + self.bar // 2 * S
+        d.text((cx - 14 * S, mid), "^", font=self.clock, fill=(200, 200, 200), anchor="mm")
+        if self.bar >= 40:
+            d.text((cx + 6 * S, mid - 7 * S), "12:00", font=self.clock, fill=(230, 230, 230), anchor="mm")
+            d.text((cx + 6 * S, mid + 7 * S), "16.12", font=self.clock, fill=(230, 230, 230), anchor="mm")
+        else:  # a small taskbar shows the time only
+            d.text((cx + 6 * S, mid), "12:00", font=self.clock, fill=(230, 230, 230), anchor="mm")
         return img
 
     def sprite(self, img, clip, i, x, mirror):
@@ -113,7 +117,7 @@ class Scene:
         fw, fh = self.clips["idle"]["w"], len(self.clips["idle"]["frames"][0])
         anchor = (w - fw - c["anchor"]) if mirror else c["anchor"]
         # centred on the taskbar, or standing on the bottom edge of a lower one
-        y0 = SKY + ((BAR - fh) // 2 if BAR >= fh else BAR - fh)
+        y0 = SKY + ((self.bar - fh) // 2 if self.bar >= fh else self.bar - fh)
         px = img.load()
         for cy, row in enumerate(rows):
             for cx in range(w):
@@ -151,7 +155,7 @@ class Scene:
                     f[1] += f[2] * ms / 1000
                     if random.random() < 0.05:
                         f[0] += random.choice((-1, 1))
-                    if f[1] >= SKY + BAR - 1:
+                    if f[1] >= SKY + self.bar - 1:
                         f[:] = [random.uniform(0, self.width), 0, random.uniform(4, 8)]
                     X, Y = int(f[0]) * S, int(f[1]) * S
                     if 0 <= X < img.width - S and 0 <= Y < img.height - S and px[X, Y] in (DESK, BAR_BG):
@@ -245,6 +249,31 @@ def newyear(clips, pal, lang):
     s.play("turn_right_to_left")
     s.play("lie_down")
     s.play("sleep", loops=3)
+    return s
+
+
+def compacting(clips, pal, lang):
+    s = Scene(clips, pal, lang)
+    s.hold("idle", 0, 500)
+    s.play("compacting", loops=3)
+    s.hold("idle", 0, 500)
+    return s
+
+
+def small(clips, pal, lang):
+    """The compact pet on a small (32 px) taskbar: types, waves, walks."""
+    s = Scene(clips, pal, lang, bar=32)
+    s.x = W_CELLS - clips["idle"]["w"] - 54
+    s.hold("idle", 0, 400)
+    s.play("working_intro")
+    s.play("typing", loops=6)
+    s.play("working_outro")
+    s.play("wave", loops=2, bubble="waiting")
+    s.walk_to(s.x - 50, bubble="waiting")
+    s.play("turn_left_to_right")
+    s.walk_to(W_CELLS - clips["idle"]["w"] - 54)
+    s.play("turn_right_to_left")
+    s.play("idle")
     return s
 
 
@@ -426,9 +455,11 @@ def main():
         for name, make in (("hero", hero), ("waiting", waiting), ("attention", attention), ("error", error)):
             make(*default, lang).render(out / f"{name}{suffix}.gif")
         side(*compact, lang).render(out / f"side{suffix}.gif")
+        small(*compact, lang).render(out / f"small{suffix}.gif")
     for name, make in (("working", working), ("multi", multi), ("sleeping", sleeping), ("done", done)):
         make(*default, "en").render(out / f"{name}.gif")
     knocked(*default, "en").render(out / "knocked.gif")
+    compacting(*default, "en").render(out / "compacting.gif")
     newyear(*festive, "en").render(out / "newyear.gif")
 
 

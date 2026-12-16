@@ -687,10 +687,12 @@ impl App {
         self.layout = Some(layout.clone());
         let previous_side = self.placed_side;
 
-        // "Left" exists only with centered icons; otherwise fall back to the right zone.
-        let (zone, placed) = match (self.side, layout.left_zone) {
-            (Side::Left, Some(left)) => (Some(left), Side::Left),
-            _ => (layout.right_zone, Side::Right),
+        // The chosen side; with no room there, the other one ("left" exists only with centered
+        // icons). The pet hides only when neither side has room.
+        let (zone, placed) = match (self.side, layout.left_zone, layout.right_zone) {
+            (Side::Left, Some(left), _) => (Some(left), Side::Left),
+            (_, _, Some(right)) => (Some(right), Side::Right),
+            (_, left, None) => (left, Side::Left),
         };
         // Home, facing and the mirrored drawing follow the zone the pet really is in; on a
         // vertical taskbar it faces the desktop.

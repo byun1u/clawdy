@@ -34,7 +34,8 @@ Public, open source (MIT), unofficial fan project. Read before working:
 - Click → popup list of waiting sessions with "waiting N min"; click a row → focus the **existing**
   window/tab, never open a new one.
 - Windows: pet lives in the taskbar's free area, left or right of the icons (user setting), shifts
-  around Widgets/search/tray; "left" only when icons are centered (`TaskbarAl`). Main monitor only.
+  around Widgets/search/tray; "left" only when icons are centered (`TaskbarAl`); with no room on the chosen side it takes the
+  other one. Main monitor only.
 - macOS: notch placement when the screen has a notch (user can switch), otherwise menu bar.
 - Languages: uk if the system UI language is Ukrainian, else en. Strings live in `shared/i18n/*.json`;
   add every key to both files.

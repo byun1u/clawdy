@@ -62,6 +62,8 @@ Free zones = the gaps between the bounding boxes of all **buttons**, inside the 
 - **Right zone** = from the right edge of the last non-tray button to the left edge of the first tray button.
 - **Left zone** = from the taskbar's left edge (or the right edge of a left-side button such as Widgets)
   to the first button of the centered group. Only when `TaskbarAl` ≠ 0.
+- A zone narrower than 24 px is no room. The pet uses the side the user picked; with no room there,
+  the other side; it hides only when neither has room (so its menu stays reachable while it can).
 
 `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarAl`: 0 = left, 1 or missing = center.
 

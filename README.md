@@ -1,13 +1,13 @@
 # Clawdy
 
 **A tiny pixel pet that lives on your Windows 11 taskbar and shows what Claude is doing.**
-It types while Claude works, waves when Claude has answered, gets its hand slapped when Claude needs your approval, throws confetti when a long task is done, and falls asleep when nothing happens.
+It types while Claude works, waves when Claude has answered, gets its hand slapped when Claude needs your approval, throws confetti when a long task is done, and falls asleep when nothing happens. It fits any taskbar, and it even gets knocked aside when a new app's icon lands on its spot.
 
 [Українською](README.uk.md) · [How it works](docs/PROTOCOL.md) · [Windows](docs/windows.md) · [macOS](docs/macos.md)
 
 [![Windows build](../../actions/workflows/windows.yml/badge.svg)](../../actions/workflows/windows.yml)
 
-> **Status:** Windows works; macOS (menu bar / next to the notch) comes next. Unofficial fan project, not affiliated with or endorsed by Anthropic. "Claude" is a trademark of Anthropic.
+> **Status:** Windows 11 works; the first release is on its way (until then, [build it from source](#build-from-source)). macOS (menu bar / next to the notch) comes next. Unofficial fan project, not affiliated with or endorsed by Anthropic. "Claude" is a trademark of Anthropic.
 
 <p align="center"><img src="docs/media/hero.gif" width="510" alt="Clawdy types on a laptop, puts it away, waves with a 'Waiting for you · 2 chats' bubble and walks along the taskbar"></p>
 
@@ -26,9 +26,8 @@ Clawdy sits in the free space of your taskbar, next to your app icons, and react
 | <img src="docs/media/done.gif" width="255" alt="jump with confetti"> | **A long task (2 min+) is done** | Jumps for joy in a burst of confetti. |
 | <img src="docs/media/error.gif" width="255" alt="looks around confused"> | **A session failed** | Looks around, confused, with an "Error" bubble. |
 | <img src="docs/media/sleeping.gif" width="255" alt="sleeping"> | **Claude is not running, or nothing happened for 10 min** | Lies down and sleeps with a floating *z Z Z*, and wakes up when something starts. |
+| <img src="docs/media/compacting.gif" width="255" alt="squeezes itself"> | **Claude compacts the context** | Squeezes itself, again and again, until it is done. |
 | <img src="docs/media/knocked.gif" width="255" alt="knocked away by a new taskbar icon"> | **You open an app and its icon lands where Clawdy sits** | The new icon knocks it away: it tumbles, lies there for a moment, gets up, shakes the dust off and goes back to what it was doing. |
-
-Clawdy also squeezes itself while Claude compacts the context.
 
 ### Gentle reminders, not nagging
 When Claude waits for you, Clawdy reminds you at **5, 10, 20 and 35 minutes**: a wave and a bubble, then a walk. After that it stops nagging and idles, and at 50 minutes it falls asleep. A permission request reminds you at once, then on the same schedule.
@@ -63,7 +62,7 @@ Click the pet again, or anywhere else, to close it.
 <img src="docs/media/menu-en.png" width="366" align="right" alt="The menu: Position, Pet theme (Default, New Year, Automatic), Language, Start with the system, Quit">
 
 **Right-click** for the menu:
-- **Position:** left or right of your taskbar icons
+- **Position:** left or right of your taskbar icons (above or below them on a side taskbar)
 - **Pet theme:** Default, New Year or Automatic
 - **Language:** Automatic, Українська, English
 - **Start with the system**, **Quit**
@@ -74,18 +73,32 @@ The list, the menu and the bubbles follow Windows' light or dark theme.
 
 ---
 
-## Where it sits
+## Fits any taskbar
 
-- **Windows 11:** left or right of your taskbar icons. Clawdy measures the real free space, so it moves aside for Widgets, search, the system tray and your app icons, and follows when they change. "Left" is available when the icons are centered. Main monitor.
-- **Any taskbar position and size:** bottom, top, left or right, default or small. On a top taskbar the bubbles and the list open below it. On a small or side taskbar Clawdy is a bit smaller (the same pet, drawn at 3/4 size) so it fits. On a side taskbar it stands above or below the icons, faces your desktop, hops up and down instead of walking, and its bubbles open beside the bar. When it needs your approval there, the second Clawdy comes out of your taskbar icons, hops down them and lands right on its head:
+Clawdy lives in the free space of your taskbar, left or right of your icons (you choose; "left" needs centered icons). It measures the real free space, so it moves aside for Widgets, search, the system tray and your app icons, and follows them when they change; if your side fills up, it moves to the other one. Main monitor.
 
-<p align="center"><img src="docs/media/side.gif" width="342" alt="On a side taskbar a second Clawdy comes out from behind an icon, hops down the icons and lands on Clawdy's head with a 'Needs your approval' bubble"></p>
+| Taskbar | What you get |
+|---|---|
+| **Bottom or top**, default size | The full-size pet. On a top taskbar the bubbles and the list open below it. |
+| **Small** ("Show smaller taskbar buttons") | The same pet at 3/4 size, so it fits the 32-px bar. |
+| **Left or right** | The 3/4 pet stands above or below the icons and faces your desktop. It hops up and down instead of walking, jumps higher when a task is done, and its bubbles open beside the bar. |
+| **Higher display scaling** (125–200 %) | The pixels scale up with Windows, staying crisp. |
 
-- **macOS (coming):** next to the notch on MacBooks that have one (you can choose), otherwise in the menu bar.
+<p align="center">
+<img src="docs/media/small.gif" width="510" alt="On a small taskbar the 3/4 Clawdy types, waves with a 'Waiting for you' bubble and walks"><br>
+<em>A small taskbar</em>
+</p>
+
+On a side taskbar, when Claude needs your approval, the second Clawdy comes out from behind your taskbar icons, hops down them one by one and lands right on Clawdy's head. The path follows the icons you actually have.
+
+<p align="center">
+<img src="docs/media/side.gif" width="342" alt="On a side taskbar a second Clawdy comes out from behind an icon, hops down the icons and lands on Clawdy's head with a 'Needs your approval' bubble"><br>
+<em>A side taskbar</em>
+</p>
 
 **Languages:** English and Ukrainian, picked from your system language (anything else: English).
 
-**Light:** native code, no browser engine, nothing else to install (no runtimes, no Python). A ~800 KB app using about 20 MB of RAM and next to no CPU; it redraws only when a frame changes.
+**Light:** native code, no browser engine, nothing else to install (no runtimes, no Python). The app and its hook helper together are about 1 MB; it uses about 20 MB of RAM and next to no CPU, and redraws only when a frame changes.
 
 ---
 
@@ -108,14 +121,29 @@ The list, the menu and the bubbles follow Windows' light or dark theme.
 ## Install
 
 ### Windows 11
+**You need:** Windows 11 and Claude (Claude Code in a terminal or VS Code, and/or Claude Desktop). Nothing else: no runtimes, no Python.
+
 1. Download `Clawdy-Setup-x.y.z.exe` from [Releases](../../releases).
 2. Run it. No admin rights needed (it installs for your user into `%LOCALAPPDATA%\Programs\Clawdy`).
+   Until the builds are code-signed, Windows SmartScreen may say "Windows protected your PC": click **More info → Run anyway**.
 3. Clawdy appears on your taskbar. Start a Claude session and watch it get to work.
 
-Uninstall it from Windows Settings → Apps like any other app.
+Uninstall it from Windows Settings → Apps like any other app: its hooks are removed from `~/.claude/settings.json`, everything else stays.
 
 ### macOS
 Coming after Windows. See [docs/macos.md](docs/macos.md).
+
+---
+
+## Questions
+
+**I don't see the pet.** Is it running? Start **Clawdy** from the Start menu (after **Quit** it stays off until you start it again or sign in with "Start with the system" on). Clawdy lives on the main monitor, in the free room of the taskbar: when the side you picked is full of icons it moves to the other side, and it hides only when there is no room on either.
+
+**Clawdy shows nothing while Claude works.** The hooks may be missing, for example if `~/.claude/settings.json` was replaced. Run `clawdy.exe --install-hooks` from the install folder (or reinstall), then start a new Claude session.
+
+**Can I keep my own hooks?** Yes. Clawdy only adds its own entries (they call `clawdy-hook.exe`) and never touches the rest.
+
+**Does it slow Claude down?** No. The hook helper finishes in about 10 ms, prints nothing and always lets Claude go on.
 
 ---
 
