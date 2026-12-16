@@ -1,4 +1,4 @@
-"""Renders every clip of shared/sprites/clawdy.json to a GIF for review (×3, dark ground).
+"""Renders every clip of shared/sprites/clawdy.json and clawdy-newyear.json to a GIF for review (×3, dark ground).
 
 Usage: python tools/preview_gifs.py <out_dir> [ffmpeg_path]
 New or changed animations are shown to the user as GIFs before they go into the app.
@@ -50,7 +50,11 @@ def main():
     out = Path(sys.argv[1])
     ffmpeg = sys.argv[2] if len(sys.argv) > 2 else "ffmpeg"
     out.mkdir(parents=True, exist_ok=True)
-    atlas = json.loads((ROOT / "shared" / "sprites" / "clawdy.json").read_text(encoding="utf-8"))
+    for prefix, file in (("", "clawdy.json"), ("newyear-", "clawdy-newyear.json")):
+        render(json.loads((ROOT / "shared" / "sprites" / file).read_text(encoding="utf-8")), out, prefix, ffmpeg)
+
+
+def render(atlas, out, prefix, ffmpeg):
     palette = {k: (tuple(int(v[i:i + 2], 16) for i in (1, 3, 5)) if v else None) for k, v in atlas["palette"].items()}
     for name, clip in atlas["clips"].items():
         with tempfile.TemporaryDirectory() as tmp:
@@ -64,7 +68,7 @@ def main():
             subprocess.run(
                 [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-framerate", str(FPS),
                  "-i", str(Path(tmp) / "f%04d.png"), "-vf", "split[a][b];[a]palettegen[p];[b][p]paletteuse",
-                 "-loop", "0", str(out / f"{name}.gif")],
+                 "-loop", "0", str(out / f"{prefix}{name}.gif")],
                 check=True,
             )
         print(out / f"{name}.gif")

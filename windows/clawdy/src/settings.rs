@@ -26,15 +26,39 @@ pub enum Language {
     En,
 }
 
+/// The pet's look. `Auto` = New Year from 15 December to 15 January, Default otherwise.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PetTheme {
+    Default,
+    NewYear,
+    Auto,
+}
+
+impl PetTheme {
+    /// Whether the New Year look is in effect today.
+    pub fn is_new_year(self) -> bool {
+        match self {
+            PetTheme::Default => false,
+            PetTheme::NewYear => true,
+            PetTheme::Auto => {
+                let mut t: windows_sys::Win32::Foundation::SYSTEMTIME = unsafe { std::mem::zeroed() };
+                unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t) };
+                (t.wMonth == 12 && t.wDay >= 15) || (t.wMonth == 1 && t.wDay <= 15)
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Settings {
     pub side: Side,
     pub language: Language,
+    pub theme: PetTheme,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { side: Side::Right, language: Language::Auto }
+        Settings { side: Side::Right, language: Language::Auto, theme: PetTheme::Auto }
     }
 }
 
@@ -53,6 +77,11 @@ impl Settings {
             Some("en") => Language::En,
             _ => Language::Auto,
         };
+        s.theme = match v.get("theme").and_then(Value::as_str) {
+            Some("default") => PetTheme::Default,
+            Some("newyear") => PetTheme::NewYear,
+            _ => PetTheme::Auto,
+        };
         s
     }
 
@@ -60,6 +89,7 @@ impl Settings {
         json!({
             "side": match self.side { Side::Left => "left", Side::Right => "right" },
             "language": match self.language { Language::Auto => "auto", Language::Uk => "uk", Language::En => "en" },
+            "theme": match self.theme { PetTheme::Default => "default", PetTheme::NewYear => "newyear", PetTheme::Auto => "auto" },
         })
     }
 
@@ -127,7 +157,7 @@ mod tests {
 
     #[test]
     fn json_round_trip_and_defaults() {
-        let s = Settings { side: Side::Left, language: Language::Uk };
+        let s = Settings { side: Side::Left, language: Language::Uk, theme: PetTheme::NewYear };
         assert_eq!(Settings::from_json(&s.to_json()), s);
         assert_eq!(Settings::from_json(&json!({})), Settings::default());
         assert_eq!(Settings::from_json(&json!({"side": "nonsense"})).side, Side::Right);

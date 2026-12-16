@@ -152,7 +152,16 @@ Modifiers:
 - **locked screen**: everything paused; re-evaluated on unlock.
 - Bubble: 8 s.
 
-### 5.4 Transitions (always played to the end, ≤ ~1 s)
+### 5.4 Pet themes
+Setting: **Default**, **New Year** or **Automatic** (New Year from 15 December to 15 January).
+New Year uses its own atlas with the same clips, each dressed in a knitted beanie and a red-green
+striped scarf, plus:
+- `hat_fall`: in the idle state only, every 3–6 min (random): the beanie slides off, the pet looks
+  at it, squats and puts it back on (~2.4 s).
+- snow: a few white pixels slowly falling around the pet while idle or sleeping (drawn by the app).
+- in `done` the beanie flies up with the jump; in `error` it is askew; asleep it covers the eyes.
+
+### 5.5 Transitions (always played to the end, ≤ ~1 s)
 
 | From → to | Played in between |
 |---|---|

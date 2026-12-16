@@ -8,6 +8,7 @@ use serde_json::Value;
 use crate::behavior::{Base, Phase};
 
 const ATLAS: &str = include_str!("../../../shared/sprites/clawdy.json");
+const ATLAS_NEW_YEAR: &str = include_str!("../../../shared/sprites/clawdy-newyear.json");
 /// The pet's own frame (wide clips have an `anchor` for where this frame sits inside them).
 pub const PET_W: i32 = 52;
 pub const PET_H: i32 = 38;
@@ -49,8 +50,9 @@ fn decode(rle: &str, w: usize) -> Vec<u8> {
 }
 
 impl Atlas {
-    pub fn load() -> Atlas {
-        let v: Value = serde_json::from_str(ATLAS).expect("sprite atlas is valid JSON");
+    pub fn load(new_year: bool) -> Atlas {
+        let v: Value = serde_json::from_str(if new_year { ATLAS_NEW_YEAR } else { ATLAS })
+            .expect("sprite atlas is valid JSON");
         let mut colors = [0u32; 128];
         if let Some(p) = v.get("palette").and_then(Value::as_object) {
             for (k, c) in p {
@@ -129,6 +131,8 @@ pub enum Shot {
     Error,
     Wave,
     Scene,
+    /// New Year theme: the beanie falls off and is put back on (idle only).
+    HatFall,
 }
 
 impl Shot {
@@ -138,6 +142,7 @@ impl Shot {
             Shot::Error => "error",
             Shot::Wave => "wave",
             Shot::Scene => "attention_scene",
+            Shot::HatFall => "hat_fall",
         }
     }
 }
@@ -385,7 +390,7 @@ mod tests {
 
     #[test]
     fn atlas_has_every_clip_with_matching_sizes() {
-        let a = Atlas::load();
+        let a = Atlas::load(false);
         for name in [
             "idle", "walk", "turn_left_to_right", "turn_right_to_left", "wave", "lie_down", "sleep",
             "wake_up", "done", "error", "compacting", "typing", "working_intro", "working_outro",
@@ -399,11 +404,14 @@ mod tests {
             }
         }
         assert_eq!(a.clip("attention_scene").anchor, 60);
+        let ny = Atlas::load(true);
+        assert!(!ny.clip("hat_fall").frames.is_empty());
+        assert_eq!(ny.clip("typing").frames.len(), a.clip("typing").frames.len());
     }
 
     #[test]
     fn wakes_up_then_pulls_the_laptop_out_to_type() {
-        let a = Atlas::load();
+        let a = Atlas::load(false);
         let mut p = Player::new(false);
         p.x = 300;
         let seen = run(&mut p, &a, Base::Working { sessions: 1 }, 0, 3_000);
@@ -412,7 +420,7 @@ mod tests {
 
     #[test]
     fn done_puts_the_laptop_away_first_and_sleep_lies_down() {
-        let a = Atlas::load();
+        let a = Atlas::load(false);
         let mut p = Player::new(false);
         p.x = 300;
         run(&mut p, &a, Base::Working { sessions: 1 }, 0, 3_000);
@@ -423,7 +431,7 @@ mod tests {
 
     #[test]
     fn permission_from_typing_goes_straight_to_the_scene_and_back_to_typing() {
-        let a = Atlas::load();
+        let a = Atlas::load(false);
         let mut p = Player::new(false);
         p.x = 300;
         run(&mut p, &a, Base::Working { sessions: 1 }, 0, 3_000);
@@ -436,7 +444,7 @@ mod tests {
 
     #[test]
     fn roams_turns_at_the_edge_and_walks_home() {
-        let a = Atlas::load();
+        let a = Atlas::load(false);
         let mut p = Player::new(false);
         p.x = 300;
         run(&mut p, &a, Base::Idle, 0, 1_000);

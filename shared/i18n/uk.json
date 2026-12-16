@@ -36,5 +36,9 @@
   "bubble.error": "Помилка",
   "bubble.return": "Чекаю на тебе {duration} · чатів: {count}",
   "list.attention_for": "потрібен дозвіл {duration}",
-  "list.error": "помилка"
+  "list.error": "помилка",
+  "settings.theme": "Тема маскота",
+  "settings.theme.default": "Стандартна",
+  "settings.theme.newyear": "Новорічна",
+  "settings.theme.auto": "Автоматично (новорічна в сезон)"
 }

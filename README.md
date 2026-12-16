@@ -25,6 +25,8 @@ Clawdy sits in the free space of your taskbar, next to your app icons, and react
 | Several sessions work at once | types faster (1–5 sessions) | |
 | Claude is compacting the context | squeezes itself | |
 
+**New Year theme** (Automatic from 15 December to 15 January, or pick it in the menu): a knitted beanie and a red-green scarf on every animation, snow while it idles or sleeps, and now and then the beanie falls off and is put back on. <!-- MEDIA: docs/media/newyear.gif -->
+
 ### Click it
 A small window opens above the pet with every session that waits for you and how long it has waited:
 
@@ -42,6 +44,9 @@ Click a row and Clawdy brings that session's **existing** window to the front: t
 ### Where it sits
 - **Windows 11:** to the **left** or the **right** of your taskbar icons (Settings). It measures the real free space, so it moves aside for Widgets, search, the system tray and your app icons, and follows when they change. "Left" is available only when the icons are centered. Main monitor only.
 - **macOS:** next to the **notch** (MacBooks with a notch, you can choose) or in the **menu bar**.
+
+### Right-click menu
+Position (left / right of the icons), pet theme (Default / New Year / Automatic), language, start with Windows, quit. The menu, the list and the bubbles follow the system's light or dark theme.
 
 ### Languages
 English and Ukrainian, picked from your system language (any other language → English).

@@ -15,6 +15,7 @@ mod gfx;
 mod hooks_install;
 mod i18n;
 mod ipc;
+mod menu;
 mod popup;
 mod procs;
 mod sessions;
@@ -34,7 +35,7 @@ use i18n::I18n;
 use anim::{Atlas, Bounds, PET_H, PET_W, Player, Shot};
 use behavior::{Base, Brain, Reminder, World};
 use sessions::{Event, OneShot, SessionState, Store};
-use settings::{Language, Settings, Side};
+use settings::{Language, PetTheme, Settings, Side};
 use taskbar::{Layout, Rect, Span, wide};
 use windows_sys::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
@@ -54,6 +55,10 @@ const WM_APP_EVENT: u32 = WM_APP + 4;
 const WM_APP_PROCS: u32 = WM_APP + 5;
 const WM_APP_MENU: u32 = WM_APP + 6;
 const WM_APP_DESKTOP_SEEN: u32 = WM_APP + 7;
+const WM_APP_MENU_CMD: u32 = WM_APP + 8;
+const ID_THEME_DEFAULT: usize = 120;
+const ID_THEME_NEWYEAR: usize = 121;
+const ID_THEME_AUTO: usize = 122;
 const ID_SIDE_LEFT: usize = 101;
 const ID_SIDE_RIGHT: usize = 102;
 const ID_AUTOSTART: usize = 103;
@@ -106,6 +111,12 @@ struct App {
     paused: bool,
     /// Put the pet at its home position at the next tick (start, side change).
     relocate: bool,
+    /// The New Year look is in effect (beanie, scarf, snow, the hat falling off).
+    new_year: bool,
+    next_hat_fall: u64,
+    /// Snowflakes: x, y (pixels in the pet window), fall speed (px/s).
+    snow: Vec<(f32, f32, f32)>,
+    snow_at: u64,
 }
 
 thread_local! {
@@ -154,11 +165,12 @@ fn main() {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
     let hinstance = unsafe { GetModuleHandleW(null()) };
-    let classes: [(&str, WNDPROC, *const u16); 4] = [
+    let classes: [(&str, WNDPROC, *const u16); 5] = [
         ("ClawdyController", Some(controller_proc), null()),
         ("ClawdyPet", Some(pet_proc), IDC_HAND),
         (bubble::CLASS, Some(bubble_proc), IDC_HAND),
         (popup::CLASS, Some(popup::proc), IDC_HAND),
+        (menu::CLASS, Some(menu::proc), IDC_HAND),
     ];
     let names: Vec<Vec<u16>> = classes.iter().map(|(n, _, _)| wide(n)).collect();
     for ((_, proc, cursor), name) in classes.iter().zip(&names) {
@@ -205,7 +217,7 @@ fn main() {
             claude_running: procs::snapshot().claude_running,
             i18n: Rc::new(I18n::load(settings.language)),
             bubble: Bubble::new(),
-            atlas: Atlas::load(),
+            atlas: Atlas::load(settings.theme.is_new_year()),
             player: Player::new(side == Side::Left),
             brain: Brain::default(),
             last_base: None,
@@ -215,6 +227,10 @@ fn main() {
             bubble_until: 0,
             paused: false,
             relocate: true,
+            new_year: settings.theme.is_new_year(),
+            next_hat_fall: now_ms() + 180_000,
+            snow: Vec::new(),
+            snow_at: 0,
         })
     });
 
@@ -398,6 +414,7 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                     app.last_activity = now_ms(); // Claude was just started: wake up
                 }
                 app.claude_running = snap.claude_running;
+                app.refresh_theme(); // "Automatic" switches on 15 December and 16 January
                 app.store.retain_alive(|pid| snap.pids.contains(&pid));
             });
             0
@@ -444,6 +461,23 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
         WM_APP_MENU => {
             show_menu(hwnd);
             0
+        }
+        WM_APP_MENU_CMD => {
+            handle_menu(hwnd, wp);
+            0
+        }
+        WM_SETTINGCHANGE => {
+            // Light/dark switch: bubbles re-render in the new theme (the list and the menu read
+            // the theme every time they open).
+            let name = if lp == 0 { String::new() } else { unsafe { wstr(lp as *const u16) } };
+            if name == "ImmersiveColorSet" {
+                with_app(|app| {
+                    if let Some(b) = app.bubble.as_mut() {
+                        b.hide();
+                    }
+                });
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
         }
         WM_APP_PET_GONE => {
             // Explorer restarted (our child window died with the old taskbar) or a re-embed.
@@ -575,6 +609,56 @@ impl App {
         Some(Bounds { min_x: 0, max_x, home, scale })
     }
 
+    /// Moves the snowflakes (New Year, idle and sleeping); returns true when the frame changed.
+    fn step_snow(&mut self, now: u64, snowing: bool) -> bool {
+        if !snowing {
+            let had = !self.snow.is_empty();
+            self.snow.clear();
+            return had;
+        }
+        if now < self.snow_at + 60 {
+            return false;
+        }
+        let dt = if self.snow_at == 0 { 0.0 } else { (now - self.snow_at) as f32 / 1000.0 };
+        self.snow_at = now;
+        let Some(pet) = self.pet.as_ref() else { return false };
+        let Some(surface) = pet.surface.as_ref() else { return false };
+        let (w, h) = (surface.w as f32, surface.h as f32);
+        let mut seed = now as u32 ^ 0x9E37_79B9;
+        let mut rnd = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed % 10_000) as f32 / 10_000.0
+        };
+        let want = ((w / 45.0) as usize).clamp(4, 14);
+        while self.snow.len() < want {
+            self.snow.push((rnd() * w, rnd() * h, 3.0 + rnd() * 4.0));
+        }
+        for f in self.snow.iter_mut() {
+            f.1 += f.2 * dt * pet.scale as f32;
+            if rnd() < 0.04 {
+                f.0 += if rnd() < 0.5 { -1.0 } else { 1.0 };
+            }
+            if f.1 >= h - 1.0 {
+                *f = (rnd() * w, 0.0, 3.0 + rnd() * 4.0);
+            }
+        }
+        true
+    }
+
+    /// Re-reads the effective pet theme ("Automatic" depends on the date) and swaps the atlas.
+    fn refresh_theme(&mut self) {
+        let ny = self.settings.theme.is_new_year();
+        if ny != self.new_year {
+            self.new_year = ny;
+            self.atlas = Atlas::load(ny);
+            if let Some(pet) = self.pet.as_mut() {
+                pet.last = None;
+            }
+        }
+    }
+
     fn waiting_text(&self, count: usize) -> String {
         if count > 1 {
             self.i18n.f("bubble.waiting.many", &[("count", count.to_string())])
@@ -634,6 +718,15 @@ impl App {
             self.show_bubble(text, now);
         }
 
+        if self.new_year && base == Base::Idle && now >= self.next_hat_fall {
+            self.player.request(Shot::HatFall);
+            // next time in 3-6 minutes
+            self.next_hat_fall = now + 180_000 + (now.wrapping_mul(2654435761) % 180_000);
+        }
+        let snowing = self.new_year
+            && matches!(base, Base::Idle | Base::Sleep | Base::Waiting(behavior::Phase::Sleep) | Base::Attention(behavior::Phase::Sleep));
+        let snow_moved = self.step_snow(now, snowing);
+
         let Some(b) = self.bounds() else { return };
         if self.relocate {
             self.player.x = b.home;
@@ -642,8 +735,8 @@ impl App {
         self.player.x = self.player.x.clamp(b.min_x, b.max_x);
         let changed = self.player.tick(now, base, &self.atlas, &b);
         let Some(pet) = self.pet.as_mut() else { return };
-        if changed || pet.last.is_none() {
-            pet.render(&self.atlas, &self.player);
+        if changed || snow_moved || pet.last.is_none() {
+            pet.render(&self.atlas, &self.player, &self.snow);
         }
 
         let (tip_x, tip_y) = pet.head_screen_pos(self.player.x);
@@ -778,9 +871,9 @@ impl Pet {
         (self.origin_x + x + PET_W * self.scale / 2, self.taskbar_top - 2)
     }
 
-    fn render(&mut self, atlas: &Atlas, p: &Player) {
+    fn render(&mut self, atlas: &Atlas, p: &Player, snow: &[(f32, f32, f32)]) {
         let key = (p.clip, p.frame, p.x, p.mirrored());
-        if self.last == Some(key) {
+        if self.last == Some(key) && snow.is_empty() {
             return; // nothing changed: no redraw
         }
         let Some(s) = self.surface.as_ref() else { return };
@@ -788,6 +881,20 @@ impl Pet {
         buf.fill(0);
         let y = (s.h - PET_H * self.scale) / 2;
         atlas.draw(buf, s.w as usize, p.clip, p.frame, p.x, y, self.scale, p.mirrored());
+        for &(fx, fy, _) in snow {
+            let (x0, y0) = (fx as i32, fy as i32);
+            for dy in 0..self.scale {
+                for dx in 0..self.scale {
+                    let (x, y) = (x0 + dx, y0 + dy);
+                    if x >= 0 && y >= 0 && x < s.w && y < s.h {
+                        let i = (y * s.w + x) as usize;
+                        if buf[i] == 0 {
+                            buf[i] = 0xFFF2_F2F2;
+                        }
+                    }
+                }
+            }
+        }
 
         let size = SIZE { cx: s.w, cy: s.h };
         let src = POINT { x: 0, y: 0 };
@@ -826,70 +933,61 @@ fn notifications_allowed() -> bool {
     hr != 0 || state == QUNS_ACCEPTS_NOTIFICATIONS
 }
 
-/// The right-click menu. Built from a snapshot of the state and shown without holding the APP
-/// borrow: TrackPopupMenu runs a modal loop that keeps dispatching our timer messages.
+/// Reads a NUL-terminated UTF-16 string.
+unsafe fn wstr(p: *const u16) -> String {
+    let mut n = 0;
+    while unsafe { *p.add(n) } != 0 && n < 256 {
+        n += 1;
+    }
+    String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, n) })
+}
+
+/// The right-click menu (own window in the system theme, see menu.rs).
 fn show_menu(controller: HWND) {
-    let mut snapshot = None;
+    let mut items = None;
+    let mut scale = 1.0;
     with_app(|app| {
         let left_ok = app.layout.is_none_or(|l| l.centered);
-        snapshot = Some((app.settings, left_ok, app.i18n.clone()));
-    });
-    let Some((settings, left_ok, i18n)) = snapshot else { return };
-    let autostart = settings::autostart_enabled();
-
-    let item = |menu: HMENU, id: usize, text: &str, checked: bool, enabled: bool| {
-        let w = wide(text);
-        let mut flags = MF_STRING;
-        if checked {
-            flags |= MF_CHECKED;
-        }
-        if !enabled {
-            flags |= MF_GRAYED;
-        }
-        unsafe { AppendMenuW(menu, flags, id, w.as_ptr()) };
-    };
-    let cmd = unsafe {
-        let menu = CreatePopupMenu();
-        let lang = CreatePopupMenu();
+        let st = app.settings;
+        let i = &app.i18n;
+        let choice = |id, text: String, checked, enabled| menu::Item::Choice { id, text, checked, enabled };
         let left_text = if left_ok {
-            i18n.t("settings.side.left")
+            i.t("settings.side.left")
         } else {
-            format!("{} ({})", i18n.t("settings.side.left"), i18n.t("settings.side.left_unavailable"))
+            format!("{} ({})", i.t("settings.side.left"), i.t("settings.side.left_unavailable"))
         };
-        item(menu, ID_SIDE_LEFT, &left_text, settings.side == Side::Left, left_ok);
-        item(menu, ID_SIDE_RIGHT, &i18n.t("settings.side.right"), settings.side == Side::Right, true);
-        AppendMenuW(menu, MF_SEPARATOR, 0, null());
-        item(menu, ID_AUTOSTART, &i18n.t("settings.autostart"), autostart, true);
-        item(lang, ID_LANG_AUTO, &i18n.t("settings.language.auto"), settings.language == Language::Auto, true);
-        item(lang, ID_LANG_UK, &i18n.t("settings.language.uk"), settings.language == Language::Uk, true);
-        item(lang, ID_LANG_EN, &i18n.t("settings.language.en"), settings.language == Language::En, true);
-        let lang_title = wide(&i18n.t("settings.language"));
-        AppendMenuW(menu, MF_POPUP, lang as usize, lang_title.as_ptr());
-        AppendMenuW(menu, MF_SEPARATOR, 0, null());
-        item(menu, ID_QUIT, &i18n.t("menu.quit"), false, true);
+        items = Some(vec![
+            menu::Item::Header(i.t("settings.side")),
+            choice(ID_SIDE_LEFT, left_text, st.side == Side::Left, left_ok),
+            choice(ID_SIDE_RIGHT, i.t("settings.side.right"), st.side == Side::Right, true),
+            menu::Item::Separator,
+            menu::Item::Header(i.t("settings.theme")),
+            choice(ID_THEME_DEFAULT, i.t("settings.theme.default"), st.theme == PetTheme::Default, true),
+            choice(ID_THEME_NEWYEAR, i.t("settings.theme.newyear"), st.theme == PetTheme::NewYear, true),
+            choice(ID_THEME_AUTO, i.t("settings.theme.auto"), st.theme == PetTheme::Auto, true),
+            menu::Item::Separator,
+            menu::Item::Header(i.t("settings.language")),
+            choice(ID_LANG_AUTO, i.t("settings.language.auto"), st.language == Language::Auto, true),
+            choice(ID_LANG_UK, i.t("settings.language.uk"), st.language == Language::Uk, true),
+            choice(ID_LANG_EN, i.t("settings.language.en"), st.language == Language::En, true),
+            menu::Item::Separator,
+            choice(ID_AUTOSTART, i.t("settings.autostart"), settings::autostart_enabled(), true),
+            choice(ID_QUIT, i.t("menu.quit"), false, true),
+        ]);
+        scale = app.scale();
+    });
+    let Some(items) = items else { return };
+    let mut pt = POINT { x: 0, y: 0 };
+    unsafe { GetCursorPos(&mut pt) };
+    menu::open(items, pt.x, pt.y, scale, controller, WM_APP_MENU_CMD);
+}
 
-        let mut pt = POINT { x: 0, y: 0 };
-        GetCursorPos(&mut pt);
-        SetForegroundWindow(controller);
-        let cmd = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_NONOTIFY | TPM_BOTTOMALIGN | TPM_RIGHTALIGN,
-            pt.x,
-            pt.y,
-            0,
-            controller,
-            null(),
-        );
-        PostMessageW(controller, WM_NULL, 0, 0);
-        DestroyMenu(menu); // also destroys the language submenu
-        cmd as usize
-    };
-
+fn handle_menu(controller: HWND, cmd: usize) {
     match cmd {
         ID_QUIT => unsafe {
             PostMessageW(controller, WM_CLOSE, 0, 0);
         },
-        ID_AUTOSTART => settings::set_autostart(!autostart),
+        ID_AUTOSTART => settings::set_autostart(!settings::autostart_enabled()),
         ID_SIDE_LEFT | ID_SIDE_RIGHT => with_app(|app| {
             let side = if cmd == ID_SIDE_LEFT { Side::Left } else { Side::Right };
             app.settings.side = side;
@@ -901,6 +999,15 @@ fn show_menu(controller: HWND) {
             if let Some(pet) = app.pet.as_mut() {
                 pet.surface = None;
             }
+        }),
+        ID_THEME_DEFAULT | ID_THEME_NEWYEAR | ID_THEME_AUTO => with_app(|app| {
+            app.settings.theme = match cmd {
+                ID_THEME_DEFAULT => PetTheme::Default,
+                ID_THEME_NEWYEAR => PetTheme::NewYear,
+                _ => PetTheme::Auto,
+            };
+            app.settings.save();
+            app.refresh_theme();
         }),
         ID_LANG_AUTO | ID_LANG_UK | ID_LANG_EN => with_app(|app| {
             app.settings.language = match cmd {

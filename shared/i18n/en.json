@@ -36,5 +36,9 @@
   "bubble.error": "Error",
   "bubble.return": "Waiting for you {duration} · {count} chats",
   "list.attention_for": "needs approval {duration}",
-  "list.error": "error"
+  "list.error": "error",
+  "settings.theme": "Pet theme",
+  "settings.theme.default": "Default",
+  "settings.theme.newyear": "New Year",
+  "settings.theme.auto": "Automatic (New Year in season)"
 }

@@ -21,6 +21,10 @@ Public, open source (MIT), unofficial fan project. Read before working:
 - Sprites live in `shared/sprites/clawdy.json` (approved by the user, frame by frame). Canvas 52×38 at
   1 px per cell; the needs-permission scene is 112×38. Extra colours allowed only for confetti
   (`#E5484D #F5C04A #46A758 #3E8BE6 #8E4EC6 #E5649B`).
+- Pet themes: Default and New Year (`shared/sprites/clawdy-newyear.json`: knitted beanie, red-green
+  scarf on the body only, `hat_fall` clip, runtime snow). Extra colours only for it:
+  `#D63B3B #A82A2A #F2F2F2 #2E8B57`. Automatic = New Year from 15 Dec to 15 Jan.
+- Menu, list and bubble are our own windows in the system light/dark theme (no Win32 menus).
 - Click → popup list of waiting sessions with "waiting N min"; click a row → focus the **existing**
   window/tab, never open a new one.
 - Windows: pet lives in the taskbar's free area, left or right of the icons (user setting), shifts
