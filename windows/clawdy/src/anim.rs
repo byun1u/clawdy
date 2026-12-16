@@ -2,6 +2,7 @@
 //! into clips, with the transitions of docs/PROTOCOL.md §5.6.
 
 use std::collections::{HashMap, VecDeque};
+use std::rc::Rc;
 
 use serde_json::Value;
 
@@ -296,8 +297,9 @@ pub struct Bounds {
     pub scale: i32,
     /// The taskbar is vertical: positions are along y; hops instead of walking.
     pub vertical: bool,
-    /// Centres of the taskbar icons along the taskbar, in the same coordinates as positions.
-    pub icons: Vec<i32>,
+    /// Centres of the taskbar icons along the taskbar, in the same coordinates as positions
+    /// (shared: the bounds are rebuilt every tick).
+    pub icons: Rc<[i32]>,
     /// Half the size of a taskbar icon's picture.
     pub glyph: i32,
 }
@@ -872,7 +874,7 @@ mod tests {
             home: 300,
             scale: 1,
             vertical: true,
-            icons: vec![40, 84, 128],
+            icons: vec![40, 84, 128].into(),
             glyph: 12,
         };
         let mut p = Player::new(true);
@@ -905,7 +907,7 @@ mod tests {
             home: 300,
             scale: 1,
             vertical: true,
-            icons: vec![40, 84, 128],
+            icons: vec![40, 84, 128].into(),
             glyph: 12,
         };
         let mut p = Player::new(true);
@@ -922,7 +924,7 @@ mod tests {
         }
         assert!(p.guest.is_some());
         b.vertical = false;
-        b.icons.clear();
+        b.icons = Rc::from([]);
         p.tick(t, Base::Attention(Phase::Guard), &a, &b);
         assert_eq!(p.guest, None);
         assert!((0..=300).contains(&p.draw_pos(&a)));

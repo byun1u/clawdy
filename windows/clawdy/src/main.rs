@@ -130,6 +130,9 @@ struct App {
     /// The compact pet (small and side taskbars), see `pet_size`.
     compact: bool,
     guest: Option<GuestWin>,
+    /// Centres of the taskbar icons along the taskbar, relative to the pet's window (see
+    /// `Bounds::icons`); updated with the layout.
+    icons: Rc<[i32]>,
     next_hat_fall: u64,
     /// Snowflakes: x, y (pixels in the pet window), fall speed (px/s).
     snow: Vec<(f32, f32, f32)>,
@@ -261,6 +264,7 @@ fn main() {
             new_year: settings.theme.is_new_year(),
             compact: false,
             guest: None,
+            icons: Rc::from([]),
             next_hat_fall: now_ms() + 180_000,
             snow: Vec::new(),
             snow_at: 0,
@@ -778,6 +782,11 @@ impl App {
             }
         }
         pet.place(zone, layout.taskbar, layout.edge, scale);
+        self.icons = layout
+            .icons
+            .iter()
+            .map(|i| (i.left + i.right) / 2 - zone.left)
+            .collect();
     }
 
     /// Removes the second pet's window (the pet window went away or the scene was dropped).
@@ -809,12 +818,7 @@ impl App {
             // A vertical taskbar: positions run down the zone; it stands at the bottom of it and
             // hops up and down. The taskbar icons are where the second pet comes from.
             let max = (surface.h - self.atlas.fh * scale).max(0);
-            let icons = self.layout.as_ref().map_or(vec![], |l| {
-                l.icons
-                    .iter()
-                    .map(|i| (i.left + i.right) / 2 - pet.zone.left)
-                    .collect()
-            });
+            let icons = self.icons.clone();
             return Some(Bounds {
                 min_x: 0,
                 max_x: max,

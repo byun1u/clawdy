@@ -229,7 +229,7 @@ mod tests {
             home: 400,
             scale: 1,
             vertical: true,
-            icons,
+            icons: icons.into(),
             glyph: 12,
         }
     }

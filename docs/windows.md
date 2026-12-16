@@ -99,7 +99,7 @@ Auto-hide: `SHAppBarMessage(ABM_SETSTATE, ABS_AUTOHIDE)` is accepted, but in aut
 never slid away (synthetic mouse moves do not trigger it): verify by hand.
 
 Re-layout triggers: `TaskbarCreated` (Explorer restart, re-embed), `WM_SETTINGCHANGE`, `WM_DISPLAYCHANGE`,
-`WM_DPICHANGED`, taskbar button changes (PoC: polling every 2 s; next: UIA structure-changed events).
+`WM_DPICHANGED`, taskbar button changes (polled every 1.5 s; UIA structure-changed events would be quicker).
 
 ## PoC 1 result (2026-12-16)
 - The pet window embeds as a child of `Shell_TrayWnd` (`GetParent` confirms) and draws with per-pixel
