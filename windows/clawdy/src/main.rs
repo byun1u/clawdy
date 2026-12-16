@@ -532,18 +532,20 @@ impl App {
         let Some(pet) = self.pet.as_mut() else { return };
 
         let standing = if tick % 40 < 2 { Frame::Blink } else { Frame::Stand };
+        let walk = if (tick / 2) % 2 == 0 { Frame::WalkA } else { Frame::WalkB };
         let mut bubble_text = None;
+        let mut walking = false;
         let frame = match mascot {
+            // Not at home yet: walk back first, then settle into the state's animation.
+            Mascot::Sleeping | Mascot::Idle | Mascot::Working if pet.go_home() => {
+                walking = true;
+                walk
+            }
             Mascot::Sleeping => {
-                pet.go_home();
                 if (tick / 10) % 2 == 0 { Frame::SleepA } else { Frame::SleepB }
             }
-            Mascot::Idle => {
-                pet.go_home();
-                standing
-            }
+            Mascot::Idle => standing,
             Mascot::Working => {
-                pet.go_home();
                 if (tick / 2) % 2 == 0 { Frame::TypeA } else { Frame::TypeB }
             }
             Mascot::Waiting { since } | Mascot::Attention { since } => {
@@ -560,13 +562,15 @@ impl App {
                     if (tick / 4) % 2 == 0 { Frame::Wave } else { Frame::Stand }
                 } else if r.walking {
                     pet.walk_step();
-                    if (tick / 2) % 2 == 0 { Frame::WalkA } else { Frame::WalkB }
+                    walking = true;
+                    walk
                 } else {
                     standing
                 }
             }
         };
-        pet.render(frame);
+        // Only a walking pet turns to face where it goes; every other pose faces left.
+        pet.render(frame, walking && pet.dir > 0);
 
         let (tip_x, tip_y) = pet.head_screen_pos();
         if let Some(bubble) = self.bubble.as_mut() {
@@ -728,19 +732,22 @@ impl Pet {
         }
     }
 
-    /// Walks back home at walking speed instead of jumping.
-    fn go_home(&mut self) {
-        let step = self.scale.max(1) * 2;
+    /// One step back home at walking speed. Returns false once it is home.
+    fn go_home(&mut self) -> bool {
+        if self.x == self.home {
+            return false;
+        }
+        let step = self.scale.max(1);
         if (self.x - self.home).abs() <= step {
             self.x = self.home;
         } else {
             self.dir = (self.home - self.x).signum();
             self.x += self.dir * step;
         }
+        true
     }
 
-    fn render(&mut self, frame: Frame) {
-        let flip = self.dir > 0;
+    fn render(&mut self, frame: Frame, flip: bool) {
         if self.last == Some((frame, self.x, flip)) {
             return; // nothing changed: no redraw
         }
