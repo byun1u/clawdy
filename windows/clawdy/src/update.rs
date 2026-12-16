@@ -17,6 +17,8 @@ use crate::taskbar::wide;
 
 const API_HOST: &str = "api.github.com";
 const LATEST: &str = "/repos/byun1u/clawdy/releases/latest";
+/// Installers are only taken from this project's own releases.
+const DOWNLOADS: &str = "https://github.com/byun1u/clawdy/releases/download/";
 /// This app's version (the release tag without the `v`; CI keeps them equal).
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 /// Largest response read: the release JSON, or the installer.
@@ -28,7 +30,7 @@ pub struct Release {
     pub version: String,
     url: String,
     size: u64,
-    sha256: Option<[u8; 32]>,
+    sha256: [u8; 32],
 }
 
 /// `1.2.3` or `v1.2.3`; anything else (pre-release suffixes too) is not a version.
@@ -70,14 +72,19 @@ fn from_json(v: &Value, current: &str) -> Option<Release> {
         .as_array()?
         .iter()
         .find(|a| a.get("name").and_then(Value::as_str) == Some(name.as_str()))?;
+    let url = asset.get("browser_download_url")?.as_str()?;
+    if !url.starts_with(DOWNLOADS) {
+        return None; // not from this project's releases
+    }
     Some(Release {
-        url: asset.get("browser_download_url")?.as_str()?.to_string(),
+        url: url.to_string(),
         size: asset.get("size")?.as_u64()?,
+        // GitHub publishes the SHA-256 of every release asset: without it, no update
         sha256: asset
             .get("digest")
             .and_then(Value::as_str)
             .and_then(|d| d.strip_prefix("sha256:"))
-            .and_then(hex32),
+            .and_then(hex32)?,
         version,
     })
 }
@@ -102,13 +109,26 @@ pub fn download(r: &Release) -> Result<PathBuf, String> {
     if bytes.len() as u64 != r.size {
         return Err(format!("size {} instead of {}", bytes.len(), r.size));
     }
-    if let Some(want) = r.sha256
-        && sha256(&bytes) != Some(want)
-    {
+    if sha256(&bytes) != Some(r.sha256) {
         return Err("SHA-256 does not match".into());
     }
-    let file = std::env::temp_dir().join(format!("Clawdy-Setup-{}.exe", r.version));
-    std::fs::write(&file, &bytes).map_err(|e| format!("{}: {e}", file.display()))?;
+    // a folder of its own for this download, created now (not a file someone could have put
+    // in place beforehand)
+    let dir = std::env::temp_dir().join(format!(
+        "clawdy-update-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis())
+    ));
+    std::fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let file = dir.join(format!("Clawdy-Setup-{}.exe", r.version));
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&file)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, &bytes))
+        .map_err(|e| format!("{}: {e}", file.display()))?;
     Ok(file)
 }
 
@@ -293,7 +313,7 @@ mod tests {
         assert_eq!(r.version, "0.2.0");
         assert_eq!(r.size, 2335843);
         assert!(r.url.ends_with("/v0.2.0/Clawdy-Setup-0.2.0.exe"));
-        assert_eq!(r.sha256.unwrap()[0], 0x9f);
+        assert_eq!(r.sha256[0], 0x9f);
     }
 
     #[test]
@@ -302,6 +322,17 @@ mod tests {
         assert_eq!(from_json(&same, "0.1.0"), None);
         let no_installer = release_json("v0.2.0", "clawdy.zip");
         assert_eq!(from_json(&no_installer, "0.1.0"), None);
+    }
+
+    #[test]
+    fn an_installer_from_elsewhere_or_without_a_hash_is_not_offered() {
+        let mut v = release_json("v0.2.0", "Clawdy-Setup-0.2.0.exe");
+        v["assets"][1]["browser_download_url"] =
+            "https://example.com/Clawdy-Setup-0.2.0.exe".into();
+        assert_eq!(from_json(&v, "0.1.0"), None);
+        let mut v = release_json("v0.2.0", "Clawdy-Setup-0.2.0.exe");
+        v["assets"][1].as_object_mut().unwrap().remove("digest");
+        assert_eq!(from_json(&v, "0.1.0"), None);
     }
 
     #[test]
@@ -323,12 +354,12 @@ mod tests {
             version: "test".into(),
             url: "https://github.com/byun1u/clawdy/raw/main/LICENSE".into(),
             size: local.len() as u64,
-            sha256: sha256(&local),
+            sha256: sha256(&local).unwrap(),
         };
         let file = download(&r).unwrap();
         assert_eq!(std::fs::read(&file).unwrap(), local);
-        std::fs::remove_file(file).unwrap();
-        r.sha256 = Some([0; 32]);
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        r.sha256 = [0; 32];
         assert_eq!(download(&r), Err("SHA-256 does not match".into()));
     }
 

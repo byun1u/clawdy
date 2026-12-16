@@ -101,6 +101,9 @@ pub struct Wait {
     pub count: usize,
 }
 
+/// At most this many sessions are kept (PROTOCOL §3).
+const MAX_SESSIONS: usize = 256;
+
 #[derive(Default)]
 pub struct Store {
     sessions: HashMap<String, Session>,
@@ -138,6 +141,17 @@ impl Store {
             _ => return None,
         };
 
+        if !self.sessions.contains_key(&e.session_id) && self.sessions.len() >= MAX_SESSIONS {
+            // a flood of made-up sessions: forget the one quiet for longest (PROTOCOL §3)
+            if let Some(oldest) = self
+                .sessions
+                .iter()
+                .min_by_key(|(_, s)| s.last_ts)
+                .map(|(id, _)| id.clone())
+            {
+                self.sessions.remove(&oldest);
+            }
+        }
         let s = self
             .sessions
             .entry(e.session_id.clone())
@@ -378,5 +392,19 @@ mod tests {
         st.apply(&ev("Stop", "a", 1));
         st.retain_alive(|pid| pid != 42);
         assert!(st.wait().is_none());
+    }
+
+    #[test]
+    fn keeps_at_most_256_sessions() {
+        let mut store = Store::default();
+        for i in 0..300u64 {
+            let line = format!(
+                r#"{{"v":1,"event":"UserPromptSubmit","session_id":"s{i}","host":"cli","ts":{i}}}"#
+            );
+            store.apply(&Event::parse(&line).unwrap());
+        }
+        assert_eq!(store.sessions.len(), MAX_SESSIONS);
+        assert!(store.sessions.contains_key("s299"));
+        assert!(!store.sessions.contains_key("s0"));
     }
 }

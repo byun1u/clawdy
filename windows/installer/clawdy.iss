@@ -85,7 +85,10 @@ procedure StopClawdy();
 var
   ResultCode: Integer;
 begin
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM clawdy.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  { only this user's Clawdy (never another user's, nor another program's process tree) }
+  Exec(ExpandConstant('{sys}\taskkill.exe'),
+    '/F /FI "IMAGENAME eq clawdy.exe" /FI "USERNAME eq ' + GetUserNameString() + '"',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;

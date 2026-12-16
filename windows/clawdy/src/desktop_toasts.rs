@@ -6,7 +6,9 @@ use std::ptr::{null, null_mut};
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM};
-use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::System::LibraryLoader::{
+    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 use crate::sessions::Event;
@@ -48,8 +50,10 @@ struct Sqlite {
 impl Sqlite {
     #[allow(clippy::missing_transmute_annotations)] // sym!: the target is the field's type
     fn load() -> Option<Sqlite> {
+        // only the system's copy (System32), never one found next to the app or elsewhere
         let name = wide("winsqlite3.dll");
-        let lib = unsafe { LoadLibraryW(name.as_ptr()) };
+        let lib =
+            unsafe { LoadLibraryExW(name.as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
         if lib.is_null() {
             return None;
         }

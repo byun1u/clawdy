@@ -57,8 +57,15 @@ pub fn default_settings_path() -> Option<PathBuf> {
 }
 
 /// The hook command: the helper's absolute path, forward slashes, quoted (works in cmd and bash).
+/// The helper's path as the hook command: forward slashes, in double quotes, with `$` and the
+/// backtick escaped (Claude Code runs hooks through a POSIX shell on Windows too).
 pub fn hook_command(helper: &Path) -> String {
-    format!("\"{}\"", helper.to_string_lossy().replace('\\', "/"))
+    let path = helper
+        .to_string_lossy()
+        .replace('\\', "/")
+        .replace('$', "\\$")
+        .replace('`', "\\`");
+    format!("\"{path}\"")
 }
 
 fn is_ours(hook: &Value) -> bool {
@@ -188,7 +195,16 @@ pub fn apply_to_file(path: &Path, command: Option<&str>) -> Result<bool, Install
     if let Some(text) = &original {
         let backup = path.with_extension("json.clawdy-bak");
         if !backup.exists() {
-            std::fs::write(&backup, text)?;
+            // create_new: never overwrite a backup made in the meantime; no backup, no change
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&backup)
+            {
+                Ok(mut f) => std::io::Write::write_all(&mut f, text.as_bytes())?,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e.into()),
+            }
         }
     }
     let mut out = serde_json::to_string_pretty(&settings).map_err(|_| InstallError::InvalidJson)?;
@@ -310,5 +326,19 @@ mod tests {
             apply_to_file(&file, Some(CMD)),
             Err(InstallError::ClaudeNotFound)
         ));
+    }
+
+    #[test]
+    fn the_hook_command_is_quoted_for_a_posix_shell() {
+        assert_eq!(
+            hook_command(Path::new(
+                r"C:\Users\me\AppData\Local\Programs\Clawdy\clawdy-hook.exe"
+            )),
+            r#""C:/Users/me/AppData/Local/Programs/Clawdy/clawdy-hook.exe""#
+        );
+        assert_eq!(
+            hook_command(Path::new(r"C:\Users\a$b`c\clawdy-hook.exe")),
+            r#""C:/Users/a\$b\`c/clawdy-hook.exe""#
+        );
     }
 }

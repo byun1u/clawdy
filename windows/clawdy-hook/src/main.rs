@@ -12,17 +12,22 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, GENERIC_WRITE, GetLastError,
+    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, GENERIC_WRITE, GetLastError, HANDLE,
     INVALID_HANDLE_VALUE,
 };
-use windows_sys::Win32::Storage::FileSystem::{CreateFileW, OPEN_EXISTING, WriteFile};
+use windows_sys::Win32::Security::{
+    EqualSid, GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, OPEN_EXISTING, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WriteFile,
+};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
-use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
+use windows_sys::Win32::System::Pipes::{GetNamedPipeServerProcessId, WaitNamedPipeW};
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcessId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    QueryFullProcessImageNameW,
+    GetCurrentProcess, GetCurrentProcessId, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 
 const MAX_STDIN: u64 = 1 << 20;
@@ -48,9 +53,7 @@ fn run() -> Option<()> {
         "event": hook.get("hook_event_name").and_then(Value::as_str)?,
         "session_id": hook.get("session_id").and_then(Value::as_str)?,
         "cwd": hook.get("cwd"),
-        "transcript_path": hook.get("transcript_path"),
         "notification_type": hook.get("notification_type"),
-        "tool_name": hook.get("tool_name"),
         "host": host,
         "claude_pid": claude_pid,
         "term": { "wt_session": std::env::var("WT_SESSION").ok(), "tmux_pane": std::env::var("TMUX_PANE").ok() },
@@ -79,7 +82,8 @@ fn send(name: &[u16], data: &[u8]) -> Option<()> {
                 0,
                 null(),
                 OPEN_EXISTING,
-                0,
+                // the server may only identify us, not act as us
+                SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
                 null_mut(),
             )
         };
@@ -97,6 +101,12 @@ fn send(name: &[u16], data: &[u8]) -> Option<()> {
                 _ => return None,
             }
         }
+        // Only to Clawdy running as this user: a pipe of the same name created by someone else
+        // gets nothing (PROTOCOL §3).
+        if !server_is_same_user(h) {
+            unsafe { CloseHandle(h) };
+            return None;
+        }
         let mut written = 0u32;
         unsafe {
             WriteFile(
@@ -111,6 +121,45 @@ fn send(name: &[u16], data: &[u8]) -> Option<()> {
         return Some(());
     }
     None
+}
+
+/// The pipe's server process runs as the same user as this helper.
+fn server_is_same_user(pipe: HANDLE) -> bool {
+    let mut pid = 0u32;
+    if unsafe { GetNamedPipeServerProcessId(pipe, &mut pid) } == 0 {
+        return false;
+    }
+    let server = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if server.is_null() {
+        return false;
+    }
+    let theirs = token_user(server);
+    unsafe { CloseHandle(server) };
+    let ours = token_user(unsafe { GetCurrentProcess() });
+    match (theirs, ours) {
+        (Some(a), Some(b)) => unsafe {
+            let a = &*(a.as_ptr() as *const TOKEN_USER);
+            let b = &*(b.as_ptr() as *const TOKEN_USER);
+            EqualSid(a.User.Sid, b.User.Sid) != 0
+        },
+        _ => false,
+    }
+}
+
+/// The TOKEN_USER of a process (8-byte aligned buffer).
+fn token_user(process: HANDLE) -> Option<Vec<u64>> {
+    unsafe {
+        let mut token: HANDLE = null_mut();
+        if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
+            return None;
+        }
+        let mut len = 0u32;
+        GetTokenInformation(token, TokenUser, null_mut(), 0, &mut len);
+        let mut buf = vec![0u64; (len as usize).div_ceil(8).max(1)];
+        let ok = GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), len, &mut len);
+        CloseHandle(token);
+        (ok != 0).then_some(buf)
+    }
 }
 
 /// Walks up the process tree: the nearest `claude.exe` that is not the Claude Desktop app

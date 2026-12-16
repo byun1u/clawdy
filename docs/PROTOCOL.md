@@ -64,9 +64,7 @@ One UTF-8 JSON object per line, terminated by `\n`. Unknown fields must be ignor
   "event": "Stop",
   "session_id": "6f1c…",
   "cwd": "D:\\Work\\Projects\\foo",
-  "transcript_path": "C:\\Users\\me\\.claude\\projects\\…\\6f1c….jsonl",
   "notification_type": null,
-  "tool_name": null,
   "host": "cli",
   "claude_pid": 12345,
   "term": { "wt_session": "…", "term_program": null, "term_session_id": null, "tmux_pane": null },
@@ -76,13 +74,14 @@ One UTF-8 JSON object per line, terminated by `\n`. Unknown fields must be ignor
 
 | Field | Source |
 |---|---|
-| `event`, `session_id`, `cwd`, `transcript_path`, `notification_type`, `tool_name` | copied from the hook stdin JSON (`hook_event_name` → `event`) |
+| `event`, `session_id`, `cwd`, `notification_type` | copied from the hook stdin JSON (`hook_event_name` → `event`) |
 | `host` | from the ancestor processes of the helper: Claude Desktop → `desktop-code`; VS Code → `vscode`; otherwise `cli` |
 | `claude_pid` | the nearest ancestor `claude` process: used to drop the session when the process dies and to find its terminal window |
 | `term` | env vars that identify the terminal tab: Windows `WT_SESSION`; macOS `TERM_PROGRAM`, `TERM_SESSION_ID`, `ITERM_SESSION_ID`; any `TMUX_PANE` |
 | `ts` | Unix time, milliseconds |
 
-Never forward prompt text, tool input or tool output. Privacy: only the fields above.
+Never forward prompt text, tool input or tool output. Privacy: only the fields above (the
+transcript path and tool names are not sent: the app does not need them).
 
 ## 3. Transport
 
@@ -90,6 +89,14 @@ Never forward prompt text, tool input or tool output. Privacy: only the fields a
 |---|---|
 | Windows | named pipe `\\.\pipe\clawdy-<USERNAME>` (byte mode; the app is the server) |
 | macOS | Unix domain socket `/tmp/clawdy-<uid>.sock` (stream) |
+
+Only the user's own processes may use the endpoint:
+- Windows: the pipe's DACL grants access to the current user and SYSTEM only; the app creates the
+  first instance with `FILE_FLAG_FIRST_PIPE_INSTANCE` (a name already taken by someone else is
+  refused, never joined); local clients only. The helper sends only if the pipe's server process
+  runs as the same user, and connects with identification-level impersonation.
+- macOS: socket mode 0600 in a per-user directory.
+- At most 16 clients are read at once and 64 KB per client; the app keeps at most 256 sessions.
 
 Helper rules — **the helper must never slow Claude Code down or change its behaviour**:
 - Connect timeout 200 ms. If the app is not running or the write fails, exit silently.

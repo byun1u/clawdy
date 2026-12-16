@@ -1,21 +1,36 @@
 //! Named pipe server that receives hook events (docs/PROTOCOL.md §3).
 
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_PIPE_CONNECTED, GetLastError, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM,
+    LocalFree,
 };
-use windows_sys::Win32::Storage::FileSystem::{PIPE_ACCESS_INBOUND, ReadFile};
+use windows_sys::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+use windows_sys::Win32::Security::{
+    GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
+    TokenUser,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_INBOUND, ReadFile,
+};
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
     PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 use crate::sessions::Event;
 use crate::taskbar::wide;
 
 const MAX_MESSAGE: usize = 64 * 1024;
+/// Clients read at once; more are disconnected unread (PROTOCOL §3).
+const MAX_CLIENTS: usize = 16;
+static CLIENTS: AtomicUsize = AtomicUsize::new(0);
 
 pub fn pipe_name() -> String {
     let user: String = std::env::var("USERNAME")
@@ -31,17 +46,35 @@ pub fn pipe_name() -> String {
 /// pipe instance exists again at once: a hook that finds no instance loses its event.
 pub fn serve(target: usize, msg: u32) {
     let name = wide(&pipe_name());
+    // only this user and SYSTEM may open the pipe
+    let security = own_security();
+    let attributes = security.as_ref().map(|sd| SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: sd.0,
+        bInheritHandle: 0,
+    });
+    if attributes.is_none() {
+        eprintln!("pipe: no security descriptor; not serving");
+        return;
+    }
+    let mut first = true;
     loop {
+        // The first instance must be new: a name someone else already created is not joined.
+        let first_flag = if first {
+            FILE_FLAG_FIRST_PIPE_INSTANCE
+        } else {
+            0
+        };
         let pipe = unsafe {
             CreateNamedPipeW(
                 name.as_ptr(),
-                PIPE_ACCESS_INBOUND,
+                PIPE_ACCESS_INBOUND | first_flag,
                 PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                 PIPE_UNLIMITED_INSTANCES,
                 0,
                 MAX_MESSAGE as u32,
                 0,
-                null(),
+                attributes.as_ref().map_or(null(), |a| a as *const _),
             )
         };
         if pipe == INVALID_HANDLE_VALUE {
@@ -49,19 +82,82 @@ pub fn serve(target: usize, msg: u32) {
             std::thread::sleep(std::time::Duration::from_secs(2));
             continue;
         }
+        first = false;
         let connected = unsafe { ConnectNamedPipe(pipe, null_mut()) } != 0
             || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
         if !connected {
             unsafe { CloseHandle(pipe) };
             continue;
         }
+        if CLIENTS.fetch_add(1, Ordering::SeqCst) >= MAX_CLIENTS {
+            CLIENTS.fetch_sub(1, Ordering::SeqCst);
+            unsafe {
+                DisconnectNamedPipe(pipe);
+                CloseHandle(pipe);
+            }
+            continue;
+        }
         let handle = pipe as usize; // HANDLE is not Send
         let spawned = std::thread::Builder::new()
             .name("clawdy-pipe-client".into())
-            .spawn(move || handle_client(handle as HANDLE, target, msg));
+            .spawn(move || {
+                handle_client(handle as HANDLE, target, msg);
+                CLIENTS.fetch_sub(1, Ordering::SeqCst);
+            });
         if spawned.is_err() {
             handle_client(pipe, target, msg);
+            CLIENTS.fetch_sub(1, Ordering::SeqCst);
         }
+    }
+}
+
+/// A security descriptor kept for the life of the process.
+struct Descriptor(PSECURITY_DESCRIPTOR);
+
+/// Full access for the current user and SYSTEM, nobody else (the default DACL also lets other
+/// local users write).
+fn own_security() -> Option<Descriptor> {
+    let sid = current_user_sid()?;
+    let sddl = wide(&format!("D:P(A;;GA;;;{sid})(A;;GA;;;SY)"));
+    let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+    let ok = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut sd,
+            null_mut(),
+        )
+    };
+    (ok != 0 && !sd.is_null()).then_some(Descriptor(sd))
+}
+
+/// The current user's SID as a string (`S-1-5-21-…`).
+fn current_user_sid() -> Option<String> {
+    unsafe {
+        let mut token: HANDLE = null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return None;
+        }
+        let mut len = 0u32;
+        GetTokenInformation(token, TokenUser, null_mut(), 0, &mut len);
+        let mut buf = vec![0u64; (len as usize).div_ceil(8).max(1)];
+        let ok = GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), len, &mut len);
+        CloseHandle(token);
+        if ok == 0 {
+            return None;
+        }
+        let user = &*(buf.as_ptr() as *const TOKEN_USER);
+        let mut text: *mut u16 = null_mut();
+        if ConvertSidToStringSidW(user.User.Sid, &mut text) == 0 || text.is_null() {
+            return None;
+        }
+        let mut n = 0;
+        while *text.add(n) != 0 {
+            n += 1;
+        }
+        let sid = String::from_utf16_lossy(std::slice::from_raw_parts(text, n));
+        LocalFree(text.cast());
+        Some(sid)
     }
 }
 
