@@ -41,7 +41,7 @@ Public, open source (MIT), unofficial fan project. Read before working:
 - Must be very light: native code only (no Electron/WebView), redraw only on frame change.
 - Hooks are merged into the user's `~/.claude/settings.json`, never overwrite it; ours are
   identified by `clawdy-hook` in the command.
-- Code signing: Windows via SignPath Foundation (applying), macOS via Apple Developer ID + notarization.
+- Code signing: Windows via SignPath Foundation (planned, not applied yet), macOS via Apple Developer ID + notarization.
 
 ## Layout
 ```
