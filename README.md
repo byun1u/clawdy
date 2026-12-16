@@ -85,7 +85,7 @@ The list, the menu and the bubbles follow Windows' light or dark theme.
 
 **Languages:** English and Ukrainian, picked from your system language (anything else: English).
 
-**Light:** native code, no browser engine. A ~800 KB app using about 20 MB of RAM and next to no CPU; it redraws only when a frame changes.
+**Light:** native code, no browser engine, nothing else to install (no runtimes, no Python). A ~800 KB app using about 20 MB of RAM and next to no CPU; it redraws only when a frame changes.
 
 ---
 

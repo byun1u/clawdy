@@ -1,0 +1,7 @@
+# The C runtime is linked into the executables, so they run on a clean Windows without the
+# Visual C++ Redistributable (no VCRUNTIME140.dll needed). Only system DLLs are imported.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

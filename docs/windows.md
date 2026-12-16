@@ -22,6 +22,12 @@ python tools/make_icon.py                      # only when the sprite changes
 CI (`.github/workflows/windows.yml`) runs the tests, builds the release binaries and the installer on
 every push; a `v*` tag publishes a GitHub Release. Code signing (SignPath) is a placeholder step.
 
+Clean Windows: the C runtime is linked statically (`windows/.cargo/config.toml`, `+crt-static`), so
+both executables import only Windows system DLLs (kernel32, user32, gdi32, ole32, oleaut32,
+advapi32, shell32, dwmapi, wtsapi32, ntdll, bcryptprimitives) and need no Visual C++
+Redistributable. Desktop notifications are read through the system `winsqlite3.dll`, loaded at run
+time; without it that one feature is off. Python is used only by the dev tools in `tools/`.
+
 Useful flags: `--log <file>` (release builds have no console), `--fast-reminders` (20 s instead of
 5 min), `--side left|right` (overrides the saved setting), `--focus-test <host> [pid]`,
 `--install-hooks` / `--uninstall-hooks [--settings <path>]`, `CLAWDY_LANG=uk|en`.
