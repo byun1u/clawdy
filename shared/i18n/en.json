@@ -40,5 +40,7 @@
   "settings.theme": "Pet theme",
   "settings.theme.default": "Default",
   "settings.theme.newyear": "New Year",
-  "settings.theme.auto": "Automatic (New Year in season)"
+  "settings.theme.auto": "Automatic",
+  "menu.position": "Position",
+  "menu.theme": "Pet theme"
 }

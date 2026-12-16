@@ -76,6 +76,11 @@ pub fn just_closed() -> bool {
     CLOSED_AT.with(|c| c.borrow().is_some_and(|t| t.elapsed().as_millis() < 400))
 }
 
+/// Whether `hwnd` is the list window.
+pub fn contains(hwnd: HWND) -> bool {
+    POPUP.with(|p| p.try_borrow().ok().is_some_and(|g| g.as_ref().is_some_and(|s| s.hwnd == hwnd)))
+}
+
 pub fn close() {
     let hwnd = POPUP.with(|p| p.borrow().as_ref().map(|s| s.hwnd));
     if let Some(h) = hwnd {
@@ -87,11 +92,11 @@ pub fn close() {
 pub fn open(rows: Vec<Row>, anchor_x: i32, bottom: i32, scale: f32, i18n: Rc<I18n>) {
     close();
     let px = |v: f32| (v * scale).round() as i32;
-    let (w, header, row_h, pad) = (px(360.0), px(44.0), px(52.0), px(8.0));
+    let (w, header, row_h, pad) = (px(300.0), px(34.0), px(42.0), px(6.0));
     let h = header + row_h * (rows.len().max(1) as i32) + pad;
     let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
     let x = (anchor_x - w / 2).clamp(px(8.0), (screen_w - w - px(8.0)).max(0));
-    let y = bottom - h - px(10.0);
+    let y = bottom - h - px(8.0);
 
     let class = wide(CLASS);
     let title = wide("Clawdy");
@@ -122,7 +127,7 @@ pub fn open(rows: Vec<Row>, anchor_x: i32, bottom: i32, scale: f32, i18n: Rc<I18
         DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE as _, (&dark as *const u32).cast(), 4);
         DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE as _, (&DWMWCP_ROUND as *const u32).cast(), 4);
     }
-    let fonts = [gfx::font(px(14.0), 600), gfx::font(px(14.0), 600), gfx::font(px(12.0), 400)];
+    let fonts = [gfx::font(px(12.0), 600), gfx::font(px(13.0), 600), gfx::font(px(12.0), 400)];
     POPUP.with(|p| {
         *p.borrow_mut() =
             Some(State {
@@ -153,7 +158,7 @@ fn now_ms() -> u64 {
 
 fn layout(scale: f32) -> (i32, i32, i32) {
     let px = |v: f32| (v * scale).round() as i32;
-    (px(44.0), px(52.0), px(16.0))
+    (px(34.0), px(42.0), px(12.0))
 }
 
 fn row_at(state: &State, y: i32) -> Option<usize> {
@@ -295,7 +300,7 @@ fn paint(hwnd: HWND, s: &State) {
 
         // Header
         SelectObject(dc, s.fonts[0] as HGDIOBJ);
-        SetTextColor(dc, rgb(t.fg));
+        SetTextColor(dc, rgb(t.muted));
         let mut r = RECT { left: margin, top: 0, right: w - margin, bottom: header };
         gfx::text(dc, &i18n.t("list.title"), &mut r, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
 
@@ -311,20 +316,20 @@ fn paint(hwnd: HWND, s: &State) {
         for (i, row) in s.rows.iter().enumerate() {
             let top = header + i as i32 * row_h;
             if s.hover == Some(i) {
-                gfx::fill(dc, RECT { left: px(6.0), top, right: w - px(6.0), bottom: top + row_h }, t.hover);
+                gfx::round_fill(dc, RECT { left: px(4.0), top, right: w - px(4.0), bottom: top + row_h }, px(4.0), t.hover);
             }
             // Status dot
             let dot = CreateSolidBrush(rgb(if row.attention { t.attention } else { t.accent }));
             let old_brush = SelectObject(dc, dot as HGDIOBJ);
             let old_pen = SelectObject(dc, null_pen);
             let cy = top + row_h / 2;
-            Ellipse(dc, margin, cy - px(4.0), margin + px(8.0), cy + px(4.0));
+            Ellipse(dc, margin, cy - px(3.0), margin + px(7.0), cy + px(4.0));
             SelectObject(dc, old_pen);
             SelectObject(dc, old_brush);
             DeleteObject(dot as HGDIOBJ);
 
-            let text_left = margin + px(18.0);
-            let right_w = px(110.0);
+            let text_left = margin + px(16.0);
+            let right_w = px(96.0);
             // Duration on the right
             SelectObject(dc, s.fonts[2] as HGDIOBJ);
             SetTextColor(dc, rgb(t.muted));
@@ -343,11 +348,11 @@ fn paint(hwnd: HWND, s: &State) {
             // Title and subtitle
             SelectObject(dc, s.fonts[1] as HGDIOBJ);
             SetTextColor(dc, rgb(t.fg));
-            let mut r = RECT { left: text_left, top: top + px(8.0), right: w - margin - right_w - px(8.0), bottom: top + px(28.0) };
+            let mut r = RECT { left: text_left, top: top + px(5.0), right: w - margin - right_w - px(8.0), bottom: top + px(23.0) };
             gfx::text(dc, &row.title, &mut r, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
             SelectObject(dc, s.fonts[2] as HGDIOBJ);
             SetTextColor(dc, rgb(t.muted));
-            let mut r = RECT { left: text_left, top: top + px(28.0), right: w - margin - right_w - px(8.0), bottom: top + px(46.0) };
+            let mut r = RECT { left: text_left, top: top + px(22.0), right: w - margin - right_w - px(8.0), bottom: top + px(38.0) };
             gfx::text(dc, &row.subtitle, &mut r, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
         }
 

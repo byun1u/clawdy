@@ -5,9 +5,11 @@ use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, CreateFontW,
-    CreateSolidBrush, DIB_RGB_COLORS, DeleteDC, DeleteObject, DrawTextW, FillRect, GetDC, HBITMAP,
-    HDC, HFONT, HGDIOBJ, ReleaseDC, SelectObject,
+    CreateSolidBrush, DIB_RGB_COLORS, DeleteDC, DeleteObject, DrawTextW, FillRect, GetDC,
+    GetStockObject, GetTextExtentPoint32W, HBITMAP, HDC, HFONT, HGDIOBJ, NULL_PEN, ReleaseDC,
+    RoundRect, SelectObject,
 };
+use windows_sys::Win32::Foundation::SIZE;
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 
 use crate::taskbar::wide;
@@ -64,6 +66,34 @@ pub fn read_dword(key: &str, name: &str) -> Option<u32> {
 pub fn font(px: i32, weight: i32) -> HFONT {
     let face = wide("Segoe UI Variable Text");
     unsafe { CreateFontW(-px, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr()) }
+}
+
+/// A filled rectangle with rounded corners (`radius` in pixels).
+pub fn round_fill(dc: HDC, r: RECT, radius: i32, color: u32) {
+    unsafe {
+        let brush = CreateSolidBrush(rgb(color));
+        let old_brush = SelectObject(dc, brush as HGDIOBJ);
+        let old_pen = SelectObject(dc, GetStockObject(NULL_PEN));
+        // RoundRect leaves out the right and bottom edge with a null pen: add one pixel
+        RoundRect(dc, r.left, r.top, r.right + 1, r.bottom + 1, radius * 2, radius * 2);
+        SelectObject(dc, old_pen);
+        SelectObject(dc, old_brush);
+        DeleteObject(brush as HGDIOBJ);
+    }
+}
+
+/// Width of `s` in pixels when drawn with `font`.
+pub fn text_width(font: HFONT, s: &str) -> i32 {
+    let w: Vec<u16> = s.encode_utf16().collect();
+    unsafe {
+        let dc = GetDC(null_mut());
+        let old = SelectObject(dc, font as HGDIOBJ);
+        let mut size = SIZE { cx: 0, cy: 0 };
+        GetTextExtentPoint32W(dc, w.as_ptr(), w.len() as i32, &mut size);
+        SelectObject(dc, old);
+        ReleaseDC(null_mut(), dc);
+        size.cx
+    }
 }
 
 pub fn fill(dc: HDC, r: RECT, color: u32) {

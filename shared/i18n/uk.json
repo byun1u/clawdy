@@ -40,5 +40,7 @@
   "settings.theme": "Тема маскота",
   "settings.theme.default": "Стандартна",
   "settings.theme.newyear": "Новорічна",
-  "settings.theme.auto": "Автоматично (новорічна в сезон)"
+  "settings.theme.auto": "Автоматично",
+  "menu.position": "Розташування",
+  "menu.theme": "Тема маскота"
 }

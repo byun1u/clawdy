@@ -421,9 +421,16 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
         }
         WM_TIMER if wp == TIMER_ANIM => {
             with_app(|app| app.tick());
+            close_on_outside_click();
+            0
+        }
+        WM_APP_CLICK if popup::is_open() => {
+            // a second click on the pet closes the list
+            popup::close();
             0
         }
         WM_APP_CLICK => {
+            menu::close();
             // Collect what the popup needs, then open it outside the APP borrow:
             // the popup's window procedure runs re-entrantly during creation.
             let mut request = None;
@@ -459,7 +466,13 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             0
         }
         WM_APP_MENU => {
-            show_menu(hwnd);
+            // the list and the menu never stay open together; a second right-click closes it
+            popup::close();
+            if menu::is_open() || menu::just_closed() {
+                menu::close();
+            } else {
+                show_menu(hwnd);
+            }
             0
         }
         WM_APP_MENU_CMD => {
@@ -933,6 +946,35 @@ fn notifications_allowed() -> bool {
     hr != 0 || state == QUNS_ACCEPTS_NOTIFICATIONS
 }
 
+/// Closes the list and the menu when a mouse button goes down anywhere else (the pet itself
+/// toggles them through its click messages). Windows does not always deactivate them: a window
+/// of a background app may never become the foreground one.
+fn close_on_outside_click() {
+    let (menu_open, popup_open) = (menu::is_open(), popup::is_open());
+    if !menu_open && !popup_open {
+        return;
+    }
+    let down = unsafe {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+        [0x01, 0x02, 0x04].iter().any(|&vk| (GetAsyncKeyState(vk) as u16 & 0x8000) != 0)
+    };
+    if !down {
+        return;
+    }
+    let mut pt = POINT { x: 0, y: 0 };
+    let under = unsafe {
+        GetCursorPos(&mut pt);
+        WindowFromPoint(pt)
+    };
+    let mut pet = null_mut();
+    with_app(|app| pet = app.pet.as_ref().map_or(null_mut(), |p| p.hwnd));
+    if under == pet || menu::contains(under) || popup::contains(under) {
+        return;
+    }
+    menu::close();
+    popup::close();
+}
+
 /// Reads a NUL-terminated UTF-16 string.
 unsafe fn wstr(p: *const u16) -> String {
     let mut n = 0;
@@ -951,25 +993,24 @@ fn show_menu(controller: HWND) {
         let st = app.settings;
         let i = &app.i18n;
         let choice = |id, text: String, checked, enabled| menu::Item::Choice { id, text, checked, enabled };
-        let left_text = if left_ok {
-            i.t("settings.side.left")
-        } else {
-            format!("{} ({})", i.t("settings.side.left"), i.t("settings.side.left_unavailable"))
-        };
+        let sub = |text: String, items: Vec<menu::Item>| menu::Item::Sub { text, items };
         items = Some(vec![
-            menu::Item::Header(i.t("settings.side")),
-            choice(ID_SIDE_LEFT, left_text, st.side == Side::Left, left_ok),
-            choice(ID_SIDE_RIGHT, i.t("settings.side.right"), st.side == Side::Right, true),
-            menu::Item::Separator,
-            menu::Item::Header(i.t("settings.theme")),
-            choice(ID_THEME_DEFAULT, i.t("settings.theme.default"), st.theme == PetTheme::Default, true),
-            choice(ID_THEME_NEWYEAR, i.t("settings.theme.newyear"), st.theme == PetTheme::NewYear, true),
-            choice(ID_THEME_AUTO, i.t("settings.theme.auto"), st.theme == PetTheme::Auto, true),
-            menu::Item::Separator,
-            menu::Item::Header(i.t("settings.language")),
-            choice(ID_LANG_AUTO, i.t("settings.language.auto"), st.language == Language::Auto, true),
-            choice(ID_LANG_UK, i.t("settings.language.uk"), st.language == Language::Uk, true),
-            choice(ID_LANG_EN, i.t("settings.language.en"), st.language == Language::En, true),
+            sub(i.t("menu.position"), vec![
+                choice(ID_SIDE_LEFT, i.t("settings.side.left"), st.side == Side::Left, left_ok),
+                choice(ID_SIDE_RIGHT, i.t("settings.side.right"), st.side == Side::Right, true),
+            ]),
+            sub(i.t("menu.theme"), vec![
+                choice(ID_THEME_DEFAULT, i.t("settings.theme.default"), st.theme == PetTheme::Default, true),
+                choice(ID_THEME_NEWYEAR, i.t("settings.theme.newyear"), st.theme == PetTheme::NewYear, true),
+                menu::Item::Separator,
+                choice(ID_THEME_AUTO, i.t("settings.theme.auto"), st.theme == PetTheme::Auto, true),
+            ]),
+            sub(i.t("settings.language"), vec![
+                choice(ID_LANG_AUTO, i.t("settings.language.auto"), st.language == Language::Auto, true),
+                menu::Item::Separator,
+                choice(ID_LANG_UK, i.t("settings.language.uk"), st.language == Language::Uk, true),
+                choice(ID_LANG_EN, i.t("settings.language.en"), st.language == Language::En, true),
+            ]),
             menu::Item::Separator,
             choice(ID_AUTOSTART, i.t("settings.autostart"), settings::autostart_enabled(), true),
             choice(ID_QUIT, i.t("menu.quit"), false, true),
