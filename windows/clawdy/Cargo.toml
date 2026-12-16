@@ -43,3 +43,4 @@ serde_json = { version = "1", features = ["preserve_order"] }
 
 [build-dependencies]
 embed-manifest = "1.5"
+winresource = "0.1"

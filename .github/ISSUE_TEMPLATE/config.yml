@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Questions and chat
+    url: https://github.com/byun1u/clawdy/discussions
+    about: Ask anything or show how Clawdy lives on your taskbar.
+  - name: Security problem
+    url: https://github.com/byun1u/clawdy/security/advisories/new
+    about: Report a vulnerability privately.

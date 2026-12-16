@@ -151,6 +151,17 @@ Clawdy живе у вільному місці панелі задач, ліво
 
 ---
 
+## Політика підпису коду (Code signing policy)
+
+Збірки для Windows будуть підписані через програму SignPath Foundation для open-source проєктів (заявку подаємо; доти збірки не підписані). Після схвалення: Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- Кожен реліз збирається в [GitHub Actions](.github/workflows/windows.yml) з коду цього репозиторію, а кожен запит на підпис затверджується вручну.
+- Автори й рецензенти (committers and reviewers): [byun1u](https://github.com/byun1u)
+- Ті, хто затверджує підпис (approvers): [byun1u](https://github.com/byun1u)
+- Приватність: Clawdy не надсилає нікуди нічого про тебе чи твої сесії Claude. Єдиний мережевий доступ — перевірка оновлень: під час запуску й раз на добу він питає GitHub (`api.github.com`) про останній реліз і завантажує з GitHub новий інсталятор, якщо він є. Що він читає на твоєму комп'ютері, див. [За чим стежить](#за-чим-стежить).
+
+---
+
 ## Збирання з коду
 
 | Платформа | Інструкція |

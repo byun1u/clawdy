@@ -57,8 +57,31 @@ jobs:
           & $iscc /Q "/DAppVersion=$version" windows/installer/clawdy.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      # Code signing (SignPath Foundation, not applied for yet) will sign the two .exe files
-      # between "Build release" and "Build installer", and then the installer itself.
+      # Code signing (SignPath Foundation). Not active until the project is approved; then:
+      # 1. add the repository secret SIGNPATH_API_TOKEN and the variables SIGNPATH_ORGANIZATION_ID
+      #    and SIGNPATH_PROJECT_SLUG (from the SignPath web app);
+      # 2. uncomment the steps below and move them between "Build release" and "Build installer"
+      #    (the installer must pack the signed .exe files), then sign the installer the same way;
+      # 3. check the input names against SignPath's current documentation for its GitHub Action.
+      #
+      # - name: Upload unsigned binaries
+      #   id: unsigned
+      #   uses: actions/upload-artifact@v4
+      #   with:
+      #     name: unsigned
+      #     path: |
+      #       windows/target/release/clawdy.exe
+      #       windows/target/release/clawdy-hook.exe
+      # - name: Sign with SignPath
+      #   uses: signpath/github-action-submit-signing-request@v1
+      #   with:
+      #     api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+      #     organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+      #     project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+      #     signing-policy-slug: release-signing
+      #     github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+      #     wait-for-completion: true
+      #     output-artifact-directory: windows/target/release
 
       - uses: actions/upload-artifact@v4
         with:

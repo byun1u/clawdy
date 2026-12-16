@@ -1,0 +1,11 @@
+name: Idea
+description: A new animation, a reaction to something, a setting
+labels: [idea]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea
+      description: What should Clawdy do, and when?
+    validations:
+      required: true

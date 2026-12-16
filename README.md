@@ -151,6 +151,17 @@ Coming soon.
 
 ---
 
+## Code signing policy
+
+Windows builds are going to be signed through the SignPath Foundation program for open-source projects (we are applying; until then the builds are unsigned). Once approved: free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- Every release is built by [GitHub Actions](.github/workflows/windows.yml) from the source in this repository, and each signing request is approved by hand.
+- Committers and reviewers: [byun1u](https://github.com/byun1u)
+- Approvers: [byun1u](https://github.com/byun1u)
+- Privacy: Clawdy does not send anything about you or your Claude sessions to other networked systems. Its only network access is the update check: it asks GitHub (`api.github.com`) for the latest release when it starts and once a day, and downloads the new installer from GitHub when there is one. See [What it watches](#what-it-watches) for what it reads on your computer.
+
+---
+
 ## Build from source
 
 | Platform | Guide |
