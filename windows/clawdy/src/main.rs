@@ -7,6 +7,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod bubble;
+mod desktop_toasts;
 mod focus;
 mod gfx;
 mod hooks_install;
@@ -50,6 +51,7 @@ const WM_APP_PET_GONE: u32 = WM_APP + 3;
 const WM_APP_EVENT: u32 = WM_APP + 4;
 const WM_APP_PROCS: u32 = WM_APP + 5;
 const WM_APP_MENU: u32 = WM_APP + 6;
+const WM_APP_DESKTOP_SEEN: u32 = WM_APP + 7;
 const ID_SIDE_LEFT: usize = 101;
 const ID_SIDE_RIGHT: usize = 102;
 const ID_AUTOSTART: usize = 103;
@@ -209,6 +211,19 @@ fn main() {
     let target = controller as usize;
     std::thread::spawn(move || layout_worker(target));
     std::thread::spawn(move || ipc::serve(target, WM_APP_EVENT));
+    std::thread::spawn(move || desktop_toasts::watch(target, WM_APP_EVENT));
+    // Claude Desktop chats count as seen once its window comes to the foreground.
+    unsafe {
+        windows_sys::Win32::UI::Accessibility::SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            null_mut(),
+            Some(on_foreground),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        );
+    }
     eprintln!("listening on {}", ipc::pipe_name());
 
     let mut msg: MSG = unsafe { std::mem::zeroed() };
@@ -307,6 +322,24 @@ fn layout_worker(controller: usize) {
     }
 }
 
+unsafe extern "system" fn on_foreground(
+    _hook: windows_sys::Win32::UI::Accessibility::HWINEVENTHOOK,
+    _event: u32,
+    hwnd: HWND,
+    _object: i32,
+    _child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+    let path = procs::image_path(pid).unwrap_or_default().to_ascii_lowercase();
+    if path.contains("\\windowsapps\\claude_") {
+        let controller = CONTROLLER.load(Ordering::SeqCst) as HWND;
+        unsafe { PostMessageW(controller, WM_APP_DESKTOP_SEEN, 0, 0) };
+    }
+}
+
 fn post_boxed<T>(target: usize, msg: u32, value: T) -> bool {
     let boxed = Box::into_raw(Box::new(value));
     if unsafe { PostMessageW(target as HWND, msg, 0, boxed as LPARAM) } == 0 {
@@ -361,6 +394,10 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             if let Some((rows, x, bottom, scale, i18n)) = request {
                 popup::open(rows, x, bottom, scale, i18n);
             }
+            0
+        }
+        WM_APP_DESKTOP_SEEN => {
+            with_app(|app| app.store.clear_host("desktop-chat"));
             0
         }
         WM_APP_MENU => {

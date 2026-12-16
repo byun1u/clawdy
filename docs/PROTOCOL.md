@@ -132,10 +132,19 @@ Reminder cycle in `waiting` / `attention` (constants shared by both platforms):
 ## 6. Claude Desktop chats and Design (not Claude Code)
 
 Claude Desktop does not expose chat state to other apps (its web content is not in the
-accessibility tree unless a screen reader is on). Planned sources:
-- **Windows:** Claude Desktop toast notifications ("Task complete", "Questions", "Permission
-  requests") via `UserNotificationListener` (needs package identity + one-time user consent).
-  Each toast becomes a session with `host = "desktop-chat"`, title from the toast text.
+accessibility tree unless a screen reader is on). Sources:
+- **Windows (implemented):** Claude Desktop's toast notifications ("Task complete", "Questions",
+  "Permission requests"; the user must keep them on in Claude → Settings → Notifications). Windows
+  stores shown toasts in `%LOCALAPPDATA%\Microsoft\Windows\Notifications\wpndatabase.db` (SQLite,
+  WAL). Clawdy opens it **read-only** through the system `winsqlite3.dll` every 3 s and reads only rows
+  of the handler `Claude_<publisher>!Claude`, newer than the last seen `ArrivalTime` (FILETIME).
+  - Each new toast → a session `host = "desktop-chat"`, `session_id = "desktop-chat:<title>"`, state
+    `waiting`, `since` = arrival time. Title = first `<text>` of the toast unless it is just "Claude",
+    else the second `<text>` (shortened).
+  - When the Claude Desktop window comes to the foreground, all `desktop-chat` sessions are cleared
+    (the user has seen them). There is no `working` state for chats (toasts only arrive at the end).
+  - Undocumented store: if the schema changes, the feature switches itself off silently.
+  - `UserNotificationListener` was rejected: it needs package identity (MSIX / sparse package).
 - **macOS:** to be investigated (Notification Center has no public read API; see docs/macos.md).
 - Fallback on both: Claude Desktop process activity → aggregate `working` only.
 

@@ -54,10 +54,10 @@ Clawdy сидить у вільному місці панелі задач, по
 | Claude Code у терміналі | ✅ | хуки Claude Code |
 | Claude Code у VS Code | ✅ | хуки Claude Code |
 | Claude Desktop, вкладка **Code** | ✅ | хуки Claude Code |
-| Claude Desktop, **Чат** і **Design** | ⚠️ частково | сповіщення Claude Desktop (мають бути увімкнені в Claude → Settings → Notifications) |
+| Claude Desktop, **Чат** і **Design** | ⚠️ частково: лише «відповів, чекає на тебе», без «працює» | сповіщення Claude Desktop у тому вигляді, як їх зберігає Windows (мають бути увімкнені в Claude → Settings → Notifications). Відкриття Claude Desktop прибирає їх зі списку |
 | Чи запущений Claude взагалі | ✅ | перевірка процесів |
 
-**Приватність:** Clawdy не читає твої запити, файли чи відповіді. Хук передає Clawdy на твоєму ж комп'ютері лише назву події, id сесії, теку і id процесу (див. [PROTOCOL.md](docs/PROTOCOL.md)). Нічого не залишає твій комп'ютер.
+**Приватність:** Clawdy не читає твої запити, файли чи відповіді (для чатів Claude Desktop — лише перший рядок сповіщень самого Claude, локально). Хук передає Clawdy на твоєму ж комп'ютері лише назву події, id сесії, теку і id процесу (див. [PROTOCOL.md](docs/PROTOCOL.md)). Нічого не залишає твій комп'ютер.
 
 ### Що змінює інсталятор
 Додає хуки Clawdy в `~/.claude/settings.json`. Твої хуки й налаштування лишаються як є, резервна копія зберігається як `settings.json.clawdy-bak`, а видалення прибирає лише записи Clawdy.

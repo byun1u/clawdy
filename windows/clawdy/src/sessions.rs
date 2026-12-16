@@ -140,6 +140,11 @@ impl Store {
         }
     }
 
+    /// Drops every session from `host` (e.g. Claude Desktop chats once the user looked at them).
+    pub fn clear_host(&mut self, host: &str) {
+        self.sessions.retain(|_, s| s.host != host);
+    }
+
     /// Drops sessions whose Claude Code process is gone.
     pub fn retain_alive(&mut self, alive: impl Fn(u32) -> bool) {
         self.sessions.retain(|_, s| s.pid.is_none_or(&alive));

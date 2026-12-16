@@ -54,10 +54,10 @@ Native code, no browser engine: about 10–20 MB of RAM and near-zero CPU. It re
 | Claude Code in a terminal | ✅ | Claude Code hooks |
 | Claude Code in VS Code | ✅ | Claude Code hooks |
 | Claude Desktop, **Code** tab | ✅ | Claude Code hooks |
-| Claude Desktop, **Chat** and **Design** | ⚠️ partly | Claude Desktop notifications (you need them turned on in Claude → Settings → Notifications) |
+| Claude Desktop, **Chat** and **Design** | ⚠️ partly: "answered, waiting for you" only, no "working" | Claude Desktop's notifications as Windows stored them (keep them on in Claude → Settings → Notifications). Opening Claude Desktop clears them from the list |
 | Is Claude running at all | ✅ | process check |
 
-**Privacy:** Clawdy never reads your prompts, files or answers. The hook sends only the event name, session id, folder, and process id to Clawdy on your own machine (see [PROTOCOL.md](docs/PROTOCOL.md)). Nothing leaves your computer.
+**Privacy:** Clawdy never reads your prompts, files or answers (for Claude Desktop chats it reads only the title line of Claude's own notifications, locally). The hook sends only the event name, session id, folder, and process id to Clawdy on your own machine (see [PROTOCOL.md](docs/PROTOCOL.md)). Nothing leaves your computer.
 
 ### What the installer changes
 It adds Clawdy's hooks to `~/.claude/settings.json`. Your own hooks and settings stay as they are, a backup is saved as `settings.json.clawdy-bak`, and uninstalling removes only Clawdy's entries.
