@@ -179,16 +179,18 @@ impl Probe {
                     continue;
                 }
                 let r = element.CachedBoundingRectangle()?;
-                let span = Rect {
+                let rect = Rect {
                     left: r.left,
                     top: r.top,
                     right: r.right,
                     bottom: r.bottom,
-                }
-                .along(edge);
-                if span.right <= span.left || span.right <= bar.left || span.left >= bar.right {
+                };
+                // Only buttons on the bar itself: menus, flyouts and thumbnails Explorer opens
+                // above it (its right-click menu, say) are in the same tree.
+                if !on_bar(rect, taskbar) {
                     continue;
                 }
+                let span = rect.along(edge);
                 let class = String::from_utf16_lossy(&element.CachedClassName()?);
                 if class.starts_with("SystemTray.") {
                     tray_left = tray_left.min(span.left);
@@ -268,6 +270,15 @@ fn compute(
         right_zone,
         icons,
     }
+}
+
+/// A non-empty element whose centre lies on the taskbar (a button on it, not a menu above it).
+fn on_bar(r: Rect, taskbar: Rect) -> bool {
+    if r.right <= r.left || r.bottom <= r.top {
+        return false;
+    }
+    let (cx, cy) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+    cx >= taskbar.left && cx < taskbar.right && cy >= taskbar.top && cy < taskbar.bottom
 }
 
 fn shrink(span: Span) -> Option<Span> {
@@ -413,6 +424,49 @@ mod tests {
         );
         assert_eq!(l.left_zone, Some(span(6, 308)));
         assert_eq!(l.right_zone, Some(span(1132, 1230)));
+    }
+
+    #[test]
+    fn only_elements_on_the_bar_count() {
+        // From a screenshot (2026-12-17): Explorer's right-click menu sits above the taskbar,
+        // its items at x 1930..2086, right over the pet's zone.
+        let menu_item = Rect {
+            left: 1930,
+            top: 1340,
+            right: 2086,
+            bottom: 1374,
+        };
+        let app_button = Rect {
+            left: 1743,
+            top: 1392,
+            right: 1787,
+            bottom: 1440,
+        };
+        assert!(!on_bar(menu_item, TB));
+        assert!(on_bar(app_button, TB));
+        assert!(!on_bar(
+            Rect {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0
+            },
+            TB
+        ));
+        // a side taskbar: a flyout to its right is not on it
+        let side = Rect {
+            left: 0,
+            top: 0,
+            right: 48,
+            bottom: 1440,
+        };
+        let flyout = Rect {
+            left: 52,
+            top: 600,
+            right: 300,
+            bottom: 640,
+        };
+        assert!(!on_bar(flyout, side));
     }
 
     #[test]

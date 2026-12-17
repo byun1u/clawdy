@@ -203,8 +203,9 @@ New Year uses its own atlas with the same clips, each dressed in a knitted beani
 striped scarf, plus:
 - `hat_fall`: in the idle state only, every 3–6 min (random): the beanie slides off, the pet looks
   at it, squats and puts it back on (~2.4 s).
-- snow: a few white pixels slowly falling around the pet all the time, whatever it does (drawn
-  by the app, behind the pet).
+- snow: a few pixels slowly falling around the pet all the time, whatever it does (drawn by the
+  app, behind the pet): white `#F2F2F2` on a dark taskbar; on a light one (Windows light mode)
+  two blue-greys, `#8FA3BF` for far flakes and `#6E86A8` for near (faster) ones, so they show.
 - in `done` the beanie flies up with the jump; asleep it covers the eyes; it never covers an arm
   raised beside the head;
 - in `knocked` the beanie flies off at the hit and lands beside the pet; the pet picks it up and

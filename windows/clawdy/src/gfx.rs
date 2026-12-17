@@ -28,15 +28,19 @@ pub struct Theme {
     pub attention: u32,
 }
 
-/// Follows the Windows "default Windows mode" (the taskbar's light/dark setting).
-pub fn theme() -> Theme {
-    let light = read_dword(
+/// The Windows "default Windows mode" is light: the taskbar is light.
+pub fn light_mode() -> bool {
+    read_dword(
         "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
         "SystemUsesLightTheme",
     )
     .unwrap_or(0)
-        != 0;
-    if light {
+        != 0
+}
+
+/// Follows the Windows "default Windows mode" (the taskbar's light/dark setting).
+pub fn theme() -> Theme {
+    if light_mode() {
         Theme {
             bg: 0xF9F9F9,
             fg: 0x1A1A1A,

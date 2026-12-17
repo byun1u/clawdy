@@ -15,8 +15,8 @@ Installer: Inno Setup 6 (`winget install JRSoftware.InnoSetup`), then from the r
 
 ```powershell
 python tools/make_icon.py                      # only when the sprite changes
-& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" /DAppVersion=0.1.1 windows\installer\clawdy.iss
-# -> windows\installer\Output\Clawdy-Setup-0.1.1.exe
+& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" /DAppVersion=0.1.2 windows\installer\clawdy.iss
+# -> windows\installer\Output\Clawdy-Setup-0.1.2.exe
 ```
 
 CI (`.github/workflows/windows.yml`) checks formatting and lints, runs the tests and builds the release

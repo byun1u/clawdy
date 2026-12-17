@@ -148,6 +148,8 @@ struct App {
     /// Snowflakes: x, y (pixels in the pet window), fall speed (px/s).
     snow: Vec<(f32, f32, f32)>,
     snow_at: u64,
+    /// Windows light mode: a light taskbar, where white snow would not show.
+    light_bar: bool,
 }
 
 thread_local! {
@@ -283,6 +285,7 @@ fn main() {
             next_hat_fall: now_ms() + 180_000,
             snow: Vec::new(),
             snow_at: 0,
+            light_bar: gfx::light_mode(),
         })
     });
 
@@ -652,6 +655,10 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             };
             if name == "ImmersiveColorSet" {
                 with_app(|app| {
+                    app.light_bar = gfx::light_mode(); // the snow's colour follows the taskbar
+                    if let Some(pet) = app.pet.as_mut() {
+                        pet.last = None;
+                    }
                     if let Some(b) = app.bubble.as_mut() {
                         b.hide();
                     }
@@ -1163,7 +1170,12 @@ impl App {
         let changed = self.player.tick(now, base, &self.atlas, &b);
         let Some(pet) = self.pet.as_mut() else { return };
         if changed || snow_moved || pet.last.is_none() {
-            pet.render(&self.atlas, &self.player, &self.snow);
+            pet.render(
+                &self.atlas,
+                &self.player,
+                &self.snow,
+                snow_colours(self.light_bar),
+            );
         }
         show_guest(&mut self.guest, pet, &self.atlas, &self.player);
 
@@ -1375,7 +1387,7 @@ impl Pet {
         }
     }
 
-    fn render(&mut self, atlas: &Atlas, p: &Player, snow: &[(f32, f32, f32)]) {
+    fn render(&mut self, atlas: &Atlas, p: &Player, snow: &[(f32, f32, f32)], colours: [u32; 2]) {
         let pos = p.draw_pos(atlas);
         let key = (p.clip, p.frame, pos, p.mirrored(), p.shadow);
         if self.last == Some(key) && snow.is_empty() {
@@ -1422,7 +1434,8 @@ impl Pet {
                 }
             }
         }
-        for &(fx, fy, _) in snow {
+        for &(fx, fy, speed) in snow {
+            let colour = colours[usize::from(speed >= 5.0)]; // the faster ones are nearer
             let (x0, y0) = (fx as i32, fy as i32);
             for dy in 0..self.scale {
                 for dx in 0..self.scale {
@@ -1430,7 +1443,7 @@ impl Pet {
                     if x >= 0 && y >= 0 && x < sw && y < sh {
                         let i = (y * sw + x) as usize;
                         if buf[i] == 0 {
-                            buf[i] = 0xFFF2_F2F2;
+                            buf[i] = colour;
                         }
                     }
                 }
@@ -1540,6 +1553,16 @@ fn show_guest(slot: &mut Option<GuestWin>, pet: &Pet, atlas: &Atlas, p: &Player)
 /// largest integer scale up to `ui_scale`. On a horizontal taskbar a few empty rows above the
 /// head may be cut; on a vertical one the whole frame fits with 4 px to spare on each side (the
 /// laptop and the arms reach the frame's edges).
+/// Snowflake colours (premultiplied ARGB), far and near: white on a dark taskbar, two blue-greys
+/// on a light one (PROTOCOL §5.5).
+fn snow_colours(light_bar: bool) -> [u32; 2] {
+    if light_bar {
+        [0xFF8F_A3BF, 0xFF6E_86A8]
+    } else {
+        [0xFFF2_F2F2, 0xFFF2_F2F2]
+    }
+}
+
 fn pet_size(thickness: i32, horizontal: bool, ui_scale: i32) -> (bool, i32) {
     for s in (1..=ui_scale.max(1)).rev() {
         for (compact, (w, h)) in [(false, FULL), (true, COMPACT)] {
