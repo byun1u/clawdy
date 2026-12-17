@@ -15,8 +15,8 @@ Installer: Inno Setup 6 (`winget install JRSoftware.InnoSetup`), then from the r
 
 ```powershell
 python tools/make_icon.py                      # only when the sprite changes
-& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" /DAppVersion=0.1.5 windows\installer\clawdy.iss
-# -> windows\installer\Output\Clawdy-Setup-0.1.5.exe
+& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" /DAppVersion=0.1.6 windows\installer\clawdy.iss
+# -> windows\installer\Output\Clawdy-Setup-0.1.6.exe
 ```
 
 CI (`.github/workflows/windows.yml`) checks formatting and lints, runs the tests and builds the release
@@ -33,7 +33,8 @@ time; without it that one feature is off. Python is used only by the dev tools i
 
 Useful flags: `--log <file>` (release builds have no console), `--side left|right` (overrides the saved
 setting), `--focus-test <host> [pid]`, `--install-hooks` / `--uninstall-hooks [--settings <path>]`,
-`CLAWDY_LANG=uk|en`.
+`CLAWDY_LANG=uk|en`. Debug builds only: `CLAWDY_DEBUG_HOME_AT_ICONS=1` puts the pet's home next to the
+taskbar icons, so opening a new app shows the knock (PROTOCOL §5.4) live.
 
 Settings: `%APPDATA%\Clawdy\settings.json` (`side`, `language`, `theme`); autostart is the `Clawdy` value in
 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.

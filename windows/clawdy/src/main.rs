@@ -99,6 +99,11 @@ struct Pet {
     taskbar: Rect,
     edge: Edge,
     last: Option<(&'static str, usize, i32, bool, bool)>,
+    /// Where the window goes (in its parent's coordinates when embedded). The move, the new
+    /// size and the new picture reach Windows in one `UpdateLayeredWindow`, so the pet and the
+    /// snow never show for a frame at the new place with the old picture.
+    dst: POINT,
+    shown: bool,
 }
 
 /// The second pet of the needs-permission scene on a vertical taskbar: its own click-through
@@ -813,6 +818,8 @@ impl App {
                 taskbar: layout.taskbar,
                 edge: layout.edge,
                 last: None,
+                dst: POINT { x: 0, y: 0 },
+                shown: false,
             });
             if self.pet.is_none() {
                 LAYOUT_WANTED.store(true, Ordering::SeqCst); // try again with the next layout
@@ -864,6 +871,17 @@ impl App {
             if dir != 0 && more_icons && !self.paused {
                 eprintln!("knocked away by a taskbar icon ({dir})");
                 self.player.knock(dir, now_ms());
+            }
+        }
+        if unchanged {
+            // the window moves with its zone: the snow stays where it is on the screen
+            let shift = (pet.zone.left - zone.left) as f32;
+            for f in self.snow.iter_mut() {
+                if horizontal {
+                    f.0 += shift;
+                } else {
+                    f.1 += shift;
+                }
             }
         }
         pet.place(zone, layout.taskbar, layout.edge, scale);
@@ -1012,7 +1030,11 @@ impl App {
             });
         }
         let max_x = (surface.w - self.atlas.fw * scale).max(0);
-        let home = if self.placed_side == Side::Right {
+        // Debug builds only: CLAWDY_DEBUG_HOME_AT_ICONS puts the pet's home next to the taskbar
+        // icons, so a new app's icon lands on it (a live test of the knock).
+        let at_icons =
+            cfg!(debug_assertions) && std::env::var_os("CLAWDY_DEBUG_HOME_AT_ICONS").is_some();
+        let home = if (self.placed_side == Side::Right) != at_icons {
             max_x
         } else {
             0
@@ -1065,6 +1087,9 @@ impl App {
             self.snow.push((rnd() * w, rnd() * h, 3.0 + rnd() * 4.0));
         }
         for f in self.snow.iter_mut() {
+            if f.0 < 0.0 || f.0 >= w {
+                *f = (rnd() * w, 0.0, 3.0 + rnd() * 4.0); // left the window when it moved
+            }
             f.1 += f.2 * dt * pet.scale as f32;
             if rnd() < 0.04 {
                 f.0 += if rnd() < 0.5 { -1.0 } else { 1.0 };
@@ -1326,24 +1351,31 @@ impl Pet {
         self.edge = edge;
         self.last = None;
 
-        unsafe {
-            if self.embedded {
-                // Child coordinates are relative to the taskbar window.
+        // Child coordinates are relative to the taskbar window.
+        self.dst = if self.embedded {
+            POINT {
+                x: screen.left - taskbar.left,
+                y: screen.top - taskbar.top,
+            }
+        } else {
+            POINT {
+                x: screen.left,
+                y: screen.top,
+            }
+        };
+        if !self.shown {
+            // The first time only: show it there. Later moves come with the next picture.
+            self.shown = true;
+            unsafe {
                 SetWindowPos(
                     self.hwnd,
-                    HWND_TOP,
-                    screen.left - taskbar.left,
-                    screen.top - taskbar.top,
-                    w,
-                    h,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                );
-            } else {
-                SetWindowPos(
-                    self.hwnd,
-                    HWND_TOPMOST,
-                    screen.left,
-                    screen.top,
+                    if self.embedded {
+                        HWND_TOP
+                    } else {
+                        HWND_TOPMOST
+                    },
+                    self.dst.x,
+                    self.dst.y,
                     w,
                     h,
                     SWP_NOACTIVATE | SWP_SHOWWINDOW,
@@ -1468,13 +1500,15 @@ impl Pet {
                 }
             }
         }
-        update_layered(self.hwnd, s);
+        update_layered(self.hwnd, s, Some(self.dst));
         self.last = Some(key);
     }
 }
 
 /// Pushes a surface to a layered window (per-pixel alpha).
-fn update_layered(hwnd: HWND, s: &Dib) {
+/// Shows `s` in the layered window `hwnd`; with `dst`, also moves and resizes it to `s` there, in
+/// the same call.
+fn update_layered(hwnd: HWND, s: &Dib, dst: Option<POINT>) {
     let size = SIZE { cx: s.w, cy: s.h };
     let src = POINT { x: 0, y: 0 };
     let blend = BLENDFUNCTION {
@@ -1487,7 +1521,7 @@ fn update_layered(hwnd: HWND, s: &Dib) {
         UpdateLayeredWindow(
             hwnd,
             null_mut(),
-            null(),
+            dst.as_ref().map_or(null(), |p| p as *const POINT),
             &size,
             s.dc,
             &src,
@@ -1554,7 +1588,7 @@ fn show_guest(slot: &mut Option<GuestWin>, pet: &Pet, atlas: &Atlas, p: &Player)
         let from = (cut - g.pos).clamp(0, h) as usize;
         buf[from * w as usize..].fill(0);
     }
-    update_layered(win.hwnd, d);
+    update_layered(win.hwnd, d, None);
     // screen position: centred across the taskbar like the pet, `pos` down its zone
     let (sx, sy) = (
         pet.taskbar.left + (pet.taskbar.width() - w) / 2,
