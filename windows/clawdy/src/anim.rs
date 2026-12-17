@@ -269,6 +269,10 @@ struct Step {
 }
 
 /// Plays clips; all positions are in screen pixels inside the pet's zone, along the taskbar.
+/// The most a tick may catch up on missed frames. Anything older is skipped, so one tick stays
+/// a few steps however late it is (the UI thread must never stall inside Explorer's taskbar).
+const MAX_CATCH_UP_MS: u64 = 2_000;
+
 pub struct Player {
     pub clip: &'static str,
     pub frame: usize,
@@ -607,8 +611,11 @@ impl Player {
         }
         self.scale = b.scale;
         self.vertical = b.vertical;
-        if self.last_tick != 0 && now.saturating_sub(self.last_tick) > 2_000 {
-            self.frame_start = now; // resumed after a pause: do not fast-forward
+        // The first tick, or resumed after a pause: start counting from now. Never fast-forward
+        // through missed frames: this runs on the UI thread of a window inside Explorer's
+        // taskbar, and a long catch-up loop freezes the taskbar with it.
+        if self.last_tick == 0 || now.saturating_sub(self.last_tick) > 2_000 {
+            self.frame_start = now;
         }
         self.last_tick = now;
         let mut finished = false;
@@ -616,6 +623,9 @@ impl Player {
             while let Some(beat) = self.script.front() {
                 if now < self.frame_start + beat.ms as u64 {
                     break;
+                }
+                if now - self.frame_start > MAX_CATCH_UP_MS {
+                    self.frame_start = now - beat.ms as u64; // too far behind: skip, do not replay
                 }
                 self.frame_start += beat.ms as u64;
                 self.script.pop_front();
@@ -635,6 +645,9 @@ impl Player {
                     .max(16);
                 if now < self.frame_start + ms {
                     break;
+                }
+                if now - self.frame_start > MAX_CATCH_UP_MS {
+                    self.frame_start = now - ms; // too far behind: skip, do not replay
                 }
                 self.frame_start += ms;
                 if self.walk.is_some() {
@@ -973,6 +986,41 @@ mod tests {
             t += 25;
         }
         assert!(seen.len() > 3, "idle frames seen: {seen:?}");
+    }
+
+    #[test]
+    fn the_first_tick_at_real_clock_time_does_not_replay_the_past() {
+        // Regression: the first tick used to fast-forward from 0 to the wall clock (decades of
+        // frames), freezing the UI thread, and with it Explorer's taskbar, for tens of seconds.
+        let a = Atlas::load(false, false);
+        let now = 1_797_000_000_000; // mid-December 2026, in ms
+        for base in [Base::Idle, Base::Working { sessions: 1 }] {
+            let mut p = Player::new(false);
+            p.x = 300;
+            let started = std::time::Instant::now();
+            p.tick(now, base, &a, &bounds());
+            p.tick(now + 25, base, &a, &bounds());
+            assert!(started.elapsed() < std::time::Duration::from_millis(50));
+            assert!(p.frame_start >= now, "frame_start {} < now", p.frame_start);
+        }
+    }
+
+    #[test]
+    fn a_late_tick_skips_missed_frames_in_a_few_steps() {
+        let a = Atlas::load(false, false);
+        let mut p = Player::new(false);
+        p.x = 300;
+        p.tick(1_000, Base::Working { sessions: 1 }, &a, &bounds());
+        p.last_tick = 999_999_999_000; // the pause guard sees no gap...
+        p.frame_start = 1_000; // ...but the frames are far behind
+        let started = std::time::Instant::now();
+        p.tick(
+            1_000_000_000_000,
+            Base::Working { sessions: 1 },
+            &a,
+            &bounds(),
+        );
+        assert!(started.elapsed() < std::time::Duration::from_millis(50));
     }
 
     #[test]
