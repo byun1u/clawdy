@@ -10,17 +10,62 @@ what is specific to macOS.
 ```bash
 git clone https://github.com/byun1u/clawdy ~/Work/Projects/MY/clawdy   # or git pull
 cd ~/Work/Projects/MY/clawdy
-claude      # then: "Read CLAUDE.md and docs/macos.md and start the macOS app, step 1"
+claude      # then: "Read CLAUDE.md and docs/macos.md and start the macOS app, step 0"
 ```
 
 Needed: Xcode with the current SDK, Homebrew, `brew install xcodegen`.
 
-Development machines (both on macOS 27):
+Development machines (both on macOS 27). Work **starts on the M1** (no notch); the notch steps wait
+for the M4. The models below are what the user remembers: **verify them first** (step 0).
 
-| Mac | Notch | Tests |
+| Mac (as told by the user) | Notch | Tests |
 |---|---|---|
-| MacBook Air M1, 13.3" | no | top bar (default), Dock; the oldest Apple silicon Mac |
-| MacBook Air M4 | yes | notch (default), top bar, Dock |
+| MacBook Air M1, 13" | no | top bar (default), Dock; the oldest Apple silicon Mac. **First machine** |
+| MacBook Air M4, "16 inch" (Air comes only in 13" and 15", so check) | yes | notch (default), top bar, Dock |
+
+### Step 0: identify the Macs and their screens (on each Mac, before any code)
+
+Run and record the results in a "Development Macs" table here (commit it; no serial numbers):
+```bash
+sysctl -n hw.model machdep.cpu.brand_string      # model identifier (e.g. MacBookAir10,1) and chip
+system_profiler SPHardwareDataType | grep -E "Model Name|Model Identifier|Chip|Memory"
+system_profiler SPDisplaysDataType               # panel resolution, "UI Looks like", Retina, each display
+sw_vers                                          # macOS version and build
+```
+Then, in System Settings → Displays, list every "Looks like" option the built-in display offers
+(and "Show all resolutions"), because the pet must be checked at each of them. Once `--print-screen`
+exists (step 2), add its output for every option. If a model differs from the table above, fix this
+file and CLAUDE.md before going on.
+
+### Step 0b: testing on Macs we do not have (research)
+
+The user has two Macs; the app must work on every Apple silicon Mac and display. Before writing the
+placement code, **research how macOS developers handle this** (Apple's Human Interface Guidelines
+and AppKit docs on the notch, safe areas and display scaling; open-source notch and menu bar apps
+such as Boring Notch, NotchNook-like projects, Ice, Hidden Bar, Stats; developer forums), and write
+the findings here as rules. Starting points to confirm or reject:
+- **Never branch on the model.** Read geometry from the system at run time (`NSScreen.frame`,
+  `visibleFrame`, `safeAreaInsets`, auxiliary areas, `backingScaleFactor`, `NSStatusBar.thickness`)
+  and lay out in points; a model table is for testing only.
+- **One pure layout function.** `Placement` takes the geometry as plain values and returns frames.
+  Unit-test it with a table of every known Apple silicon Mac and display: built-in resolutions, every
+  "Looks like" option, notch sizes, Dock sizes and positions, menu bar items. Fill the table from
+  Apple's tech specs pages (support.apple.com "Tech Specs") and from `--print-screen` reports.
+- **Change scaling on our own Macs**: each "Looks like" option changes the points and the scale
+  factor, so two Macs cover many geometries. An external display at other scalings and a
+  non-Retina display cover more.
+- **Virtual machines** (UTM, `tart`) accept any display size: use them for odd resolutions and
+  scale factors (no notch there).
+- **Debug overlay** (`--debug-layout`): draws the zone, the notch rect, the status items and the
+  Dock frames, so a screenshot shows at once what went wrong.
+- **Reports from users**: a menu item "Copy diagnostics" copies the `--print-screen` output (no
+  personal data) for a GitHub issue; add a "Display" field to the bug report template. A TestFlight-
+  like public beta (a pre-release on GitHub) before each release, asking owners of other models to try.
+- **Safe defaults**: whenever a reading is missing or odd (zero sizes, a notch wider than half the
+  screen, a status bar thicker than 60 pt), fall back to the top bar status item rather than drawing
+  in a wrong place, and log it.
+
+The result of this step is a short "Rules" list replacing the bullets above, plus the test table.
 
 ### 0.1 Supported Macs and macOS versions
 
@@ -313,20 +358,25 @@ regressions, some fixed in beta 5, plus a new `expandedInterfaceDelegate`
 current build early. macOS 27 also hides symbol images in `NSMenu` by default (release notes).
 
 ## 10. Order of work (each step ends with something you can run)
+0. Identify the Macs and screens (§0 step 0); research and rules for untested Macs (§0 step 0b).
 1. XcodeGen `project.yml` in `macos/`: app target (LSUIElement) + `clawdy-hook` CLI target, bundled in `Contents/MacOS`.
-2. `Atlas` + `MascotView`: the default pet animating in a plain test window; `--print-screen`.
-3. `NotchHost` on the development MacBook Air: ear beside the notch, both sides, walking ear.
-4. `DockHost`: bottom and side Dock, both sides, walking and hopping, knock by a new Dock icon.
-5. `TopBarHost`: free-space zone from status items (and app menus with AX), walking, knock,
-   status item fallback. Test on an external display or a Mac without a notch.
-6. `Placement`: offered places per Mac, default, fallback and return (lid closed, scaling,
-   displays added or removed, Dock hiding), Settings.
-7. `HookServer` + `clawdy-hook` + `HookInstaller` → states from real Claude Code sessions.
-8. `SessionStore`, reminder ladder, bubbles, needs-permission scenes for all three places.
-9. `ListPanel` + `Focuser`.
-10. Themes (New Year, snow), light/dark bars, L10n, autostart, menu, updates.
-11. Claude Desktop AX experiment (§6).
-12. Sign, notarize, DMG, README/site GIFs and screenshots for macOS (README.md and README.uk.md
+2. `Atlas` + `MascotView`: the default pet animating in a plain test window; `--print-screen`,
+   `--debug-layout`.
+3. `Placement` as a pure layout function with its unit-test table (§0 step 0b).
+4. `TopBarHost` on the M1: free-space zone from status items (and app menus with AX), walking,
+   knock, status item fallback, hiding (§1.1).
+5. `DockHost` on the M1: bottom and side Dock, both sides, walking and hopping, knock by a new Dock
+   icon, auto-hide.
+6. Places in Settings: offered places per Mac, default, fallback and return (scaling, displays
+   added or removed).
+7. `NotchHost` on the M4: ear beside the notch, both sides, walking ear, lid closed → back.
+   (If the M4 is not at hand yet, do steps 8–13 first and come back.)
+8. `HookServer` + `clawdy-hook` + `HookInstaller` → states from real Claude Code sessions.
+9. `SessionStore`, reminder ladder, bubbles, needs-permission scenes for all three places.
+10. `ListPanel` + `Focuser`.
+11. Themes (New Year, snow), light/dark bars, L10n, autostart, menu, updates, "Copy diagnostics".
+12. Claude Desktop AX experiment (§6).
+13. Sign, notarize, DMG, README/site GIFs and screenshots for macOS (README.md and README.uk.md
     together; the site's macOS "coming soon" becomes a download).
 
 ## 11. Acceptance checklist
@@ -356,5 +406,7 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
 - [ ] Idle CPU ≈ 0%, RAM < 30 MB; nothing slow on the main thread.
 - [ ] `arm64` only; builds with deployment target 15.0 with no availability warnings; runs in a
       VM on macOS 15 and on both Macs on macOS 27.
-- [ ] MacBook Air M1 13.3" (no notch): 2 places, top bar by default; MacBook Air M4: 3 places,
+- [ ] Step 0 done: models, screens and every "Looks like" option recorded; step 0b rules written;
+      `Placement` unit tests cover the table of known Macs.
+- [ ] MacBook Air M1 13" (no notch): 2 places, top bar by default; MacBook Air M4: 3 places,
       notch by default.
