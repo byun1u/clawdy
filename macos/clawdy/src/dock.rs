@@ -696,6 +696,27 @@ impl DockPet {
             .collect()
     }
 
+    /// The pet on screen for clicks: its own frame.
+    pub fn pet_rect(&self) -> NSRect {
+        let l = &self.layout;
+        let pos = self.player.draw_pos(&self.atlas) as f64 * self.cell;
+        if l.vertical {
+            ns_rect(Rect {
+                x: l.home.0,
+                y: l.zone.max_y() - pos - l.pet.h,
+                w: l.pet.w,
+                h: l.pet.h,
+            })
+        } else {
+            ns_rect(Rect {
+                x: l.zone.x + pos,
+                y: l.zone.y,
+                w: l.pet.w,
+                h: l.zone.h,
+            })
+        }
+    }
+
     /// The side of the icons the pet is on now.
     pub fn side(&self) -> Side {
         match self.layout.place {

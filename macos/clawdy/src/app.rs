@@ -42,14 +42,23 @@ use clawdy_core::sessions::{Event, OneShot, Store};
 use dispatch2::DispatchQueue;
 use objc2_core_graphics::{CGEventSource, CGEventSourceStateID, CGEventType};
 
-use clawdy_core::behavior::BUBBLE_MS;
+use clawdy_core::behavior::{BUBBLE_MS, SNOOZE_MS};
 use clawdy_core::i18n::I18n;
+use clawdy_core::sessions::SessionState;
+use objc2::runtime::AnyObject;
+use objc2_app_kit::{
+    NSBackingStoreType, NSColor, NSEvent, NSEventMask, NSEventType, NSPanel,
+    NSWindowCollectionBehavior, NSWindowStyleMask,
+};
+use objc2_foundation::{NSPoint, NSRect, NSSize};
 
 use crate::bubble::Bubble;
 use crate::demo::{STATE_MS, STATES};
 use crate::dock::{self, DockPet};
+use crate::focus::{self, Target};
 use crate::hooks;
 use crate::l10n;
+use crate::list::{List, Row};
 use crate::placement::{self, Choice, PlaceKind, Placed, Side};
 use crate::procs::{self, Snapshot};
 use crate::screens;
@@ -106,6 +115,84 @@ thread_local! {
     static GEN: Cell<u64> = const { Cell::new(0) };
 }
 
+/// The pet's click target: transparent, but it takes clicks (`ignoresMouseEvents` false).
+fn hit_panel(mtm: MainThreadMarker) -> Retained<NSPanel> {
+    let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
+        mtm.alloc(),
+        NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1.0, 1.0)),
+        NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
+        NSBackingStoreType::Buffered,
+        false,
+    );
+    unsafe { panel.setReleasedWhenClosed(false) };
+    panel.setOpaque(false);
+    panel.setBackgroundColor(Some(&NSColor::clearColor()));
+    panel.setHasShadow(false);
+    panel.setIgnoresMouseEvents(false);
+    panel.setLevel(26); // over the pet's panel (menu bar 24, status items 25; Dock 21)
+    panel.setCollectionBehavior(
+        NSWindowCollectionBehavior::CanJoinAllSpaces
+            | NSWindowCollectionBehavior::Stationary
+            | NSWindowCollectionBehavior::IgnoresCycle,
+    );
+    panel
+}
+
+/// Mouse clicks: in our own windows (the pet, the list) and anywhere else (closes the list).
+fn monitors() -> Vec<Retained<AnyObject>> {
+    let mask = NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown;
+    let local = RcBlock::new(|e: NonNull<NSEvent>| -> *mut NSEvent {
+        on_click(unsafe { e.as_ref() }, true);
+        e.as_ptr()
+    });
+    let global = RcBlock::new(|e: NonNull<NSEvent>| on_click(unsafe { e.as_ref() }, false));
+    let mut out = Vec::new();
+    if let Some(m) = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &local) }
+    {
+        out.push(m);
+    }
+    if let Some(m) = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(mask, &global) {
+        out.push(m);
+    }
+    out
+}
+
+/// A click: on the pet toggles the list; on a row brings that session forward; elsewhere closes
+/// the list. Right click: the menu comes with step 11.
+fn on_click(e: &NSEvent, ours: bool) {
+    let (Some(mtm), Some(app)) = (MainThreadMarker::new(), APP.with(|a| a.borrow().clone())) else {
+        return;
+    };
+    let Ok(mut a) = app.try_borrow_mut() else {
+        return;
+    };
+    let window = if ours { e.window(mtm) } else { None };
+    let p = NSEvent::mouseLocation();
+    if let Some(w) = window.as_deref() {
+        if a.list.owns(w) {
+            if let Some(t) = a.list.clicked(p) {
+                focus::focus(t);
+            }
+            a.list.close();
+            return;
+        }
+        let on_pet = std::ptr::eq(w, &**a.hit as &objc2_app_kit::NSWindow)
+            || match &a.host {
+                Host::TopBar(t) => t.owns(mtm, w),
+                Host::Dock(_) => false,
+            };
+        if on_pet && e.r#type() == NSEventType::LeftMouseDown {
+            if a.list.is_open() {
+                a.list.close();
+            } else {
+                a.open_list(mtm);
+            }
+            return;
+        }
+    }
+    a.list.close();
+}
+
 /// Wakes the main thread now (from any thread).
 fn poke() {
     DispatchQueue::main().exec_async(|| {
@@ -155,6 +242,13 @@ struct App {
     bubble: Bubble,
     /// The bubble's text and until when it shows (Unix ms).
     bubble_text: Option<(String, u64)>,
+    list: List,
+    /// A transparent panel over the pet that takes its clicks (the pet's own panel lets clicks
+    /// through to the menus or apps under it).
+    hit: Retained<NSPanel>,
+    /// Reminders wait until then (the list was opened, PROTOCOL §5.3).
+    snooze_until: u64,
+    _monitors: Vec<Retained<AnyObject>>,
 }
 
 /// Starts the app; false when another Clawdy already runs (the caller quits).
@@ -192,6 +286,10 @@ pub fn run(mtm: MainThreadMarker, over: Overrides) -> bool {
         i18n: l10n::load(),
         bubble: Bubble::new(mtm),
         bubble_text: None,
+        list: List::new(mtm),
+        hit: hit_panel(mtm),
+        snooze_until: 0,
+        _monitors: monitors(),
         host,
         choice,
         over,
@@ -344,7 +442,7 @@ impl App {
             wait: self.store.wait(),
             last_activity: self.last_activity.max(self.store.last_event),
             user_idle_ms: user_idle_ms(),
-            snooze_until: 0, // the list (step 10) snoozes reminders
+            snooze_until: self.snooze_until,
         };
         let (base, remind) = self.brain.decide(&world);
         let now = world.now;
@@ -377,6 +475,62 @@ impl App {
             self.say(text);
         }
         base
+    }
+
+    /// The waiting sessions as list rows.
+    fn rows(&self) -> Vec<Row> {
+        self.store
+            .waiting()
+            .into_iter()
+            .map(|s| Row {
+                title: s.title(),
+                subtitle: self.i18n.host(&s.host),
+                since: s.since,
+                attention: s.state == SessionState::Attention,
+                error: s.error,
+                target: Target {
+                    host: s.host.clone(),
+                    claude_pid: s.pid,
+                    cwd: s.cwd.clone(),
+                },
+            })
+            .collect()
+    }
+
+    /// Opens the list next to the pet; opening it snoozes the reminders (PROTOCOL §5.3).
+    fn open_list(&mut self, mtm: MainThreadMarker) {
+        let (x, y, toward) = match &self.host {
+            Host::TopBar(t) => t.anchor(mtm),
+            Host::Dock(d) => d.anchor(),
+        };
+        self.bubble_text = None;
+        self.bubble.hide();
+        self.snooze_until = unix_ms() + SNOOZE_MS;
+        let rows = self.rows();
+        self.list.open(mtm, rows, (x, y, toward), &self.i18n);
+    }
+
+    /// Keeps the click target over the pet.
+    fn place_hit(&mut self) {
+        let rect = match &self.host {
+            Host::TopBar(t) => t.pet_rect(),
+            Host::Dock(d) => Some(d.pet_rect()),
+        };
+        match rect {
+            Some(r) => {
+                if self.hit.frame() != r {
+                    log(&format!(
+                        "pet at {}x{} ({}, {})",
+                        r.size.width, r.size.height, r.origin.x, r.origin.y
+                    ));
+                    self.hit.setFrame_display(r, false);
+                }
+                if !self.hit.isVisible() {
+                    self.hit.orderFrontRegardless();
+                }
+            }
+            None => self.hit.orderOut(None),
+        }
     }
 
     fn waiting_text(&self, count: usize) -> String {
@@ -501,11 +655,18 @@ fn tick(a: &mut App, mtm: MainThreadMarker) -> u64 {
         Host::Dock(d) => d.tick(mtm, now, base),
     };
     a.show_bubble(mtm);
+    a.place_hit();
+    if a.list.is_open() {
+        let rows = a.rows();
+        a.list.refresh(mtm, rows, &a.i18n);
+    }
     let state_ms = if a.demo() {
         (a.state_since + STATE_MS).saturating_sub(now)
     } else {
         u64::MAX
     };
     let settings_ms = (a.settings_read + SETTINGS_MS).saturating_sub(now);
-    host_ms.min(state_ms).min(settings_ms).max(1)
+    // the open list follows the mouse (hover) and the minutes
+    let list_ms = if a.list.is_open() { 100 } else { u64::MAX };
+    host_ms.min(state_ms).min(settings_ms).min(list_ms).max(1)
 }

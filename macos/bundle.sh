@@ -23,5 +23,6 @@ else
 fi
 # The helper first, then the app (signing the app seals what is inside it).
 codesign --force --options runtime --timestamp=none -s "$sign_id" "$app/Contents/MacOS/clawdy-hook"
-codesign --force --options runtime --timestamp=none -s "$sign_id" "$app"
+codesign --force --options runtime --timestamp=none --entitlements Clawdy.entitlements \
+    -s "$sign_id" "$app"
 echo "$app ($version, signed: $sign_id)"

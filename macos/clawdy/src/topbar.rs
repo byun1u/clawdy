@@ -19,8 +19,8 @@ use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAppearanceCustomization, NSApplication,
-    NSBackingStoreType, NSColor, NSPanel, NSStatusBar, NSStatusItem, NSWindowCollectionBehavior,
-    NSWindowStyleMask, NSWorkspace,
+    NSBackingStoreType, NSColor, NSPanel, NSStatusBar, NSStatusItem, NSWindow,
+    NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{
@@ -398,6 +398,30 @@ impl TopBar {
                     Toward::Down,
                 )
             }
+        }
+    }
+
+    /// The pet on screen for clicks (the panel): its own frame across the bar. None for the
+    /// status item, whose button takes its clicks itself (`owns`).
+    pub fn pet_rect(&self) -> Option<NSRect> {
+        let Host::Panel { left, .. } = &self.host else {
+            return None;
+        };
+        let pos = self.player.draw_pos(&self.atlas) as f64 * self.cell;
+        Some(NSRect::new(
+            NSPoint::new(left + pos, self.strip_y),
+            NSSize::new(self.size.w, self.strip_h),
+        ))
+    }
+
+    /// The status item's window (its clicks are the pet's).
+    pub fn owns(&self, mtm: MainThreadMarker, w: &NSWindow) -> bool {
+        match &self.host {
+            Host::Item { item, .. } => item
+                .button(mtm)
+                .and_then(|b| b.window())
+                .is_some_and(|bw| std::ptr::eq(&*bw, w)),
+            Host::Panel { .. } => false,
         }
     }
 

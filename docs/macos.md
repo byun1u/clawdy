@@ -571,7 +571,23 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
      `CLAWDY_NO_AX=1`, status item) and both Dock sides; the scene on both Dock sides, in the
      widened status item, and on a left Dock (tilesize 16) with the guest; the user's Dock was
      restored afterwards. The notch's scene comes with step 7.
-10. `ListPanel` + `Focuser`.
+10. ✅ `ListPanel` + `Focuser` (`list.rs`, `focus.rs`, `app.rs`): a click on the pet opens the
+    list of waiting sessions (the Windows list: 300 pt, header, rows with the status dot, title,
+    host and "waiting 5 min", hover, system light/dark), next to the pet away from its bar;
+    opening it snoozes reminders (PROTOCOL §5.3). A click on a row brings that session's existing
+    tab forward and closes the list; a click elsewhere closes it.
+    - Clicks: the status item's own window, or a transparent panel kept over the pet
+      (`ignoresMouseEvents` false) while the pet's panel lets clicks through; both read by a local
+      event monitor (no Objective-C classes), outside clicks by a global one.
+    - Focus: from the session's `claude` process up to the first `.app`. Parents come from
+      `PROC_PIDT_SHORTBSDINFO`: the full info is refused for the root-owned `login` between
+      Terminal and the shell. Terminal.app / iTerm2 by `tty` with AppleScript (`osascript`),
+      VS Code with `open -a … <cwd>`, Claude Desktop and other apps with `open` (LaunchServices:
+      `NSRunningApplication.activate` is refused to a background app since macOS 14).
+    - The hardened runtime refuses Apple Events silently without
+      `com.apple.security.automation.apple-events`: `Clawdy.entitlements`, signed in `bundle.sh`.
+    - Checked on the M1: click on the pet → list with a waiting session → click on the row → the
+      session's Terminal tab came to the front (from Finder).
 11. Themes (New Year, snow), light/dark bars, L10n, autostart, menu, updates, "Copy diagnostics".
 12. Claude Desktop AX experiment (§6).
 13. Sign, notarize, DMG, README/site GIFs and screenshots for macOS (README.md and README.uk.md

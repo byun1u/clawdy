@@ -1,0 +1,365 @@
+//! The list of waiting sessions (docs/macos.md §1 "Click", PROTOCOL §4): our own panel in the
+//! system light/dark theme with the Windows list's sizes and colours (300 pt wide, a 34 pt header,
+//! 42 pt rows: a status dot, the title and the host, "waiting 5 min" on the right). A click on a
+//! row brings that session's existing window forward (`focus.rs`) and closes the list; a click
+//! anywhere else closes it. Opened away from the pet's bar, like the bubble.
+
+use objc2::MainThreadMarker;
+use objc2::rc::Retained;
+use objc2_app_kit::{
+    NSApplication, NSBackingStoreType, NSColor, NSEvent, NSFont, NSFontWeightRegular,
+    NSFontWeightSemibold, NSPanel, NSScreen, NSWindow, NSWindowCollectionBehavior,
+    NSWindowStyleMask,
+};
+use objc2_core_foundation::{CFType, CGFloat, CGPoint, CGRect, CGSize};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+use objc2_quartz_core::{
+    CALayer, CATextLayer, kCAAlignmentLeft, kCAAlignmentRight, kCATruncationEnd,
+};
+
+use clawdy_core::i18n::I18n;
+
+use crate::bubble::Toward;
+use crate::focus::Target;
+
+const WIDTH: CGFloat = 300.0;
+const HEADER: CGFloat = 34.0;
+const ROW: CGFloat = 42.0;
+const MARGIN: CGFloat = 12.0;
+const BOTTOM_PAD: CGFloat = 6.0;
+const RADIUS: CGFloat = 10.0;
+/// Above apps and the menu bar.
+const LEVEL: isize = 101;
+
+#[derive(Clone, Debug)]
+pub struct Row {
+    pub title: String,
+    pub subtitle: String,
+    /// When it started waiting (Unix ms).
+    pub since: u64,
+    pub attention: bool,
+    pub error: bool,
+    pub target: Target,
+}
+
+struct Theme {
+    bg: u32,
+    fg: u32,
+    muted: u32,
+    hover: u32,
+    accent: u32,
+    attention: u32,
+    border: u32,
+}
+
+/// The Windows list's colours.
+fn theme(dark: bool) -> Theme {
+    if dark {
+        Theme {
+            bg: 0x2B2B2B,
+            fg: 0xF2F2F2,
+            muted: 0xA8A8A8,
+            hover: 0x3A3A3A,
+            accent: 0x6CB4FF,
+            attention: 0xE8896B,
+            border: 0x454545,
+        }
+    } else {
+        Theme {
+            bg: 0xF9F9F9,
+            fg: 0x1A1A1A,
+            muted: 0x5F5F5F,
+            hover: 0xEAEAEA,
+            accent: 0x2F7FD1,
+            attention: 0xD97757,
+            border: 0xD0D0D0,
+        }
+    }
+}
+
+fn rgb(c: u32) -> Retained<NSColor> {
+    let f = |s: u32| ((c >> s) & 0xFF) as CGFloat / 255.0;
+    NSColor::colorWithSRGBRed_green_blue_alpha(f(16), f(8), f(0), 1.0)
+}
+
+fn rect(x: f64, y: f64, w: f64, h: f64) -> CGRect {
+    CGRect::new(CGPoint::new(x, y), CGSize::new(w, h))
+}
+
+pub struct List {
+    panel: Retained<NSPanel>,
+    rows: Vec<Row>,
+    hover: Option<usize>,
+    open: bool,
+    /// The anchor it was opened at, to keep it there when the rows change.
+    anchor: (f64, f64, Toward),
+    /// The text drawn last (the durations change every minute): no redraw when equal.
+    drawn: Option<String>,
+}
+
+impl List {
+    pub fn new(mtm: MainThreadMarker) -> List {
+        let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
+            mtm.alloc(),
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(WIDTH, HEADER)),
+            NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
+            NSBackingStoreType::Buffered,
+            false,
+        );
+        unsafe { panel.setReleasedWhenClosed(false) };
+        panel.setOpaque(false);
+        panel.setBackgroundColor(Some(&NSColor::clearColor()));
+        panel.setHasShadow(true);
+        panel.setLevel(LEVEL);
+        panel.setCollectionBehavior(
+            NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::Stationary
+                | NSWindowCollectionBehavior::IgnoresCycle
+                | NSWindowCollectionBehavior::FullScreenAuxiliary,
+        );
+        if let Some(view) = panel.contentView() {
+            view.setWantsLayer(true);
+        }
+        List {
+            panel,
+            rows: Vec::new(),
+            hover: None,
+            open: false,
+            anchor: (0.0, 0.0, Toward::Down),
+            drawn: None,
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub fn owns(&self, w: &NSWindow) -> bool {
+        self.open && std::ptr::eq(w, &**self.panel as &NSWindow)
+    }
+
+    pub fn open(
+        &mut self,
+        mtm: MainThreadMarker,
+        rows: Vec<Row>,
+        anchor: (f64, f64, Toward),
+        t: &I18n,
+    ) {
+        self.rows = rows;
+        self.anchor = anchor;
+        self.hover = None;
+        self.open = true;
+        self.drawn = None;
+        self.draw(mtm, t);
+        self.panel.orderFrontRegardless();
+    }
+
+    pub fn close(&mut self) {
+        if self.open {
+            self.open = false;
+            self.panel.orderOut(None);
+        }
+    }
+
+    /// New rows (sessions changed) or a new minute: redraw if anything shows differently.
+    pub fn refresh(&mut self, mtm: MainThreadMarker, rows: Vec<Row>, t: &I18n) {
+        if !self.open {
+            return;
+        }
+        self.rows = rows;
+        // the row under the mouse
+        let p = NSEvent::mouseLocation();
+        let hover = self.row_at(p);
+        if hover != self.hover {
+            self.hover = hover;
+            self.drawn = None;
+        }
+        self.draw(mtm, t);
+    }
+
+    /// The row under a screen point.
+    fn row_at(&self, p: NSPoint) -> Option<usize> {
+        let f = self.panel.frame();
+        let top = f.origin.y + f.size.height - HEADER;
+        if p.x < f.origin.x || p.x > f.origin.x + f.size.width || p.y > top {
+            return None;
+        }
+        let i = ((top - p.y) / ROW).floor();
+        (i >= 0.0 && (i as usize) < self.rows.len()).then_some(i as usize)
+    }
+
+    /// A click in the list: the row's target.
+    pub fn clicked(&self, p: NSPoint) -> Option<Target> {
+        self.row_at(p).map(|i| self.rows[i].target.clone())
+    }
+
+    fn draw(&mut self, mtm: MainThreadMarker, t: &I18n) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        let waited: Vec<String> = self.rows.iter().map(|r| waited(r, now, t)).collect();
+        let key = format!(
+            "{:?}{:?}{:?}",
+            self.hover,
+            waited,
+            self.rows.iter().map(|r| &r.title).collect::<Vec<_>>()
+        );
+        if self.drawn.as_deref() == Some(key.as_str()) {
+            return;
+        }
+        self.drawn = Some(key);
+        let dark = NSApplication::sharedApplication(mtm)
+            .effectiveAppearance()
+            .name()
+            .to_string()
+            .contains("Dark");
+        let th = theme(dark);
+        let n = self.rows.len().max(1) as f64;
+        let h = HEADER + n * ROW + BOTTOM_PAD;
+        let Some(root) = self.panel.contentView().and_then(|v| v.layer()) else {
+            return;
+        };
+        let scale = self
+            .panel
+            .screen()
+            .or_else(|| NSScreen::mainScreen(mtm))
+            .map_or(2.0, |s| s.backingScaleFactor());
+        let content = CALayer::new();
+        content.setFrame(rect(0.0, 0.0, WIDTH, h));
+        content.setBackgroundColor(Some(&rgb(th.bg).CGColor()));
+        content.setCornerRadius(RADIUS);
+        content.setBorderWidth(1.0);
+        content.setBorderColor(Some(&rgb(th.border).CGColor()));
+        content.setMasksToBounds(true);
+        let text = |s: &str, size: f64, bold: bool, color: u32, frame: CGRect, right: bool| {
+            let l = CATextLayer::new();
+            let weight = unsafe {
+                if bold {
+                    NSFontWeightSemibold
+                } else {
+                    NSFontWeightRegular
+                }
+            };
+            let font = NSFont::systemFontOfSize_weight(size, weight);
+            let font: &CFType = unsafe { &*(&*font as *const NSFont).cast() };
+            unsafe {
+                l.setFont(Some(font));
+                l.setString(Some(&NSString::from_str(s)));
+                l.setAlignmentMode(if right {
+                    kCAAlignmentRight
+                } else {
+                    kCAAlignmentLeft
+                });
+                l.setTruncationMode(kCATruncationEnd);
+            }
+            l.setFontSize(size);
+            l.setForegroundColor(Some(&rgb(color).CGColor()));
+            l.setContentsScale(scale);
+            l.setFrame(frame);
+            content.addSublayer(&l);
+        };
+        // y counts from the bottom: the header is at the top
+        text(
+            &t.t("list.title"),
+            12.0,
+            true,
+            th.muted,
+            rect(MARGIN, h - HEADER + 9.0, WIDTH - 2.0 * MARGIN, 16.0),
+            false,
+        );
+        if self.rows.is_empty() {
+            text(
+                &t.t("list.empty"),
+                12.0,
+                false,
+                th.muted,
+                rect(MARGIN, h - HEADER - ROW + 13.0, WIDTH - 2.0 * MARGIN, 16.0),
+                false,
+            );
+        }
+        for (i, row) in self.rows.iter().enumerate() {
+            let top = h - HEADER - (i as f64 + 1.0) * ROW;
+            if self.hover == Some(i) {
+                let hl = CALayer::new();
+                hl.setFrame(rect(4.0, top, WIDTH - 8.0, ROW));
+                hl.setCornerRadius(4.0);
+                hl.setBackgroundColor(Some(&rgb(th.hover).CGColor()));
+                content.addSublayer(&hl);
+            }
+            let dot = CALayer::new();
+            dot.setFrame(rect(MARGIN, top + ROW / 2.0 - 3.5, 7.0, 7.0));
+            dot.setCornerRadius(3.5);
+            let c = if row.attention {
+                th.attention
+            } else {
+                th.accent
+            };
+            dot.setBackgroundColor(Some(&rgb(c).CGColor()));
+            content.addSublayer(&dot);
+            let left = MARGIN + 16.0;
+            let right_w = 110.0;
+            text(
+                &waited[i],
+                12.0,
+                false,
+                th.muted,
+                rect(WIDTH - MARGIN - right_w, top + 13.0, right_w, 16.0),
+                true,
+            );
+            let title_w = WIDTH - left - MARGIN - right_w - 6.0;
+            text(
+                &row.title,
+                13.0,
+                true,
+                th.fg,
+                rect(left, top + 20.0, title_w, 17.0),
+                false,
+            );
+            text(
+                &row.subtitle,
+                11.0,
+                false,
+                th.muted,
+                rect(left, top + 5.0, title_w, 15.0),
+                false,
+            );
+        }
+        if let Some(old) = unsafe { root.sublayers() } {
+            for l in old.iter() {
+                l.removeFromSuperlayer();
+            }
+        }
+        root.addSublayer(&content);
+        // where: away from the pet's bar, on its display
+        let (ax, ay, toward) = self.anchor;
+        let (mut x, mut y) = match toward {
+            Toward::Down => (ax - WIDTH / 2.0, ay - h - 4.0),
+            Toward::Up => (ax - WIDTH / 2.0, ay + 4.0),
+            Toward::Right => (ax + 4.0, ay - h / 2.0),
+            Toward::Left => (ax - WIDTH - 4.0, ay - h / 2.0),
+        };
+        if let Some(s) = NSScreen::mainScreen(mtm) {
+            let f = s.visibleFrame();
+            x = x.clamp(f.origin.x + 4.0, f.origin.x + f.size.width - WIDTH - 4.0);
+            y = y.clamp(f.origin.y + 4.0, f.origin.y + f.size.height - h);
+        }
+        self.panel.setFrame_display(
+            NSRect::new(NSPoint::new(x.round(), y.round()), NSSize::new(WIDTH, h)),
+            true,
+        );
+    }
+}
+
+/// "waiting 5 min", "needs approval 2 min", "just now", "error" (the Windows rules).
+fn waited(r: &Row, now: u64, t: &I18n) -> String {
+    let elapsed = now.saturating_sub(r.since);
+    if r.error {
+        t.t("list.error")
+    } else if elapsed < 60_000 {
+        t.t("duration.just_now")
+    } else if r.attention {
+        t.f("list.attention_for", &[("duration", t.duration(elapsed))])
+    } else {
+        t.f("list.waiting_for", &[("duration", t.duration(elapsed))])
+    }
+}

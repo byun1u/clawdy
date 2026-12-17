@@ -104,7 +104,7 @@ fn ancestry() -> (Option<u32>, &'static str) {
         if pid <= 1 {
             break;
         }
-        let Some(info) = bsd_info(pid) else {
+        let Some(parent) = ppid(pid) else {
             break;
         };
         let p = path(pid);
@@ -119,7 +119,7 @@ fn ancestry() -> (Option<u32>, &'static str) {
             host = "vscode";
             break;
         }
-        pid = info.pbi_ppid as i32;
+        pid = parent;
     }
     (claude_pid, host)
 }
@@ -128,6 +128,23 @@ fn ancestry() -> (Option<u32>, &'static str) {
 /// (`~/.local/share/claude/versions/2.1.352`, whose process name is its version).
 fn is_claude_code(path: &str) -> bool {
     path.rsplit('/').next() == Some("claude") || path.contains("/claude/versions/")
+}
+
+/// A process's parent. The short info is readable for any process (the full one is not for
+/// another user's, such as the root-owned `login` between Terminal and the shell).
+fn ppid(pid: i32) -> Option<i32> {
+    let mut info: libc::proc_bsdshortinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdshortinfo>() as c_int;
+    let n = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDT_SHORTBSDINFO,
+            0,
+            (&mut info as *mut libc::proc_bsdshortinfo).cast(),
+            size,
+        )
+    };
+    (n == size).then_some(info.pbsi_ppid as i32)
 }
 
 /// The controlling terminal of a process, as `/dev/ttys003`.
