@@ -70,6 +70,9 @@ yet. Before the next Windows release, on the PC:
       state or bounds change, click, bubble); compare CPU in Task Manager before and after.
 - [ ] The same idea for drawing: cache frame bitmaps per (clip, frame, mirrored) and only move the
       window while walking, instead of redrawing the surface on every step.
+- [ ] `core::anim::WIDEST` (widest clip, 112/84 cells) is new, with a test against the atlases.
+      On the Mac a place is offered only when its zone fits it (the user's rule: no place without
+      room for every animation); consider the same for the Windows taskbar zones.
 
 ## Architecture
 
