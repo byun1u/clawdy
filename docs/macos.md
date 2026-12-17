@@ -17,8 +17,13 @@ Needed: Xcode with the current SDK (SDK, `codesign`, `notarytool`; run `sudo xco
 once), Rust via `rustup` (target `aarch64-apple-darwin`). The app is Rust + `objc2`, not Swift
 (ANALYSIS §4.1), so no Xcode project is needed.
 
-Build and run (bundle id `io.github.byun1u.clawdy`, ad-hoc signed until Developer ID exists):
+Build and run (bundle id `io.github.byun1u.clawdy`). Once per Mac, `macos/dev-cert.sh` creates a
+self-signed "Clawdy Dev" code signing identity in the login keychain; `bundle.sh` signs with it,
+so the designated requirement (bundle id + certificate) stays the same across rebuilds and the
+Accessibility permission is kept (an ad-hoc signature changes with every build). Releases use
+Developer ID (§8).
 ```bash
+macos/dev-cert.sh                                  # once per Mac
 macos/bundle.sh && open macos/build/Clawdy.app     # release build → macos/build/Clawdy.app
 (cd core && cargo test)                            # shared logic tests
 (cd macos && cargo clippy --all-targets -- -D warnings)
