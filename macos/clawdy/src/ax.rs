@@ -22,8 +22,10 @@ use objc2_core_foundation::{
 /// How long one AX call may wait for an app that does not answer.
 const TIMEOUT_S: f32 = 0.05;
 
+/// `CLAWDY_NO_AX=1` makes the app behave as without the permission (testing those paths from a
+/// terminal that has it).
 pub fn trusted() -> bool {
-    unsafe { AXIsProcessTrusted() }
+    std::env::var_os("CLAWDY_NO_AX").is_none() && unsafe { AXIsProcessTrusted() }
 }
 
 /// Shows the system's Accessibility prompt (once; the menu has an item to ask again, §1.2).

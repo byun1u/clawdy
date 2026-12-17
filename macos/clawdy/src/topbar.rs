@@ -34,6 +34,7 @@ use clawdy_core::behavior::{Base, Phase};
 use clawdy_core::fit::{Span, knock_dir};
 
 use crate::ax;
+use crate::bubble::Toward;
 use crate::l10n;
 use crate::menubar::{Bar, Watch};
 use crate::pet::PetLayer;
@@ -378,6 +379,28 @@ impl TopBar {
         tick(self, mtm, now, base)
     }
 
+    /// Where a bubble's tail points (screen points): under the pet, the bubble below the bar.
+    pub fn anchor(&self, mtm: MainThreadMarker) -> (f64, f64, Toward) {
+        let pos = self.player.draw_pos(&self.atlas) as f64 * self.cell;
+        match &self.host {
+            Host::Panel { left, .. } => {
+                (left + pos + self.size.w / 2.0, self.strip_y, Toward::Down)
+            }
+            Host::Item { item, .. } => {
+                let f = item
+                    .button(mtm)
+                    .and_then(|b| b.window())
+                    .map(|w| w.frame())
+                    .unwrap_or_default();
+                (
+                    f.origin.x + GAP / 2.0 + pos + self.size.w / 2.0,
+                    f.origin.y,
+                    Toward::Down,
+                )
+            }
+        }
+    }
+
     /// A one-shot clip (done, error, wave, …).
     pub fn request(&mut self, shot: Shot) {
         self.player.request(shot);
@@ -410,22 +433,31 @@ fn tick(t: &mut TopBar, mtm: MainThreadMarker, now: u64, base: Base) -> u64 {
             Host::Panel { .. } => t.follow(l, r, now),
         }
     }
+    let b = t.bounds();
+    t.player.x = t.player.x.clamp(b.min_x, b.max_x);
+    t.player.tick(now, base, &t.atlas, &b);
     if let Host::Item { .. } = t.host {
-        // walking (after the first reminder) widens the item; back home, it narrows again
+        // Walking (after the first reminder) widens the item; so does a wide clip (the
+        // needs-permission scene reaches 45 cells left of the pet). Back home, it narrows.
         let walking = base == Base::Waiting(Phase::Walk);
+        let wide = (t.atlas.clip(t.player.clip).w as f64 * t.cell + GAP).ceil();
         if walking && t.len <= t.home_len {
             let len = t.walk_len(mtm);
             t.set_len(len);
+        } else if !walking && wide > t.len {
+            t.set_len(wide);
         }
         let b = t.bounds();
-        if !walking && t.len > t.home_len && t.player.x == b.home && t.player.clip != "walk" {
+        if !walking
+            && wide <= t.home_len
+            && t.len > t.home_len
+            && t.player.x == b.home
+            && t.player.clip != "walk"
+        {
             let home_len = t.home_len;
             t.set_len(home_len);
         }
     }
-    let b = t.bounds();
-    t.player.x = t.player.x.clamp(b.min_x, b.max_x);
-    t.player.tick(now, base, &t.atlas, &b);
     t.pet.render(&t.atlas, &t.player);
     t.player
         .next_due(&t.atlas)

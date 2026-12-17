@@ -35,7 +35,7 @@ pub const STATES: [(&str, Base, Option<Shot>); 10] = [
     ("done", Base::Idle, Some(Shot::Done)),
     ("waiting", Base::Waiting(Phase::Stand), Some(Shot::Wave)),
     ("walking", Base::Waiting(Phase::Walk), None),
-    ("permission", Base::Attention(Phase::Guard), None),
+    ("permission", Base::Attention(Phase::Guard), Some(Shot::Scene)),
     ("error", Base::Idle, Some(Shot::Error)),
     ("compacting", Base::Compacting, None),
 ];

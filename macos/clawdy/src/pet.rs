@@ -15,6 +15,7 @@ use objc2_core_graphics::{
 use objc2_quartz_core::{CALayer, CATransaction, kCAFilterNearest};
 
 use clawdy_core::anim::{Atlas, Player};
+use clawdy_core::scenes::Guest;
 
 /// One frame image: clip, frame, mirrored.
 type ImageKey = (&'static str, usize, bool);
@@ -143,5 +144,76 @@ fn image(buf: &[u32], w: usize, h: usize) -> Option<CFRetained<CGImage>> {
             false,
             CGColorRenderingIntent::RenderingIntentDefault,
         )
+    }
+}
+
+/// The second pet of a side Dock's scenes (`core::scenes`): it comes out of the Dock's icons, so
+/// it lives in its own panel over them. Positions run down from the zone's top like the pet's;
+/// rows at or past `cut` are not drawn (still behind an icon).
+pub struct GuestLayer {
+    pub layer: Retained<CALayer>,
+    /// The pet's left edge and the zone's top, in the guest panel's points.
+    x: f64,
+    zone_top: f64,
+    cell: f64,
+    last: Option<(Guest, bool)>,
+}
+
+impl GuestLayer {
+    pub fn new(cell: f64, x: f64, zone_top: f64) -> GuestLayer {
+        let layer = CALayer::new();
+        unsafe {
+            layer.setMagnificationFilter(kCAFilterNearest);
+            layer.setMinificationFilter(kCAFilterNearest);
+        }
+        GuestLayer {
+            layer,
+            x,
+            zone_top,
+            cell,
+            last: None,
+        }
+    }
+
+    /// Draws the guest when it changed; returns whether one is shown.
+    pub fn render(&mut self, atlas: &Atlas, guest: Option<Guest>, mirror: bool) -> bool {
+        let Some(g) = guest else {
+            self.last = None;
+            return false;
+        };
+        if self.last == Some((g, mirror)) {
+            return true;
+        }
+        self.last = Some((g, mirror));
+        let clip = atlas.clip(g.clip);
+        let anchor = if mirror {
+            clip.w - atlas.fw as usize - clip.anchor
+        } else {
+            clip.anchor
+        } as i32;
+        let mut buf = vec![0u32; clip.w * clip.h];
+        atlas.draw(&mut buf, clip.w, g.clip, g.frame, anchor, 0, 1, mirror);
+        if let Some(cut) = g.cut {
+            // behind the icon: nothing at or past the cut line
+            let from = ((cut - g.pos).clamp(0, clip.h as i32) as usize) * clip.w;
+            buf[from..].fill(0);
+        }
+        let Some(img) = image(&buf, clip.w, clip.h) else {
+            return true;
+        };
+        let c = self.cell;
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        let contents: &AnyObject = unsafe { &*(&*img as *const CGImage).cast() };
+        unsafe { self.layer.setContents(Some(contents)) };
+        self.layer.setFrame(CGRect::new(
+            CGPoint::new(
+                self.x - anchor as f64 * c,
+                self.zone_top - (g.pos + clip.h as i32) as f64 * c,
+            ),
+            CGSize::new(clip.w as f64 * c, clip.h as f64 * c),
+        ));
+        CATransaction::commit();
+        true
     }
 }

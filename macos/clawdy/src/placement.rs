@@ -16,9 +16,9 @@ const MAX_BAR: f64 = 60.0;
 const DOCK_PADDING: f64 = 16.0;
 /// Dock icons along the Dock (measured with AX on the M1, tilesize 40): each tile takes
 /// tilesize + 2, a separator 0.4725 × tilesize, and the list has 2.55 pt at each end.
-const DOCK_TILE_GAP: f64 = 2.0;
+pub const DOCK_TILE_GAP: f64 = 2.0;
 const DOCK_SEPARATOR: f64 = 0.4725;
-const DOCK_ENDS: f64 = 5.1;
+pub const DOCK_ENDS: f64 = 5.1;
 /// A bottom Dock's strip is its icons + this (tilesize 16, 28, 40 on the M1: 36, 48, 60 pt).
 const DOCK_STRIP_EXTRA: f64 = 20.0;
 /// A Dock too long for the display stops this far from each edge (M1: tilesize 64+ → 41..1399).
@@ -345,6 +345,8 @@ pub struct Layout {
     pub pet: Pet,
     /// Set when the pet is not where the user chose, with the reason.
     pub fallback: Option<Why>,
+    /// Dock: the icons' extent along the Dock and an icon's size (for the side Dock's scenes).
+    pub icons: Option<(f64, f64, f64)>,
 }
 
 /// The places Settings offers: the notch only on a Mac with a notch (on its built-in display).
@@ -415,6 +417,7 @@ fn status_item(r: &Readings, screen: usize, why: Why) -> Layout {
         vertical: false,
         pet,
         fallback: Some(why),
+        icons: None,
     }
 }
 
@@ -466,6 +469,7 @@ fn top_bar(r: &Readings, screen: usize) -> Layout {
         vertical: false,
         pet,
         fallback: None,
+        icons: None,
     }
 }
 
@@ -542,6 +546,7 @@ fn notch(r: &Readings, side: Side) -> Result<Layout, Option<Why>> {
         vertical: false,
         pet,
         fallback: None,
+        icons: None,
     })
 }
 
@@ -671,6 +676,7 @@ fn dock(r: &Readings, side: Side) -> Result<Layout, Option<Why>> {
         vertical,
         pet,
         fallback: None,
+        icons: Some((lo, hi, tile)),
     })
 }
 

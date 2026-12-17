@@ -43,8 +43,9 @@ use clawdy_core::behavior::Base;
 use clawdy_core::fit::{Span, knock_dir};
 
 use crate::ax;
+use crate::bubble::Toward;
 use crate::menubar::{self, Bar, Watch};
-use crate::pet::PetLayer;
+use crate::pet::{GuestLayer, PetLayer};
 use crate::placement::{self, Choice, DockEdge, Layout, PlaceKind, Placed, Readings, Rect, Side};
 use crate::screens;
 
@@ -230,6 +231,7 @@ unsafe extern "C-unwind" fn on_mouse(
 pub struct DockPet {
     panel: Retained<NSPanel>,
     pet: PetLayer,
+    guest: Option<Guests>,
     atlas: Atlas,
     new_year: bool,
     dark: bool,
@@ -293,6 +295,12 @@ pub fn start(mtm: MainThreadMarker, new_year: bool, side: Side) -> Option<DockPe
     let cell = layout.pet.px as f64 / scale;
     let panel = make_panel(mtm, layout.zone);
     let pet = new_pet(&panel, &layout, cell);
+    let screen_frame = r
+        .screens
+        .get(layout.screen)
+        .map(|s| s.frame)
+        .unwrap_or_default();
+    let guest = guest_for(mtm, &layout, cell, screen_frame);
 
     let dirty = Rc::new(Cell::new(false));
     let observers = watch_apps(dirty.clone());
@@ -300,6 +308,7 @@ pub fn start(mtm: MainThreadMarker, new_year: bool, side: Side) -> Option<DockPe
     let mut d = DockPet {
         panel,
         pet,
+        guest,
         atlas,
         new_year,
         dark,
@@ -332,14 +341,44 @@ fn log(msg: &str) {
 }
 
 /// Left of the icons on a bottom Dock: laptop clips and scenes mirrored (as the Windows left zone).
+/// The pet's home is next to the icons, so the wide clips (the needs-permission scene reaches
+/// 60 cells to one side) must open away from them: right of a bottom Dock's icons they are
+/// mirrored (the Windows left zone), left of them not.
 fn mirrored(l: &Layout) -> bool {
     matches!(
         l.place,
         Placed::Dock {
-            side: Side::Left,
+            side: Side::Right,
             edge: DockEdge::Bottom
         }
     )
+}
+
+/// A side Dock: a panel over the Dock's whole column for the second pet of the scenes, which
+/// comes out of the icons.
+fn guest_for(mtm: MainThreadMarker, l: &Layout, cell: f64, screen: Rect) -> Option<Guests> {
+    if !l.vertical {
+        return None;
+    }
+    let column = Rect {
+        x: l.zone.x,
+        y: screen.y,
+        w: l.zone.w,
+        h: screen.h,
+    };
+    let panel = make_panel(mtm, column);
+    let layer = GuestLayer::new(cell, l.home.0 - l.zone.x, l.zone.max_y() - screen.y);
+    if let Some(root) = panel.contentView().and_then(|v| v.layer()) {
+        root.addSublayer(&layer.layer);
+    }
+    panel.orderOut(None);
+    Some(Guests { panel, layer })
+}
+
+/// The second pet's panel and layer.
+pub struct Guests {
+    panel: Retained<NSPanel>,
+    layer: GuestLayer,
 }
 
 /// The readings: with AX the Dock at rest as read (extent and real icon size), else its tile
@@ -467,7 +506,10 @@ impl DockPet {
             home: ((home / self.cell).round() as i32).clamp(0, max_x),
             scale: 1,
             vertical: l.vertical,
-            ..Bounds::default()
+            icons: self.icon_centres(),
+            glyph: l
+                .icons
+                .map_or(0, |i| (i.2 / 2.0 / self.cell).round() as i32),
         }
     }
 
@@ -522,7 +564,7 @@ impl DockPet {
         }
         let old = self.layout;
         if l.pet != old.pet || l.vertical != old.vertical || l.place != old.place {
-            self.rebuild(l);
+            self.rebuild(mtm, l);
             return;
         }
         let moved = (l.zone.x - old.zone.x).abs() >= 1.0
@@ -567,7 +609,7 @@ impl DockPet {
     }
 
     /// The Dock was resized or moved: a new pet size or orientation, the pet back home.
-    fn rebuild(&mut self, l: Layout) {
+    fn rebuild(&mut self, mtm: MainThreadMarker, l: Layout) {
         log(&format!("rebuild: {:?} -> {:?}", self.layout.pet, l.pet));
         self.pet.layer.removeFromSuperlayer();
         let scale = self
@@ -582,6 +624,16 @@ impl DockPet {
         }
         self.panel.setFrame_display(ns_rect(l.zone), false);
         self.pet = new_pet(&self.panel, &l, self.cell);
+        if let Some(g) = self.guest.take() {
+            g.panel.orderOut(None);
+        }
+        let screen = self
+            .readings
+            .screens
+            .get(l.screen)
+            .map(|s| s.frame)
+            .unwrap_or_default();
+        self.guest = guest_for(mtm, &l, self.cell, screen);
         self.player = Player::new(mirrored(&l));
         self.layout = l;
         self.set_hover_area();
@@ -601,6 +653,49 @@ impl DockPet {
         self.player.request(shot);
     }
 
+    /// Where a bubble's tail points (screen points) and which way the bubble lies: above a
+    /// bottom Dock, beside a side one.
+    pub fn anchor(&self) -> (f64, f64, Toward) {
+        let l = &self.layout;
+        let pos = self.player.draw_pos(&self.atlas) as f64 * self.cell;
+        match l.place {
+            Placed::Dock {
+                edge: DockEdge::Left,
+                ..
+            } => (
+                l.zone.max_x(),
+                l.zone.max_y() - pos - l.pet.h / 2.0,
+                Toward::Right,
+            ),
+            Placed::Dock {
+                edge: DockEdge::Right,
+                ..
+            } => (l.zone.x, l.zone.max_y() - pos - l.pet.h / 2.0, Toward::Left),
+            _ => (
+                l.zone.x + pos + l.pet.w / 2.0,
+                l.zone.max_y() + 2.0,
+                Toward::Up,
+            ),
+        }
+    }
+
+    /// The icons' centres along a side Dock, in cells down from the zone's top (the scenes hop
+    /// over the nearest ones). Evenly spaced tiles from the AX or estimated extent.
+    fn icon_centres(&self) -> std::rc::Rc<[i32]> {
+        let l = &self.layout;
+        let Some((lo, hi, tile)) = l.icons.filter(|_| l.vertical) else {
+            return std::rc::Rc::from([]);
+        };
+        let pitch = tile + placement::DOCK_TILE_GAP;
+        let n = ((hi - lo - placement::DOCK_ENDS) / pitch).floor().max(0.0) as usize;
+        (0..n)
+            .map(|i| {
+                let c = hi - placement::DOCK_ENDS / 2.0 - (i as f64 + 0.5) * pitch;
+                ((l.zone.max_y() - c) / self.cell).round() as i32
+            })
+            .collect()
+    }
+
     /// The side of the icons the pet is on now.
     pub fn side(&self) -> Side {
         match self.layout.place {
@@ -612,6 +707,9 @@ impl DockPet {
     /// Takes the pet away from the Dock (the controller moves it elsewhere).
     pub fn stop(&mut self) {
         self.panel.orderOut(None);
+        if let Some(g) = &self.guest {
+            g.panel.orderOut(None);
+        }
         if let Ok(mut a) = self.hover.area.lock() {
             *a = None;
         }
@@ -640,6 +738,16 @@ fn tick(d: &mut DockPet, mtm: MainThreadMarker, now: u64, base: Base) -> u64 {
     d.player.x = d.player.x.clamp(b.min_x, b.max_x);
     d.player.tick(now, base, &d.atlas, &b);
     d.pet.render(&d.atlas, &d.player);
+    if let Some(g) = d.guest.as_mut() {
+        // the guest is drawn unmirrored when the pet is mirrored (as on Windows)
+        if g.layer
+            .render(&d.atlas, d.player.guest, !d.player.mirror_all)
+        {
+            g.panel.orderFrontRegardless();
+        } else {
+            g.panel.orderOut(None);
+        }
+    }
     let due = d.player.next_due(&d.atlas);
     let cap = if hovering {
         HOVER_EVERY.as_millis() as u64

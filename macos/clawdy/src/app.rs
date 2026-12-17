@@ -42,9 +42,14 @@ use clawdy_core::sessions::{Event, OneShot, Store};
 use dispatch2::DispatchQueue;
 use objc2_core_graphics::{CGEventSource, CGEventSourceStateID, CGEventType};
 
+use clawdy_core::behavior::BUBBLE_MS;
+use clawdy_core::i18n::I18n;
+
+use crate::bubble::Bubble;
 use crate::demo::{STATE_MS, STATES};
 use crate::dock::{self, DockPet};
 use crate::hooks;
+use crate::l10n;
 use crate::placement::{self, Choice, PlaceKind, Placed, Side};
 use crate::procs::{self, Snapshot};
 use crate::screens;
@@ -146,6 +151,10 @@ struct App {
     /// Last "activity" (Claude was started), Unix ms.
     last_activity: u64,
     last_base: Option<Base>,
+    i18n: I18n,
+    bubble: Bubble,
+    /// The bubble's text and until when it shows (Unix ms).
+    bubble_text: Option<(String, u64)>,
 }
 
 /// Starts the app; false when another Clawdy already runs (the caller quits).
@@ -180,6 +189,9 @@ pub fn run(mtm: MainThreadMarker, over: Overrides) -> bool {
         claude_running: false,
         last_activity: unix_ms(),
         last_base: None,
+        i18n: l10n::load(),
+        bubble: Bubble::new(mtm),
+        bubble_text: None,
         host,
         choice,
         over,
@@ -300,7 +312,11 @@ impl App {
                     ));
                     match self.store.apply(&e) {
                         Some(OneShot::Done) => self.request(Shot::Done),
-                        Some(OneShot::Error) => self.request(Shot::Error),
+                        Some(OneShot::Error) => {
+                            self.request(Shot::Error);
+                            let text = self.i18n.t("bubble.error");
+                            self.say(text);
+                        }
                         None => {}
                     }
                 }
@@ -331,25 +347,84 @@ impl App {
             snooze_until: 0, // the list (step 10) snoozes reminders
         };
         let (base, remind) = self.brain.decide(&world);
+        let now = world.now;
         if self.last_base != Some(base) {
             log(&format!("state: {base:?}"));
             self.last_base = Some(base);
         }
-        // bubbles come with step 9; the pet already plays its part
-        match remind {
-            Some(Reminder::Wave) | Some(Reminder::Return { .. }) => self.request(Shot::Wave),
-            Some(Reminder::Scene) => self.request(Shot::Scene),
-            Some(Reminder::BubbleOnly) | None => {}
+        if let Some(r) = remind {
+            log(&format!("reminder: {r:?}"));
+            let count = world.wait.map_or(0, |w| w.count);
+            let text = match r {
+                Reminder::Wave => {
+                    self.request(Shot::Wave);
+                    self.waiting_text(count)
+                }
+                Reminder::Scene => {
+                    self.request(Shot::Scene);
+                    self.i18n.t("bubble.attention")
+                }
+                Reminder::BubbleOnly => self.i18n.t("bubble.attention"),
+                Reminder::Return { oldest, count } => {
+                    self.request(Shot::Wave);
+                    let waited = self.i18n.duration(now.saturating_sub(oldest));
+                    self.i18n.f(
+                        "bubble.return",
+                        &[("duration", waited), ("count", count.to_string())],
+                    )
+                }
+            };
+            self.say(text);
         }
         base
     }
 
+    fn waiting_text(&self, count: usize) -> String {
+        if count > 1 {
+            self.i18n
+                .f("bubble.waiting.many", &[("count", count.to_string())])
+        } else {
+            self.i18n.t("bubble.waiting.one")
+        }
+    }
+
+    /// Shows a bubble for 8 s (PROTOCOL §5.3). Focus / Do Not Disturb has no public API on
+    /// macOS (docs/macos.md §1): away and snooze are the brain's.
+    fn say(&mut self, text: String) {
+        self.bubble_text = Some((text, unix_ms() + BUBBLE_MS));
+    }
+
+    /// The bubble follows the pet while it shows.
+    fn show_bubble(&mut self, mtm: MainThreadMarker) {
+        match &self.bubble_text {
+            Some((text, until)) if unix_ms() < *until => {
+                let (x, y, toward) = match &self.host {
+                    Host::TopBar(t) => t.anchor(mtm),
+                    Host::Dock(d) => d.anchor(),
+                };
+                let text = text.clone();
+                self.bubble.show(mtm, &text, (x, y), toward);
+            }
+            _ => {
+                self.bubble_text = None;
+                self.bubble.hide();
+            }
+        }
+    }
+
     fn enter_state(&mut self) {
         if let Some(shot) = STATES[self.state].2 {
-            match &mut self.host {
-                Host::TopBar(t) => t.request(shot),
-                Host::Dock(d) => d.request(shot),
-            }
+            self.request(shot);
+        }
+        // the demo shows the bubbles too
+        let text = match STATES[self.state].0 {
+            "waiting" => Some(self.waiting_text(1)),
+            "permission" => Some(self.i18n.t("bubble.attention")),
+            "error" => Some(self.i18n.t("bubble.error")),
+            _ => None,
+        };
+        if let Some(text) = text {
+            self.say(text);
         }
         self.state_since = self.now();
     }
@@ -425,6 +500,7 @@ fn tick(a: &mut App, mtm: MainThreadMarker) -> u64 {
         Host::TopBar(t) => t.tick(mtm, now, base),
         Host::Dock(d) => d.tick(mtm, now, base),
     };
+    a.show_bubble(mtm);
     let state_ms = if a.demo() {
         (a.state_since + STATE_MS).saturating_sub(now)
     } else {

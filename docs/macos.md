@@ -556,7 +556,21 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
    - `--demo` / `--state <name>` still play the test states.
    - dotclaude keeps `hooks` per OS (`osSpecificSettingsKeys`), so the Mac's hook path does not
      reach the Windows PC.
-9. `SessionStore`, reminder ladder, bubbles, needs-permission scenes for all three places.
+9. ✅ Reminders, bubbles and the needs-permission scene (`bubble.rs`, `app.rs`): the brain's
+   reminders (`core::behavior`, the same ladder as Windows) play the wave or the scene and show
+   the Windows bubble texts for 8 s (waiting / N chats, needs your approval, the return line,
+   error). The bubble is our own click-through panel (13 pt semibold, the Windows sizes and
+   colours, system light/dark), its tail at the pet: below the menu bar, above a bottom Dock,
+   beside a side Dock; it follows the pet while it walks. Focus / Do Not Disturb: no public API,
+   so only away and snooze (the brain) hold bubbles back.
+   - Scene per place, as on Windows: the drawn wide clip (112/84 cells) in the top bar and beside
+     a bottom Dock, opening away from the icons (right of the Dock it is mirrored; the status item
+     widens while a wide clip plays); on a side Dock the scripted hops with the second pet coming
+     out of the Dock icons in its own panel (`GuestLayer`, icon centres from the Dock's extent).
+   - Checked on the M1 with `--demo` states: bubbles in the top bar (panel and, with
+     `CLAWDY_NO_AX=1`, status item) and both Dock sides; the scene on both Dock sides, in the
+     widened status item, and on a left Dock (tilesize 16) with the guest; the user's Dock was
+     restored afterwards. The notch's scene comes with step 7.
 10. `ListPanel` + `Focuser`.
 11. Themes (New Year, snow), light/dark bars, L10n, autostart, menu, updates, "Copy diagnostics".
 12. Claude Desktop AX experiment (§6).

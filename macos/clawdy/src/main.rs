@@ -13,6 +13,7 @@
 
 mod app;
 mod ax;
+mod bubble;
 mod demo;
 mod dock;
 mod hooks;
