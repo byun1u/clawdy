@@ -45,7 +45,7 @@ use clawdy_core::fit::{Span, knock_dir};
 use crate::ax;
 use crate::bubble::Toward;
 use crate::menubar::{self, Bar, Watch};
-use crate::pet::{GuestLayer, PetLayer};
+use crate::pet::{GuestLayer, PetLayer, snow};
 use crate::placement::{self, Choice, DockEdge, Layout, PlaceKind, Placed, Readings, Rect, Side};
 use crate::screens;
 
@@ -294,6 +294,16 @@ pub fn start(mtm: MainThreadMarker, new_year: bool, side: Side) -> Option<DockPe
     let atlas = Atlas::load_for(new_year, layout.pet.compact, !dark);
     let cell = layout.pet.px as f64 / scale;
     let panel = make_panel(mtm, layout.zone);
+    if new_year && let Some(root) = panel.contentView().and_then(|v| v.layer()) {
+        // the zone may grow: snow over more than it
+        root.addSublayer(&snow(
+            layout.zone.w + 1_000.0,
+            layout.zone.h,
+            cell,
+            scale,
+            !dark,
+        ));
+    }
     let pet = new_pet(&panel, &layout, cell);
     let screen_frame = r
         .screens

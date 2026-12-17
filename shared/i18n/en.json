@@ -49,5 +49,14 @@
   "ax.title": "Let Clawdy walk the whole menu bar?",
   "ax.topbar": "With Accessibility permission Clawdy sees where the app menus and status icons are, so it can walk across all the free space and get knocked away by new icons. Without it, Clawdy stays next to the status icons. Clawdy reads only where these items are, nothing else.",
   "ax.open": "Open Settings",
-  "ax.later": "Not now"
+  "ax.later": "Not now",
+  "settings.placement.dock": "Next to the Dock",
+  "settings.side.notch_left": "Left of the notch",
+  "settings.side.notch_right": "Right of the notch",
+  "menu.accessibility": "Allow Accessibility…",
+  "menu.diagnostics": "Copy diagnostics",
+  "menu.diagnostics.copied": "Diagnostics copied",
+  "settings.why.unavailable": "not available now",
+  "settings.why.no_room": "no room for every animation",
+  "settings.why.ears": "no room next to the notch"
 }

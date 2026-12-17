@@ -49,5 +49,14 @@
   "ax.title": "Дозволити Clawdy гуляти по всій панелі меню?",
   "ax.topbar": "З дозволом Accessibility Clawdy бачить, де меню програм і значки, тож гулятиме по всьому вільному місцю, а нові значки його відштовхуватимуть. Без дозволу Clawdy сидить біля значків. Clawdy читає лише, де ці елементи, і нічого більше.",
   "ax.open": "Відкрити налаштування",
-  "ax.later": "Не зараз"
+  "ax.later": "Не зараз",
+  "settings.placement.dock": "Біля Dock",
+  "settings.side.notch_left": "Ліворуч від чубчика",
+  "settings.side.notch_right": "Праворуч від чубчика",
+  "menu.accessibility": "Дозволити Accessibility…",
+  "menu.diagnostics": "Скопіювати діагностику",
+  "menu.diagnostics.copied": "Діагностику скопійовано",
+  "settings.why.unavailable": "зараз недоступно",
+  "settings.why.no_room": "немає місця для всіх анімацій",
+  "settings.why.ears": "немає місця біля чубчика"
 }

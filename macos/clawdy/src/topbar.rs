@@ -37,7 +37,7 @@ use crate::ax;
 use crate::bubble::Toward;
 use crate::l10n;
 use crate::menubar::{Bar, Watch};
-use crate::pet::PetLayer;
+use crate::pet::{PetLayer, snow};
 use crate::placement::{GAP, Pet};
 use crate::screens;
 
@@ -79,6 +79,9 @@ pub struct TopBar {
     bar: Option<Bar>,
     /// Workspace observers that wake the bar reader.
     watch: Watch,
+    /// New Year: snow over the pet (PROTOCOL §5.5), in the bar's light or dark style.
+    new_year: bool,
+    light: bool,
 }
 
 /// Starts the pet in the top bar (as a status item; it moves into the panel once AX gives the
@@ -104,6 +107,10 @@ pub fn start(mtm: MainThreadMarker, new_year: bool) -> TopBar {
     };
     let atlas = Atlas::load_for(new_year, size.compact, !dark);
     let pet = item_pet(&host, cell, size.bottom_in(bar_h));
+    let screen_w = main.as_ref().map_or(1440.0, |s| s.frame.w);
+    if new_year && let Host::Item { root, .. } = &host {
+        root.addSublayer(&snow(screen_w, bar_h, cell, scale, !dark));
+    }
 
     // Accessibility: read the bar with it when granted; ask once otherwise (§1.2). An
     // auto-hiding menu bar (no strip) stays a status item, which hides with the bar.
@@ -129,6 +136,8 @@ pub fn start(mtm: MainThreadMarker, new_year: bool) -> TopBar {
         home_len,
         len: home_len,
         watch: bar.as_ref().map(Bar::watch).unwrap_or_default(),
+        new_year,
+        light: !dark,
         bar,
     };
     top.player.x = top.bounds().home;
@@ -309,6 +318,10 @@ impl TopBar {
             CGPoint::new(0.0, self.size.bottom_in(self.strip_h)),
         );
         if let Some(layer) = panel.contentView().and_then(|v| v.layer()) {
+            if self.new_year {
+                let w = right - left + 2_000.0; // wider than any free space it may grow to
+                layer.addSublayer(&snow(w, self.strip_h, self.cell, self.scale, self.light));
+            }
             layer.addSublayer(&pet.layer);
         }
         self.pet = pet;

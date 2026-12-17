@@ -12,7 +12,10 @@ use objc2_core_graphics::{
     CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage, CGImageAlphaInfo,
     CGImageByteOrderInfo,
 };
-use objc2_quartz_core::{CALayer, CATransaction, kCAFilterNearest};
+use objc2_foundation::NSArray;
+use objc2_quartz_core::{
+    CAEmitterCell, CAEmitterLayer, CALayer, CATransaction, kCAEmitterLayerLine, kCAFilterNearest,
+};
 
 use clawdy_core::anim::{Atlas, Player};
 use clawdy_core::scenes::Guest;
@@ -216,4 +219,48 @@ impl GuestLayer {
         CATransaction::commit();
         true
     }
+}
+
+/// New Year snow (PROTOCOL §5.5) over a zone `w` × `h` points, as on Windows: a flake is one art
+/// cell (two on a light bar, in two blue-greys there, white on a dark one), falling 3–7 cells a
+/// second, about one flake per 45 pixels of width in view. A `CAEmitterLayer`: the GPU moves the
+/// flakes, so the app does not wake up for them.
+pub fn snow(w: f64, h: f64, cell: f64, scale: f64, light: bool) -> Retained<CAEmitterLayer> {
+    let emitter = CAEmitterLayer::new();
+    emitter.setFrame(CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(w, h)));
+    emitter.setEmitterPosition(CGPoint::new(w / 2.0, h + cell));
+    emitter.setEmitterSize(CGSize::new(w, 0.0));
+    emitter.setEmitterShape(unsafe { kCAEmitterLayerLine });
+    let (colors, size): (&[u32], f64) = if light {
+        (&[0x6F87A8, 0x4F6A8F], 2.0)
+    } else {
+        (&[0xF2F2F2], 1.0)
+    };
+    let speed = 5.0 * cell; // 3–7 cells a second
+    let in_view = (w * scale / 45.0).max(1.0);
+    let cells: Vec<Retained<CAEmitterCell>> = colors
+        .iter()
+        .filter_map(|&c| {
+            let px = [0xFF00_0000 | c];
+            let img = image(&px, 1, 1)?;
+            let cellr = CAEmitterCell::new();
+            let contents: &AnyObject = unsafe { &*(&*img as *const CGImage).cast() };
+            unsafe { cellr.setContents(Some(contents)) };
+            cellr.setScale(size * cell); // the 1-pixel image, as large as `size` cells
+            cellr.setVelocity(speed);
+            cellr.setVelocityRange(2.0 * cell);
+            cellr.setEmissionLongitude(-std::f64::consts::FRAC_PI_2); // straight down
+            // enough lifetime for the slowest flake to cross; births keep `in_view` flakes falling
+            let life = (h + 2.0 * cell) / (3.0 * cell);
+            cellr.setLifetime(life as f32);
+            cellr.setBirthRate((in_view * speed / h / colors.len() as f64) as f32);
+            unsafe {
+                cellr.setMagnificationFilter(kCAFilterNearest);
+                cellr.setMinificationFilter(kCAFilterNearest);
+            }
+            Some(cellr)
+        })
+        .collect();
+    emitter.setEmitterCells(Some(&NSArray::from_retained_slice(&cells)));
+    emitter
 }

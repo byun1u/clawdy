@@ -43,36 +43,27 @@ pub struct Row {
 }
 
 struct Theme {
-    bg: u32,
     fg: u32,
     muted: u32,
-    hover: u32,
     accent: u32,
     attention: u32,
-    border: u32,
 }
 
 /// The Windows list's colours.
 fn theme(dark: bool) -> Theme {
     if dark {
         Theme {
-            bg: 0x2B2B2B,
             fg: 0xF2F2F2,
             muted: 0xA8A8A8,
-            hover: 0x3A3A3A,
             accent: 0x6CB4FF,
             attention: 0xE8896B,
-            border: 0x454545,
         }
     } else {
         Theme {
-            bg: 0xF9F9F9,
             fg: 0x1A1A1A,
             muted: 0x5F5F5F,
-            hover: 0xEAEAEA,
             accent: 0x2F7FD1,
             attention: 0xD97757,
-            border: 0xD0D0D0,
         }
     }
 }
@@ -88,6 +79,8 @@ fn rect(x: f64, y: f64, w: f64, h: f64) -> CGRect {
 
 pub struct List {
     panel: Retained<NSPanel>,
+    /// Drawn into, over the glass.
+    content: Retained<objc2_app_kit::NSView>,
     rows: Vec<Row>,
     hover: Option<usize>,
     open: bool,
@@ -117,11 +110,11 @@ impl List {
                 | NSWindowCollectionBehavior::IgnoresCycle
                 | NSWindowCollectionBehavior::FullScreenAuxiliary,
         );
-        if let Some(view) = panel.contentView() {
-            view.setWantsLayer(true);
-        }
+        // the system's own backdrop: Liquid Glass on macOS 26+, the menu material on 15
+        let content = crate::glass::install(mtm, &panel, RADIUS);
         List {
             panel,
+            content,
             rows: Vec::new(),
             hover: None,
             open: false,
@@ -216,7 +209,7 @@ impl List {
         let th = theme(dark);
         let n = self.rows.len().max(1) as f64;
         let h = HEADER + n * ROW + BOTTOM_PAD;
-        let Some(root) = self.panel.contentView().and_then(|v| v.layer()) else {
+        let Some(root) = self.content.layer() else {
             return;
         };
         let scale = self
@@ -226,10 +219,7 @@ impl List {
             .map_or(2.0, |s| s.backingScaleFactor());
         let content = CALayer::new();
         content.setFrame(rect(0.0, 0.0, WIDTH, h));
-        content.setBackgroundColor(Some(&rgb(th.bg).CGColor()));
         content.setCornerRadius(RADIUS);
-        content.setBorderWidth(1.0);
-        content.setBorderColor(Some(&rgb(th.border).CGColor()));
         content.setMasksToBounds(true);
         let text = |s: &str, size: f64, bold: bool, color: u32, frame: CGRect, right: bool| {
             let l = CATextLayer::new();
@@ -283,7 +273,7 @@ impl List {
                 let hl = CALayer::new();
                 hl.setFrame(rect(4.0, top, WIDTH - 8.0, ROW));
                 hl.setCornerRadius(4.0);
-                hl.setBackgroundColor(Some(&rgb(th.hover).CGColor()));
+                hl.setBackgroundColor(Some(&highlight(dark).CGColor()));
                 content.addSublayer(&hl);
             }
             let dot = CALayer::new();
@@ -361,5 +351,14 @@ fn waited(r: &Row, now: u64, t: &I18n) -> String {
         t.f("list.attention_for", &[("duration", t.duration(elapsed))])
     } else {
         t.f("list.waiting_for", &[("duration", t.duration(elapsed))])
+    }
+}
+
+/// The row under the mouse, translucent over the glass (as macOS menus).
+fn highlight(dark: bool) -> Retained<NSColor> {
+    if dark {
+        NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.12)
+    } else {
+        NSColor::colorWithSRGBRed_green_blue_alpha(0.0, 0.0, 0.0, 0.08)
     }
 }

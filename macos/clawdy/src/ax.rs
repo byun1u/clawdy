@@ -158,3 +158,13 @@ pub fn dock_rest(pid: i32) -> Option<((f64, f64, f64, f64), (f64, f64))> {
     let tile = frame(&first)?;
     Some((frame(&list)?, (tile.2, tile.3)))
 }
+
+/// Lists Clawdy in Privacy & Security → Accessibility and opens that pane (the system's own
+/// prompt did not show on macOS 27.3).
+pub fn open_settings() {
+    ask();
+    let url = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+    let _ = std::process::Command::new("/usr/bin/open")
+        .arg(url)
+        .status();
+}

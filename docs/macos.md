@@ -588,7 +588,23 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
       `com.apple.security.automation.apple-events`: `Clawdy.entitlements`, signed in `bundle.sh`.
     - Checked on the M1: click on the pet → list with a waiting session → click on the row → the
       session's Terminal tab came to the front (from Finder).
-11. Themes (New Year, snow), light/dark bars, L10n, autostart, menu, updates, "Copy diagnostics".
+11. ✅ Themes, menu, settings (`menu.rs`, `glass.rs`, `settings.rs`, `pet.rs::snow`); updates
+    move to step 13 (no macOS release or asset name in PROTOCOL §7 yet).
+    - Pet theme Automatic / Default / New Year: Automatic = 15 December to 15 January (local
+      date, as on Windows), re-checked every 5 s; New Year atlases, the beanie falling off every
+      3–6 min while idle, snow. Snow is a `CAEmitterLayer` (the GPU moves the flakes, no wake-ups):
+      one cell per flake (two on a light bar, in the two blue-greys), 3–7 cells a second, about one
+      flake per 45 px of width, as on Windows. Beside the Dock the snow falls from the Dock's
+      height: the snow covers the Dock strip, its top edge where the flakes start.
+    - Right-click menu: our own panel on the system backdrop (Liquid Glass `NSGlassEffectView` on
+      macOS 26+, the menu material on 15; the list uses it too), text in the Windows colours,
+      translucent hover. Sections: where Clawdy lives (offered places; one not available now
+      says why, and can still be chosen: Clawdy goes there when it returns), the side (notch
+      ears, left/right or above/below the Dock; sides without room greyed), pet theme, language
+      (Automatic / Українська / English), then start at login (`SMAppService`), Allow
+      Accessibility… (while not granted), Copy diagnostics (`--print-screen` to the pasteboard,
+      then a bubble), Quit. Changes apply at once and are saved.
+    - Checked on the M1: the menu on Liquid Glass, the New Year pet in the menu bar.
 12. Claude Desktop AX experiment (§6).
 13. Sign, notarize, DMG, README/site GIFs and screenshots for macOS (README.md and README.uk.md
     together; the site's macOS "coming soon" becomes a download).

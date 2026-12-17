@@ -52,6 +52,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 
+use crate::ax;
 use crate::bubble::Bubble;
 use crate::demo::{STATE_MS, STATES};
 use crate::dock::{self, DockPet};
@@ -59,11 +60,17 @@ use crate::focus::{self, Target};
 use crate::hooks;
 use crate::l10n;
 use crate::list::{List, Row};
+use crate::menu::{Action, Item, Menu};
+use crate::placement::Why;
 use crate::placement::{self, Choice, PlaceKind, Placed, Side};
 use crate::procs::{self, Snapshot};
 use crate::screens;
 use crate::settings;
 use crate::topbar::{self, TopBar};
+use clawdy_core::i18n::Language;
+use objc2_app_kit::{NSApplication, NSPasteboard, NSPasteboardTypeString};
+use objc2_foundation::NSString;
+use objc2_service_management::{SMAppService, SMAppServiceStatus};
 
 /// Check the place again at least this often (ms).
 const CHECK_MS: u64 = 30_000;
@@ -169,6 +176,14 @@ fn on_click(e: &NSEvent, ours: bool) {
     let window = if ours { e.window(mtm) } else { None };
     let p = NSEvent::mouseLocation();
     if let Some(w) = window.as_deref() {
+        if a.menu.owns(w) {
+            let action = a.menu.clicked(p);
+            a.menu.close();
+            if let Some(action) = action {
+                a.act(mtm, action);
+            }
+            return;
+        }
         if a.list.owns(w) {
             if let Some(t) = a.list.clicked(p) {
                 focus::focus(t);
@@ -182,6 +197,7 @@ fn on_click(e: &NSEvent, ours: bool) {
                 Host::Dock(_) => false,
             };
         if on_pet && e.r#type() == NSEventType::LeftMouseDown {
+            a.menu.close();
             if a.list.is_open() {
                 a.list.close();
             } else {
@@ -189,8 +205,18 @@ fn on_click(e: &NSEvent, ours: bool) {
             }
             return;
         }
+        if on_pet && e.r#type() == NSEventType::RightMouseDown {
+            a.list.close();
+            if a.menu.is_open() {
+                a.menu.close();
+            } else {
+                a.open_menu(mtm);
+            }
+            return;
+        }
     }
     a.list.close();
+    a.menu.close();
 }
 
 /// Wakes the main thread now (from any thread).
@@ -243,12 +269,17 @@ struct App {
     /// The bubble's text and until when it shows (Unix ms).
     bubble_text: Option<(String, u64)>,
     list: List,
+    menu: Menu,
     /// A transparent panel over the pet that takes its clicks (the pet's own panel lets clicks
     /// through to the menus or apps under it).
     hit: Retained<NSPanel>,
     /// Reminders wait until then (the list was opened, PROTOCOL §5.3).
     snooze_until: u64,
     _monitors: Vec<Retained<AnyObject>>,
+    /// The New Year look is in effect (theme setting and date, or `--new-year`).
+    new_year: bool,
+    /// New Year: the beanie falls off next at (Unix ms), every 3–6 min while idle.
+    next_hat_fall: u64,
 }
 
 /// Starts the app; false when another Clawdy already runs (the caller quits).
@@ -271,7 +302,8 @@ pub fn run(mtm: MainThreadMarker, over: Overrides) -> bool {
         poke();
     });
     let choice = effective(settings::load(|| screens::screens(mtm)), &over);
-    let host = start_host(mtm, want(mtm, choice), over.new_year);
+    let new_year = over.new_year || settings::new_year_now();
+    let host = start_host(mtm, want(mtm, choice), new_year);
     let dirty = Rc::new(Cell::new(false));
     let restart = Rc::new(Cell::new(false));
     let observers = observe(dirty.clone(), restart.clone());
@@ -287,9 +319,12 @@ pub fn run(mtm: MainThreadMarker, over: Overrides) -> bool {
         bubble: Bubble::new(mtm),
         bubble_text: None,
         list: List::new(mtm),
+        menu: Menu::new(mtm),
         hit: hit_panel(mtm),
         snooze_until: 0,
         _monitors: monitors(),
+        new_year,
+        next_hat_fall: unix_ms() + 180_000,
         host,
         choice,
         over,
@@ -445,6 +480,11 @@ impl App {
             snooze_until: self.snooze_until,
         };
         let (base, remind) = self.brain.decide(&world);
+        if self.new_year && base == Base::Idle && now >= self.next_hat_fall {
+            self.request(Shot::HatFall);
+            // next time in 3-6 minutes (as on Windows)
+            self.next_hat_fall = now + 180_000 + (now.wrapping_mul(2_654_435_761) % 180_000);
+        }
         let now = world.now;
         if self.last_base != Some(base) {
             log(&format!("state: {base:?}"));
@@ -508,6 +548,210 @@ impl App {
         self.snooze_until = unix_ms() + SNOOZE_MS;
         let rows = self.rows();
         self.list.open(mtm, rows, (x, y, toward), &self.i18n);
+    }
+
+    /// The menu's entries now: offered places (greyed with the reason when not available now),
+    /// the side for the chosen place, theme, language, then the app's own items.
+    fn menu_items(&self, mtm: MainThreadMarker) -> Vec<Item> {
+        let t = &self.i18n;
+        let r = screens::dock_readings(mtm);
+        let mut items = vec![Item::Header(t.t("settings.placement"))];
+        for p in placement::offered(&r.screens) {
+            let l = placement::layout(
+                &r,
+                Choice {
+                    place: p,
+                    ..self.choice
+                },
+            );
+            let here = matches!(
+                (p, l.place),
+                (PlaceKind::Dock, Placed::Dock { .. })
+                    | (PlaceKind::Notch, Placed::Notch { .. })
+                    | (PlaceKind::TopBar, _)
+            );
+            let note = (!here).then(|| {
+                t.t(match l.fallback {
+                    Some(Why::NoRoom) => "settings.why.no_room",
+                    Some(Why::EarsTaken) => "settings.why.ears",
+                    _ => "settings.why.unavailable",
+                })
+            });
+            let label = t.t(match p {
+                PlaceKind::Notch => "settings.placement.notch",
+                PlaceKind::TopBar => "settings.placement.menubar",
+                PlaceKind::Dock => "settings.placement.dock",
+            });
+            items.push(Item::Entry {
+                label,
+                note,
+                checked: self.choice.place == p,
+                // a greyed place can still be chosen: Clawdy goes there when it is back (§1)
+                enabled: true,
+                action: Action::Place(p),
+            });
+        }
+        let side_keys = match self.choice.place {
+            PlaceKind::Notch => Some(("settings.side.notch_left", "settings.side.notch_right")),
+            PlaceKind::Dock if r.dock.orientation == "left" || r.dock.orientation == "right" => {
+                Some(("settings.side.above", "settings.side.below"))
+            }
+            PlaceKind::Dock => Some(("settings.side.left", "settings.side.right")),
+            PlaceKind::TopBar => None,
+        };
+        if let Some((left, right)) = side_keys {
+            items.push(Item::Header(t.t("menu.position")));
+            let current = match self.choice.place {
+                PlaceKind::Notch => self.choice.notch_side,
+                _ => self.choice.dock_side,
+            };
+            let room = placement::dock_sides(&r);
+            for (side, key) in [(Side::Left, left), (Side::Right, right)] {
+                let ok = self.choice.place != PlaceKind::Dock || room.contains(&side);
+                items.push(Item::Entry {
+                    label: t.t(key),
+                    note: (!ok).then(|| t.t("settings.why.no_room")),
+                    checked: current == side,
+                    enabled: ok,
+                    action: Action::Side(side),
+                });
+            }
+        }
+        items.push(Item::Header(t.t("menu.theme")));
+        let theme = settings::theme();
+        for (th, key) in [
+            (settings::Theme::Auto, "settings.theme.auto"),
+            (settings::Theme::Default, "settings.theme.default"),
+            (settings::Theme::NewYear, "settings.theme.newyear"),
+        ] {
+            items.push(Item::Entry {
+                label: t.t(key),
+                note: None,
+                checked: theme == th,
+                enabled: true,
+                action: Action::Theme(th),
+            });
+        }
+        items.push(Item::Header(t.t("settings.language")));
+        let lang = settings::language();
+        for (l, key) in [
+            (Language::Auto, "settings.language.auto"),
+            (Language::Uk, "settings.language.uk"),
+            (Language::En, "settings.language.en"),
+        ] {
+            items.push(Item::Entry {
+                label: t.t(key),
+                note: None,
+                checked: lang == l,
+                enabled: true,
+                action: Action::Language(l),
+            });
+        }
+        items.push(Item::Header(String::new()));
+        let login = unsafe { SMAppService::mainAppService().status() };
+        items.push(Item::Entry {
+            label: t.t("settings.autostart"),
+            note: None,
+            checked: login == SMAppServiceStatus::Enabled,
+            enabled: true,
+            action: Action::Autostart,
+        });
+        if !ax::trusted() {
+            items.push(Item::Entry {
+                label: t.t("menu.accessibility"),
+                note: None,
+                checked: false,
+                enabled: true,
+                action: Action::Accessibility,
+            });
+        }
+        items.push(Item::Entry {
+            label: t.t("menu.diagnostics"),
+            note: None,
+            checked: false,
+            enabled: true,
+            action: Action::Diagnostics,
+        });
+        items.push(Item::Entry {
+            label: t.t("menu.quit"),
+            note: None,
+            checked: false,
+            enabled: true,
+            action: Action::Quit,
+        });
+        items
+    }
+
+    fn open_menu(&mut self, mtm: MainThreadMarker) {
+        let anchor = match &self.host {
+            Host::TopBar(t) => t.anchor(mtm),
+            Host::Dock(d) => d.anchor(),
+        };
+        self.bubble_text = None;
+        self.bubble.hide();
+        let items = self.menu_items(mtm);
+        self.menu.open(mtm, items, anchor);
+    }
+
+    /// A menu entry was clicked: save the setting and apply it at once.
+    fn act(&mut self, mtm: MainThreadMarker, action: Action) {
+        log(&format!("menu: {action:?}"));
+        match action {
+            Action::Place(p) => {
+                settings::set_place(p);
+                self.choice.place = p;
+                self.over.place = None;
+                self.dirty.set(true);
+            }
+            Action::Side(side) => {
+                settings::set_side(self.choice.place, side);
+                match self.choice.place {
+                    PlaceKind::Notch => self.choice.notch_side = side,
+                    _ => self.choice.dock_side = side,
+                }
+                self.over.side = None;
+                self.restart.set(true);
+            }
+            Action::Theme(th) => {
+                settings::set_theme(th);
+                self.over.new_year = false;
+                self.settings_read = 0; // re-read now: the look restarts the place
+            }
+            Action::Language(l) => {
+                settings::set_language(l);
+                self.i18n = l10n::load();
+            }
+            Action::Autostart => {
+                let service = unsafe { SMAppService::mainAppService() };
+                let on = unsafe { service.status() } == SMAppServiceStatus::Enabled;
+                let r = unsafe {
+                    if on {
+                        service.unregisterAndReturnError()
+                    } else {
+                        service.registerAndReturnError()
+                    }
+                };
+                log(&format!("start at login {}: {r:?}", !on));
+            }
+            Action::Accessibility => {
+                std::thread::spawn(ax::open_settings);
+            }
+            Action::Diagnostics => {
+                let report = screens::report(mtm);
+                let pb = NSPasteboard::generalPasteboard();
+                pb.clearContents();
+                pb.setString_forType(&NSString::from_str(&report), unsafe {
+                    NSPasteboardTypeString
+                });
+                let text = self.i18n.t("menu.diagnostics.copied");
+                self.say(text);
+            }
+            Action::Quit => {
+                hooks::close();
+                NSApplication::sharedApplication(mtm).terminate(None);
+            }
+        }
+        poke();
     }
 
     /// Keeps the click target over the pet.
@@ -597,7 +841,7 @@ impl App {
             Host::TopBar(t) => t.stop(),
             Host::Dock(d) => d.stop(),
         }
-        self.host = start_host(mtm, w, self.over.new_year);
+        self.host = start_host(mtm, w, self.new_year);
     }
 }
 
@@ -639,6 +883,12 @@ fn tick(a: &mut App, mtm: MainThreadMarker) -> u64 {
             a.choice = c;
             a.dirty.set(true);
         }
+        // the theme setting or the date (15 December, 16 January) changed the look
+        let new_year = a.over.new_year || settings::new_year_now();
+        if new_year != a.new_year {
+            a.new_year = new_year;
+            a.restart.set(true);
+        }
     }
     let restart = a.restart.replace(false);
     if restart || a.dirty.replace(false) || now - a.checked >= CHECK_MS {
@@ -660,6 +910,7 @@ fn tick(a: &mut App, mtm: MainThreadMarker) -> u64 {
         let rows = a.rows();
         a.list.refresh(mtm, rows, &a.i18n);
     }
+    a.menu.refresh(mtm);
     let state_ms = if a.demo() {
         (a.state_since + STATE_MS).saturating_sub(now)
     } else {
@@ -667,6 +918,10 @@ fn tick(a: &mut App, mtm: MainThreadMarker) -> u64 {
     };
     let settings_ms = (a.settings_read + SETTINGS_MS).saturating_sub(now);
     // the open list follows the mouse (hover) and the minutes
-    let list_ms = if a.list.is_open() { 100 } else { u64::MAX };
+    let list_ms = if a.list.is_open() || a.menu.is_open() {
+        100
+    } else {
+        u64::MAX
+    };
     host_ms.min(state_ms).min(settings_ms).min(list_ms).max(1)
 }
