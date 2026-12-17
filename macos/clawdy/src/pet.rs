@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 
+use objc2::Message;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_core_foundation::{CFData, CFRetained, CGPoint, CGRect, CGSize};
@@ -12,10 +13,7 @@ use objc2_core_graphics::{
     CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage, CGImageAlphaInfo,
     CGImageByteOrderInfo,
 };
-use objc2_foundation::NSArray;
-use objc2_quartz_core::{
-    CAEmitterCell, CAEmitterLayer, CALayer, CATransaction, kCAEmitterLayerLine, kCAFilterNearest,
-};
+use objc2_quartz_core::{CALayer, CATransaction, kCAFilterNearest};
 
 use clawdy_core::anim::{Atlas, Player};
 use clawdy_core::scenes::Guest;
@@ -221,116 +219,114 @@ impl GuestLayer {
     }
 }
 
-/// New Year snow (PROTOCOL §5.5) over a zone `w` × `h` points, as on Windows: a flake is one art
-/// cell (two on a light bar, in two blue-greys there, white on a dark one), falling 3–7 cells a
-/// second, about one flake per 45 pixels of width in view. A `CAEmitterLayer`: the GPU moves the
-/// flakes, so the app does not wake up for them.
-pub fn snow(w: f64, h: f64, cell: f64, scale: f64, light: bool) -> Retained<CAEmitterLayer> {
-    let emitter = CAEmitterLayer::new();
-    emitter.setFrame(CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(w, h)));
-    // inside the layer: an emitter outside its bounds draws nothing (measured, macOS 27)
-    emitter.setEmitterPosition(CGPoint::new(w / 2.0, h - 0.5));
-    emitter.setEmitterSize(CGSize::new(w, 0.0));
-    emitter.setEmitterShape(unsafe { kCAEmitterLayerLine });
-    let (colors, size): (&[u32], f64) = if light {
-        (&[0x6F87A8, 0x4F6A8F], 2.0)
-    } else {
-        (&[0xF2F2F2], 1.0)
-    };
-    let speed = 5.0 * cell; // 3–7 cells a second
-    // CLAWDY_SNOW_DEBUG=<n>: n times as dense, to see it on a screenshot
-    let dense: f64 = std::env::var("CLAWDY_SNOW_DEBUG")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(1.0);
-    let in_view = (w * scale / 45.0).max(1.0) * dense;
-    let cells: Vec<Retained<CAEmitterCell>> = colors
-        .iter()
-        .filter_map(|&c| {
-            let px = [0xFF00_0000 | c];
-            let img = image(&px, 1, 1)?;
-            let cellr = CAEmitterCell::new();
-            let contents: &AnyObject = unsafe { &*(&*img as *const CGImage).cast() };
-            unsafe { cellr.setContents(Some(contents)) };
-            cellr.setScale(size * cell); // the 1-pixel image, as large as `size` cells
-            cellr.setVelocity(speed);
-            cellr.setVelocityRange(2.0 * cell);
-            cellr.setEmissionLongitude(-std::f64::consts::FRAC_PI_2); // straight down
-            // enough lifetime for the slowest flake to cross; births keep `in_view` flakes falling
-            let life = (h + cell) / (3.0 * cell);
-            cellr.setLifetime(life as f32);
-            cellr.setBirthRate((in_view * speed / h / colors.len() as f64) as f32);
-            unsafe {
-                cellr.setMagnificationFilter(kCAFilterNearest);
-                cellr.setMinificationFilter(kCAFilterNearest);
-            }
-            Some(cellr)
-        })
-        .collect();
-    emitter.setEmitterCells(Some(&NSArray::from_retained_slice(&cells)));
-    emitter
-}
-
-/// Call after the snow layer is in its parent: under a flipped parent (the status item's
-/// button) the flakes must start at the other edge and fall the other way to fall down.
-pub fn orient_snow(emitter: &CAEmitterLayer) {
-    if emitter.contentsAreFlipped() {
-        let w = emitter.frame().size.width;
-        emitter.setEmitterPosition(CGPoint::new(w / 2.0, 0.5));
-        if let Some(cells) = emitter.emitterCells() {
-            for c in cells.iter() {
-                c.setEmissionLongitude(std::f64::consts::FRAC_PI_2);
-            }
-        }
-    }
-}
-
-/// Snow moved by the app (the Windows way), for the status item: macOS draws a status item's
-/// button apart from the app, and particles the render server animates (`snow`) never show
-/// there. Flakes step every 60 ms (only while the New Year look is on, in this place).
+/// New Year snow (PROTOCOL §5.5), moved by the app every 60 ms like on Windows. Not a
+/// `CAEmitterLayer`: in a click-through panel macOS advances its particles only when something
+/// near them is redrawn (measured, macOS 27: snow showed only around the walking pet), and in a
+/// status item never. A few sublayers moved in one transaction cost next to nothing.
 pub struct StepSnow {
+    parent: Retained<CALayer>,
+    /// x, y (points from the area's top), speed (cells a second), the flake
     flakes: Vec<(f64, f64, f64, Retained<CALayer>)>,
     w: f64,
     h: f64,
     cell: f64,
+    scale: f64,
+    light: bool,
     at: u64,
     seed: u32,
 }
 
+impl Drop for StepSnow {
+    fn drop(&mut self) {
+        for (_, _, _, l) in &self.flakes {
+            l.removeFromSuperlayer();
+        }
+    }
+}
+
 impl StepSnow {
-    /// `w` × `h` points in `parent` (bottom-left origin), flakes of `size` cells.
+    /// Snow over `w` × `h` points of `parent` (bottom-left origin), behind what is added after.
     pub fn new(parent: &CALayer, w: f64, h: f64, cell: f64, scale: f64, light: bool) -> StepSnow {
+        let mut s = StepSnow {
+            parent: parent.retain(),
+            flakes: Vec::new(),
+            w,
+            h,
+            cell,
+            scale,
+            light,
+            at: 0,
+            seed: 0x9E37_79B9,
+        };
+        s.fill();
+        s.recolor(light);
+        s.place();
+        s
+    }
+
+    /// As many flakes as on Windows for this width: one per 45 pixels, at least 4.
+    fn fill(&mut self) {
+        let want = ((self.w * self.scale / 45.0) as usize).clamp(4, 200);
+        while self.flakes.len() > want {
+            if let Some((_, _, _, l)) = self.flakes.pop() {
+                l.removeFromSuperlayer();
+            }
+        }
+        let added = self.flakes.len();
+        while self.flakes.len() < want {
+            let l = CALayer::new();
+            l.setAnchorPoint(CGPoint::new(0.0, 0.0));
+            self.parent.insertSublayer_atIndex(&l, 0); // behind the pet
+            let (x, y, v) = (
+                self.rnd() * self.w,
+                self.rnd() * self.h,
+                3.0 + self.rnd() * 4.0,
+            );
+            self.flakes.push((x, y, v, l));
+        }
+        if self.flakes.len() > added {
+            self.recolor(self.light);
+        }
+    }
+
+    /// The area changed width (the free space, the Dock's side).
+    pub fn resize(&mut self, w: f64) {
+        if (w - self.w).abs() < 0.5 {
+            return;
+        }
+        self.w = w;
+        self.fill();
+        for i in 0..self.flakes.len() {
+            if self.flakes[i].0 >= w {
+                let r = self.rnd();
+                self.flakes[i].0 = r * w;
+            }
+        }
+        self.place();
+    }
+
+    /// White flakes on a dark bar, blue-grey 2×2 on a light one.
+    pub fn recolor(&mut self, light: bool) {
+        self.light = light;
         let (colors, size): (&[u32], f64) = if light {
             (&[0x6F87A8, 0x4F6A8F], 2.0)
         } else {
             (&[0xF2F2F2], 1.0)
         };
-        let count = ((w * scale / 45.0) as usize).clamp(2, 14);
-        let mut s = StepSnow {
-            flakes: Vec::new(),
-            w,
-            h,
-            cell,
-            at: 0,
-            seed: 0x9E37_79B9,
-        };
-        for i in 0..count {
-            let l = CALayer::new();
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        for (i, (_, _, _, l)) in self.flakes.iter().enumerate() {
             let c = colors[i % colors.len()];
             let f = |b: u32| ((c >> b) & 0xFF) as f64 / 255.0;
             let color =
                 objc2_app_kit::NSColor::colorWithSRGBRed_green_blue_alpha(f(16), f(8), f(0), 1.0);
             l.setBackgroundColor(Some(&color.CGColor()));
-            l.setFrame(CGRect::new(
+            l.setBounds(CGRect::new(
                 CGPoint::new(0.0, 0.0),
-                CGSize::new(size * cell, size * cell),
+                CGSize::new(size * self.cell, size * self.cell),
             ));
-            parent.addSublayer(&l);
-            let (x, y, v) = (s.rnd() * w, s.rnd() * h, 3.0 + s.rnd() * 4.0);
-            s.flakes.push((x, y, v, l));
         }
-        s.place();
-        s
+        CATransaction::commit();
     }
 
     fn rnd(&mut self) -> f64 {
@@ -341,19 +337,23 @@ impl StepSnow {
     }
 
     fn place(&self) {
+        let size = if self.light { 2.0 } else { 1.0 };
         CATransaction::begin();
         CATransaction::setDisableActions(true);
         for (x, y, _, l) in &self.flakes {
             // y counts down from the top; snapped to the art grid like the pet
             let px = (x / self.cell).floor() * self.cell;
-            let py = self.h - ((y / self.cell).floor() + 1.0) * self.cell;
-            l.setPosition(CGPoint::new(px + self.cell / 2.0, py + self.cell / 2.0));
+            let py = self.h - ((y / self.cell).floor() + size) * self.cell;
+            l.setPosition(CGPoint::new(px, py));
         }
         CATransaction::commit();
     }
 
     /// Moves the flakes; returns ms until the next step.
     pub fn step(&mut self, now: u64) -> u64 {
+        if now < self.at {
+            self.at = now;
+        }
         if self.at != 0 && now < self.at + 60 {
             return self.at + 60 - now;
         }
@@ -365,15 +365,14 @@ impl StepSnow {
         self.at = now;
         let (w, h, cell) = (self.w, self.h, self.cell);
         for i in 0..self.flakes.len() {
-            let (r1, r2) = (self.rnd(), self.rnd());
+            let (r1, r2, r3) = (self.rnd(), self.rnd(), self.rnd());
             let f = &mut self.flakes[i];
             f.1 += f.2 * dt * cell;
             if r1 < 0.04 {
-                f.0 = (f.0 + if r2 < 0.5 { -cell } else { cell }).clamp(0.0, w - cell);
+                f.0 = (f.0 + if r2 < 0.5 { -cell } else { cell }).clamp(0.0, (w - cell).max(0.0));
             }
             if f.1 >= h {
-                f.1 = 0.0;
-                f.0 = r2 * w;
+                *f = (r2 * w, 0.0, 3.0 + r3 * 4.0, f.3.clone());
             }
         }
         self.place();

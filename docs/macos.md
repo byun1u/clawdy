@@ -615,13 +615,23 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
       cut above the head (jump peaks, the pompom); it stands up to 3 pt below the icons' line
       to keep its size (M1: compact at 2 px, frame 2..30 pt of the 30 pt bar).
     - Status item: its button is 22 pt in a 30 pt bar and clips; the button layer no longer
-      clips. Render-server particles never show in a status item, so there the snow behind the
-      pet is stepped by the app every 60 ms (`StepSnow`, the Windows way), and a click-through
-      panel from the screen centre to the item carries the GPU snow along the bar.
+      clips. With a status item a click-through panel from the screen centre to the item carries
+      the snow along the bar.
     - Snow falls along the whole free space of the bar (panel) or the Dock's side, not only
-      around the pet (the user asked; Windows keeps it in the pet's zone). A `CAEmitterLayer`
-      whose emitter point lies outside its bounds draws nothing (measured): the emitter sits
-      0.5 pt inside the top edge.
+      around the pet (the user asked; Windows keeps it in the pet's window), at the Windows
+      density (one flake per 45 px). It is moved by the app every 60 ms like on Windows
+      (`StepSnow`), not by a `CAEmitterLayer`: measured on macOS 27, an emitter in a
+      click-through panel advances only where something nearby is redrawn (snow showed only
+      around the walking pet), in a status item never, and outside its layer's bounds it draws
+      nothing.
+    - Light or dark bar: on macOS 26+ the bar is see-through and takes its look from the
+      wallpaper. A new status item button reports the light look for one run-loop turn, the
+      bar's own 0.04 s later, so the top bar follows the button's look at every step (pet
+      colours and snow, PROTOCOL §5.5). The panel keeps the look read through the item it
+      starts from; a theme switch (`AppleInterfaceThemeChangedNotification`) or a new wallpaper
+      (checked every 5 s) restarts the place. A zero-length status item as a probe is no good:
+      it still takes 16 pt and shifts the icons. The Dock follows the system theme. Checked:
+      dark theme + Big Sur (dark bar), dark + Silver (light bar), light + Silver, back.
     - Checked on the M1: the menu on Liquid Glass, the New Year pet in the menu bar.
 12. Claude Desktop AX experiment (§6).
 13. Sign, notarize, DMG, README/site GIFs and screenshots for macOS (README.md and README.uk.md

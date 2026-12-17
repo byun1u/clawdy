@@ -28,12 +28,12 @@ use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{
-    NSApplicationDidChangeScreenParametersNotification, NSWorkspace,
+    NSApplicationDidChangeScreenParametersNotification, NSScreen, NSWorkspace,
     NSWorkspaceDidLaunchApplicationNotification, NSWorkspaceDidTerminateApplicationNotification,
 };
 use objc2_foundation::{
-    NSNotification, NSNotificationCenter, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes,
-    NSTimer,
+    NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSObjectProtocol,
+    NSOperationQueue, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer,
 };
 
 use clawdy_core::anim::Shot;
@@ -253,6 +253,9 @@ struct App {
     _observers: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
     checked: u64,
     settings_read: u64,
+    /// The main screen's wallpaper: the see-through menu bar takes its light or dark look from
+    /// it (macOS 26+), so a new one restarts the place to read the look again.
+    wallpaper: Option<String>,
     start: Instant,
     state: usize,
     state_since: u64,
@@ -332,6 +335,7 @@ pub fn run(mtm: MainThreadMarker, over: Overrides) -> bool {
         _observers: observers,
         checked: 0,
         settings_read: 0,
+        wallpaper: wallpaper(mtm),
         start: Instant::now(),
         state,
         state_since: 0,
@@ -387,18 +391,39 @@ fn start_host(mtm: MainThreadMarker, w: Want, new_year: bool) -> Host {
     }
 }
 
+/// The main screen's wallpaper file, to notice a new one.
+fn wallpaper(mtm: MainThreadMarker) -> Option<String> {
+    let screen = NSScreen::mainScreen(mtm)?;
+    let url = NSWorkspace::sharedWorkspace().desktopImageURLForScreen(&screen)?;
+    url.path().map(|p| p.to_string())
+}
+
 fn observe(
     dirty: Rc<Cell<bool>>,
     restart: Rc<Cell<bool>>,
 ) -> Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>> {
     let mut out = Vec::new();
-    let screen_block = RcBlock::new(move |_n: NonNull<NSNotification>| restart.set(true));
+    let screen = restart.clone();
+    let screen_block = RcBlock::new(move |_n: NonNull<NSNotification>| screen.set(true));
     out.push(unsafe {
         NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
             Some(NSApplicationDidChangeScreenParametersNotification),
             None,
             None,
             &screen_block,
+        )
+    });
+    // light/dark appearance switched: the bar's look and the snow follow (restart)
+    let theme = restart.clone();
+    let theme_block = RcBlock::new(move |_n: NonNull<NSNotification>| theme.set(true));
+    out.push(unsafe {
+        NSDistributedNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+            Some(&NSString::from_str(
+                "AppleInterfaceThemeChangedNotification",
+            )),
+            None,
+            Some(&NSOperationQueue::mainQueue()),
+            &theme_block,
         )
     });
     let ws = NSWorkspace::sharedWorkspace().notificationCenter();
@@ -861,6 +886,12 @@ fn tick(a: &mut App, mtm: MainThreadMarker) -> u64 {
         {
             a.choice = c;
             a.dirty.set(true);
+        }
+        // a new wallpaper may turn the bar light or dark
+        let w = wallpaper(mtm);
+        if w != a.wallpaper {
+            a.wallpaper = w;
+            a.restart.set(true);
         }
         // the theme setting or the date (15 December, 16 January) changed the look
         let new_year = a.over.new_year || settings::new_year_now();

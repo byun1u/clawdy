@@ -45,7 +45,7 @@ use clawdy_core::fit::{Span, knock_dir};
 use crate::ax;
 use crate::bubble::Toward;
 use crate::menubar::{self, Bar, Watch};
-use crate::pet::{GuestLayer, PetLayer, orient_snow, snow};
+use crate::pet::{GuestLayer, PetLayer, StepSnow};
 use crate::placement::{self, Choice, DockEdge, Layout, PlaceKind, Placed, Readings, Rect, Side};
 use crate::screens;
 
@@ -235,6 +235,8 @@ pub struct DockPet {
     atlas: Atlas,
     new_year: bool,
     dark: bool,
+    /// New Year snow over the zone, stepped by the app (pet.rs).
+    snow: Option<StepSnow>,
     player: Player,
     layout: Layout,
     /// The last full readings (the magnified Dock only replaces the icons' extent in them).
@@ -294,13 +296,8 @@ pub fn start(mtm: MainThreadMarker, new_year: bool, side: Side) -> Option<DockPe
     let atlas = Atlas::load_for(new_year, layout.pet.compact, !dark);
     let cell = layout.pet.px as f64 / scale;
     let panel = make_panel(mtm, layout.zone);
-    if new_year && let Some(root) = panel.contentView().and_then(|v| v.layer()) {
-        // the zone may grow: snow over more than it
-        let flakes = snow(layout.zone.w + 1_000.0, layout.zone.h, cell, scale, !dark);
-        root.addSublayer(&flakes);
-        orient_snow(&flakes);
-    }
     let pet = new_pet(&panel, &layout, cell);
+    let snow = new_snow(&panel, &layout, cell, scale, new_year, !dark);
     let screen_frame = r
         .screens
         .get(layout.screen)
@@ -318,6 +315,7 @@ pub fn start(mtm: MainThreadMarker, new_year: bool, side: Side) -> Option<DockPe
         atlas,
         new_year,
         dark,
+        snow,
         player: Player::new(mirrored(&layout)),
         layout,
         readings: r,
@@ -598,6 +596,15 @@ impl DockPet {
         self.player.x += shift;
         self.layout = l;
         self.panel.setFrame_display(ns_rect(l.zone), false);
+        self.snow = None;
+        self.snow = new_snow(
+            &self.panel,
+            &l,
+            self.cell,
+            self.scale,
+            self.new_year,
+            !self.dark,
+        );
         if l.vertical {
             self.pet.set_vertical(Some(l.zone.h));
         }
@@ -629,6 +636,15 @@ impl DockPet {
             self.atlas = Atlas::load_for(self.new_year, l.pet.compact, !self.dark);
         }
         self.panel.setFrame_display(ns_rect(l.zone), false);
+        self.snow = None;
+        self.snow = new_snow(
+            &self.panel,
+            &l,
+            self.cell,
+            self.scale,
+            self.new_year,
+            !self.dark,
+        );
         self.pet = new_pet(&self.panel, &l, self.cell);
         if let Some(g) = self.guest.take() {
             g.panel.orderOut(None);
@@ -744,6 +760,22 @@ impl DockPet {
     }
 }
 
+/// New Year snow over the zone (behind the pet).
+fn new_snow(
+    panel: &NSPanel,
+    l: &Layout,
+    cell: f64,
+    scale: f64,
+    new_year: bool,
+    light: bool,
+) -> Option<StepSnow> {
+    if !new_year {
+        return None;
+    }
+    let root = panel.contentView().and_then(|v| v.layer())?;
+    Some(StepSnow::new(&root, l.zone.w, l.zone.h, cell, scale, light))
+}
+
 fn tick(d: &mut DockPet, mtm: MainThreadMarker, now: u64, base: Base) -> u64 {
     // a launch or quit changes the Dock within a few seconds: look every 0.5 s for 6 s; a
     // resized Dock shows in the visible frame at once
@@ -775,7 +807,8 @@ fn tick(d: &mut DockPet, mtm: MainThreadMarker, now: u64, base: Base) -> u64 {
             g.panel.orderOut(None);
         }
     }
-    let due = d.player.next_due(&d.atlas);
+    let snow_ms = d.snow.as_mut().map_or(u64::MAX, |s| s.step(now));
+    let due = d.player.next_due(&d.atlas).min(now.saturating_add(snow_ms));
     let cap = if hovering {
         HOVER_EVERY.as_millis() as u64
     } else if now < d.busy_until {

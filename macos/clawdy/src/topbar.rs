@@ -37,7 +37,7 @@ use crate::ax;
 use crate::bubble::Toward;
 use crate::l10n;
 use crate::menubar::{Bar, Watch};
-use crate::pet::{PetLayer, StepSnow, orient_snow, snow};
+use crate::pet::{PetLayer, StepSnow};
 use crate::placement::{GAP, Pet};
 use crate::screens;
 
@@ -81,11 +81,11 @@ pub struct TopBar {
     watch: Watch,
     /// New Year: snow over the pet (PROTOCOL §5.5), in the bar's light or dark style.
     new_year: bool,
-    /// The status item's snow, stepped by the app.
-    item_snow: Option<StepSnow>,
+    /// New Year snow behind the pet: in the status item, or across the panel.
+    snow: Option<StepSnow>,
     /// New Year with a status item: a click-through panel over the free space left of it (from
     /// the screen centre), where the GPU snow falls along the bar.
-    snow_panel: Option<(Retained<NSPanel>, f64)>,
+    snow_panel: Option<(Retained<NSPanel>, f64, StepSnow)>,
     light: bool,
 }
 
@@ -112,7 +112,7 @@ pub fn start(mtm: MainThreadMarker, new_year: bool) -> TopBar {
     };
     let atlas = Atlas::load_for(new_year, size.compact, !dark);
     let pet = item_pet(&host, cell, size.bottom_in(bar_h));
-    let mut item_snow = None;
+    let mut snow = None;
     if new_year && let Host::Item { root, .. } = &host {
         // stepped by the app: render-server particles never show in a status item
         let area = CALayer::new();
@@ -121,7 +121,7 @@ pub fn start(mtm: MainThreadMarker, new_year: bool) -> TopBar {
             CGSize::new(home_len, menu_h),
         ));
         root.addSublayer(&area);
-        item_snow = Some(StepSnow::new(&area, home_len, menu_h, cell, scale, !dark));
+        snow = Some(StepSnow::new(&area, home_len, menu_h, cell, scale, !dark));
     }
 
     // Accessibility: read the bar with it when granted; ask once otherwise (§1.2). An
@@ -149,7 +149,7 @@ pub fn start(mtm: MainThreadMarker, new_year: bool) -> TopBar {
         len: home_len,
         watch: bar.as_ref().map(Bar::watch).unwrap_or_default(),
         new_year,
-        item_snow,
+        snow,
         snow_panel: None,
         light: !dark,
         bar,
@@ -301,6 +301,41 @@ impl TopBar {
             .floor()
     }
 
+    /// Status item: follows the bar's light or dark look (macOS 26+: the wallpaper under the
+    /// see-through bar decides it). A new button reports the light look for one run-loop turn
+    /// and the bar's own a moment later (measured: 0.04 s), so this runs every step. The panel
+    /// keeps the look read through the item it starts from; a theme or wallpaper change
+    /// restarts the place (app.rs).
+    fn follow_look(&mut self, mtm: MainThreadMarker) {
+        let Host::Item { item, .. } = &self.host else {
+            return;
+        };
+        let Some(dark) = item
+            .button(mtm)
+            .map(|b| b.effectiveAppearance().name().to_string().contains("Dark"))
+        else {
+            return;
+        };
+        if self.light != dark {
+            return;
+        }
+        self.light = !dark;
+        if std::env::var_os("CLAWDY_LOG").is_some() {
+            eprintln!(
+                "clawdy topbar: the bar looks {}",
+                if dark { "dark" } else { "light" }
+            );
+        }
+        self.atlas = Atlas::load_for(self.new_year, self.size.compact, self.light);
+        self.pet.invalidate();
+        if let Some(s) = &mut self.snow {
+            s.recolor(self.light);
+        }
+        if let Some((_, _, s)) = &mut self.snow_panel {
+            s.recolor(self.light);
+        }
+    }
+
     /// New Year with a status item: keeps the snow panel over the free space left of the item.
     fn place_snow_panel(&mut self, mtm: MainThreadMarker) {
         let Host::Item { item, .. } = &self.host else {
@@ -313,8 +348,7 @@ impl TopBar {
             return;
         };
         let f = window.frame();
-        let screen = window.screen();
-        let Some(screen) = screen else {
+        let Some(screen) = window.screen() else {
             return;
         };
         let left = screen.frame().origin.x + screen.frame().size.width / 2.0;
@@ -322,34 +356,28 @@ impl TopBar {
         if f.size.height <= 0.0 || right - left < 10.0 {
             return;
         }
-        match &self.snow_panel {
-            Some((p, at)) if (*at - right).abs() < 0.5 => {
-                let _ = p;
-            }
-            Some((p, _)) => {
+        let w = right - left;
+        match &mut self.snow_panel {
+            Some((_, at, _)) if (*at - right).abs() < 0.5 => {}
+            Some((p, at, snow)) => {
                 p.setFrame_display(
                     NSRect::new(
                         NSPoint::new(left, self.strip_y),
-                        NSSize::new(right - left, self.strip_h),
+                        NSSize::new(w, self.strip_h),
                     ),
                     false,
                 );
-                self.snow_panel = Some((p.clone(), right));
+                *at = right;
+                snow.resize(w);
             }
             None => {
                 let p = make_panel(mtm, left, right, self.strip_y, self.strip_h);
-                if let Some(layer) = p.contentView().and_then(|v| v.layer()) {
-                    let flakes = snow(
-                        screen.frame().size.width,
-                        self.strip_h,
-                        self.cell,
-                        self.scale,
-                        self.light,
-                    );
-                    layer.addSublayer(&flakes);
-                    orient_snow(&flakes);
-                }
-                self.snow_panel = Some((p, right));
+                let Some(layer) = p.contentView().and_then(|v| v.layer()) else {
+                    return;
+                };
+                let snow =
+                    StepSnow::new(&layer, w, self.strip_h, self.cell, self.scale, self.light);
+                self.snow_panel = Some((p, right, snow));
             }
         }
     }
@@ -376,8 +404,8 @@ impl TopBar {
             "panel {left}..{right}, edges {:?}",
             self.bar.as_ref().map(Bar::get)
         ));
-        self.item_snow = None;
-        if let Some((p, _)) = self.snow_panel.take() {
+        self.snow = None;
+        if let Some((p, _, _)) = self.snow_panel.take() {
             p.orderOut(None);
         }
         if let Host::Item { item, .. } = &self.host {
@@ -393,13 +421,17 @@ impl TopBar {
             CGPoint::new(0.0, self.size.bottom_in(self.strip_h)),
         );
         if let Some(layer) = panel.contentView().and_then(|v| v.layer()) {
-            if self.new_year {
-                let w = right - left + 2_000.0; // wider than any free space it may grow to
-                let flakes = snow(w, self.strip_h, self.cell, self.scale, self.light);
-                layer.addSublayer(&flakes);
-                orient_snow(&flakes);
-            }
             layer.addSublayer(&pet.layer);
+            if self.new_year {
+                self.snow = Some(StepSnow::new(
+                    &layer,
+                    right - left,
+                    self.strip_h,
+                    self.cell,
+                    self.scale,
+                    self.light,
+                ));
+            }
         }
         self.pet = pet;
         self.host = Host::Panel { panel, left, right };
@@ -451,6 +483,9 @@ impl TopBar {
         self.player.x -= shift;
         if dir != 0 {
             self.player.knock(dir, now);
+        }
+        if let Some(snow) = &mut self.snow {
+            snow.resize(right - left);
         }
     }
 }
@@ -522,7 +557,7 @@ impl TopBar {
 
     /// Takes the pet out of the menu bar (the controller moves it elsewhere).
     pub fn stop(&mut self) {
-        if let Some((p, _)) = self.snow_panel.take() {
+        if let Some((p, _, _)) = self.snow_panel.take() {
             p.orderOut(None);
         }
         match &self.host {
@@ -536,6 +571,7 @@ impl TopBar {
 }
 
 fn tick(t: &mut TopBar, mtm: MainThreadMarker, now: u64, base: Base) -> u64 {
+    t.follow_look(mtm);
     // Accessibility granted later (the system prompt): start reading the bar
     if t.bar.is_none() && t.strip_h > 0.0 && ax::trusted() {
         let bar = Bar::start();
@@ -576,8 +612,11 @@ fn tick(t: &mut TopBar, mtm: MainThreadMarker, now: u64, base: Base) -> u64 {
         }
     }
     t.pet.render(&t.atlas, &t.player);
-    let snow_ms = t.item_snow.as_mut().map_or(u64::MAX, |s| s.step(now));
     t.place_snow_panel(mtm);
+    let mut snow_ms = t.snow.as_mut().map_or(u64::MAX, |s| s.step(now));
+    if let Some((_, _, s)) = &mut t.snow_panel {
+        snow_ms = snow_ms.min(s.step(now));
+    }
     t.player
         .next_due(&t.atlas)
         .saturating_sub(now)
