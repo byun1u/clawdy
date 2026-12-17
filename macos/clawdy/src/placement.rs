@@ -138,13 +138,15 @@ impl Screen {
         Pet::menu_bar(self.menu_bar_h, self.scale)
     }
 
-    /// The pet beside the Dock (§4): on a bottom Dock feet on the icons' line, at most 2 pt
-    /// per cell; on a side Dock the whole frame across the strip.
+    /// The pet beside the Dock (§4): on a bottom Dock sized from the icons' line, on a side
+    /// Dock the whole frame across the strip. As on Windows (PROTOCOL §5.4) at most the
+    /// display's scale in pixels per cell, the full pet first at each scale: the full art at
+    /// 2 px beats the compact one blown up to 3 px.
     pub fn dock_pet(&self, tile: f64) -> Option<Pet> {
         let (edge, t) = self.dock?;
         Some(match edge {
-            DockEdge::Bottom => Pet::on_ground(t - dock_ground(t, tile), self.scale, 2.0),
-            _ => Pet::fit(t, self.scale, false, 2.0),
+            DockEdge::Bottom => Pet::on_ground(t - dock_ground(t, tile), self.scale, 1.0),
+            _ => Pet::fit(t, self.scale, false, 1.0),
         })
     }
 }
@@ -619,9 +621,9 @@ fn dock(r: &Readings, side: Side) -> Result<Layout, Option<Why>> {
     };
     let ground = dock_ground(thickness, tile);
     let pet = if vertical {
-        Pet::fit(thickness, s.scale, false, 2.0)
+        Pet::fit(thickness, s.scale, false, 1.0)
     } else {
-        Pet::on_ground(thickness - ground, s.scale, 2.0)
+        Pet::on_ground(thickness - ground, s.scale, 1.0)
     };
     // every animation must fit beside the icons: the widest clip along a bottom Dock, two pets
     // (a hop) along a side one; else the side is not offered (`dock_sides`)
@@ -848,11 +850,11 @@ mod tests {
         // a 24 pt bar (macOS 15 look): ground 3, 21 pt = 42 px → full at 1 px per cell
         let p = mac(1440.0, 900.0, 24.0).screen().top_bar_pet();
         assert_eq!((p.compact, p.px, p.w, p.h), (false, 1, 26.0, 19.0));
-        // Dock strip 60 pt, tilesize 40: icons end 16 pt up, 44 pt = 88 px above → compact at
-        // 3 px (1.5 pt) per cell (at 4 px it needs 96)
+        // Dock strip 60 pt, tilesize 40: icons end 16 pt up, 44 pt = 88 px above → the full pet
+        // at 2 px (the display's scale, like Windows at 150 %): (38 - 3 - 2) × 2 = 66 px
         assert_eq!(dock_ground(60.0, 40.0), 16.0);
         let p = m1().screen().dock_pet(40.0).unwrap();
-        assert_eq!((p.compact, p.px, p.w, p.below), (true, 3, 58.5, 1.5));
+        assert_eq!((p.compact, p.px, p.w, p.below), (false, 2, 52.0, 2.0));
         // the M1's Dock measured with AX: 22 apps + Downloads + Trash, 1 separator = 1032 pt
         assert!((dock_length(40.0, 24, 1) - 1032.0).abs() < 0.1);
         // non-Retina external display, 24 px bar: the smallest pet, never nothing
@@ -1085,7 +1087,7 @@ mod tests {
         );
         assert_eq!(l.zone, rect(944.0, 0.0, 496.0, 60.0));
         // next to the icons, the pet sized from their line, feet where the glass ends (5.5)
-        assert_eq!(l.home, (944.0, 4.0));
+        assert_eq!(l.home, (944.0, 3.5));
         let left = Choice {
             dock_side: Side::Left,
             ..choice(PlaceKind::Dock)
@@ -1166,14 +1168,14 @@ mod tests {
         let l = layout(&r, choice(PlaceKind::Dock));
         assert_eq!((l.place, l.fallback), (Placed::TopBar, Some(Why::NoRoom)));
         // with 20 tiles it is not shrunk (1212 pt), but 110 pt a side is less than the widest
-        // clip (84 cells at 2 pt = 168): still no room
+        // clip (112 cells at 1 pt = 112): still no room
         r.dock_tiles = 20;
         assert!(dock_sides(&r).is_empty());
         // with 15 tiles (917 pt) both sides fit
         r.dock_tiles = 15;
         assert_eq!(dock_sides(&r), vec![Side::Left, Side::Right]);
         let l = layout(&r, choice(PlaceKind::Dock));
-        assert_eq!(l.pet.room, 168.0);
+        assert_eq!(l.pet.room, 112.0);
         assert!((l.zone.x - (720.0 + 458.5 + GAP)).abs() < 0.5, "{}", l.zone);
     }
 

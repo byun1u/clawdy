@@ -1459,30 +1459,8 @@ impl Pet {
             self.scale,
             p.mirrored(),
         );
-        if let (true, Some(g)) = (p.shadow, p.guest) {
-            // a contact shadow on the head under the second pet's feet
-            let (f0, f1) = atlas.feet(g.clip, g.frame);
-            let (f0, f1) = if p.mirror_all {
-                (f0, f1) // the guest is drawn unmirrored when the pet is mirrored
-            } else {
-                (atlas.fw - 1 - f1, atlas.fw - 1 - f0)
-            };
-            let sc = self.scale;
-            for px in (x + (f0 - 1) * sc)..(x + (f1 + 2) * sc) {
-                if px < 0 || px >= sw {
-                    continue;
-                }
-                let Some(top) = (0..sh).find(|&py| buf[(py * sw + px) as usize] != 0) else {
-                    continue;
-                };
-                for py in top..(top + 2 * sc).min(sh) {
-                    let i = (py * sw + px) as usize;
-                    if let Some(d) = darker(buf[i]) {
-                        buf[i] = d;
-                    }
-                }
-            }
-        }
+        // a contact shadow on the head under the second pet's feet
+        anim::contact_shadow(buf, sw, atlas, p, x, self.scale);
         for &(fx, fy, speed) in snow {
             let colour = colours[usize::from(speed >= 5.0)]; // the faster ones are nearer
             let (x0, y0) = (fx as i32, fy as i32);
@@ -1533,17 +1511,6 @@ fn update_layered(hwnd: HWND, s: &Dib, dst: Option<POINT>) {
             "UpdateLayeredWindow failed: {}",
             std::io::Error::last_os_error()
         );
-    }
-}
-
-/// The shade colour of a body, beanie or knit colour (the contact shadow), else None.
-fn darker(c: u32) -> Option<u32> {
-    match c & 0x00FF_FFFF {
-        0xD87850 => Some(0xFFB0_6040),
-        0xD63B3B => Some(0xFFA8_2A2A),
-        0xF2F2F2 => Some(0xFFE6_E6E6),
-        0xDCE2E8 => Some(0xFFC4_CCD5), // the pompom's white on a light taskbar
-        _ => None,
     }
 }
 

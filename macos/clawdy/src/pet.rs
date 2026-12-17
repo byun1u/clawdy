@@ -19,7 +19,8 @@ use clawdy_core::anim::{Atlas, Player};
 use clawdy_core::scenes::Guest;
 
 /// One frame image: clip, frame, mirrored.
-type ImageKey = (&'static str, usize, bool);
+/// clip, frame, mirrored, and the second pet's pose when its contact shadow is drawn
+type ImageKey = (&'static str, usize, bool, Option<(&'static str, usize)>);
 /// Frame images kept (the default atlas has fewer; a 112-cell scene frame is 17 KB).
 const CACHE_MAX: usize = 128;
 
@@ -63,7 +64,11 @@ impl PetLayer {
     /// Shows the player's frame at its position when either changed; returns true when it did.
     pub fn render(&mut self, atlas: &Atlas, p: &Player) -> bool {
         // The second pet of the vertical scenes (`p.guest`) gets its own window per place (step 9).
-        let key = (p.clip, p.frame, p.mirrored());
+        let shadow = p
+            .guest
+            .filter(|_| p.shadow)
+            .map(|g| (g.clip, g.frame));
+        let key = (p.clip, p.frame, p.mirrored(), shadow);
         let pos = p.draw_pos(atlas);
         if self.last == Some((key, pos)) {
             return false;
@@ -84,6 +89,8 @@ impl PetLayer {
             }
             let mut buf = vec![0u32; clip.w * clip.h];
             atlas.draw(&mut buf, clip.w, p.clip, p.frame, anchor, 0, 1, key.2);
+            // under the second pet's feet, as on Windows
+            clawdy_core::anim::contact_shadow(&mut buf, clip.w as i32, atlas, p, anchor, 1);
             if let Some(img) = image(&buf, clip.w, clip.h) {
                 self.cache.insert(key, img);
             }

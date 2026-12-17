@@ -370,7 +370,12 @@ The closest to Windows: the Dock is the taskbar, its icons are the taskbar icons
 - **Window**: borderless transparent `NSPanel` at the Dock's level (`CGWindowLevelForKey(.dockWindow)`),
   `[.canJoinAllSpaces, .stationary, .ignoresCycle]`, clicks outside the pet pass through.
 - **Size**: the Dock is usually much thicker than the top bar (`tilesize` 16–128 pt, default about
-  48 pt + padding), so the pet can be bigger here: the §1 size rule, but at most 2 pt per cell.
+  48 pt + padding), so the pet can be bigger here: the §1 size rule. As on Windows (PROTOCOL
+  §5.4) at most the display's scale in pixels per cell, the full pet first at each scale: on
+  a Retina display with tilesize 40 the full pet at 2 px (52×38 pt), not the compact one blown
+  up to 3 px (the user asked for the best-looking art; changed 2026-12-18).
+  The contact shadow under the second pet's feet (side Dock scenes) is drawn like on Windows
+  (`core::anim::contact_shadow`, shared).
 - **Light/dark**: the Dock follows the system appearance; use the light-bar colours in light mode.
 - **Dock hides automatically, or a fullscreen app**: the pet is shown only while the Dock is shown
   (§1.1); while shown it stands on the screen edge beside the Dock as usual.

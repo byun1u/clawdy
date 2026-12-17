@@ -43,6 +43,56 @@ const LIGHT_SWAPS: [(u8, u32); 3] = [(b'w', 0xDCE2E8), (b'z', 0x7A7A7A), (b'y', 
 /// The outline where the white meets the background on a light taskbar.
 const LIGHT_OUTLINE: u32 = 0x9AA3AD;
 
+/// The shade colour of a body, beanie or knit colour (the contact shadow), else None.
+pub fn darker(c: u32) -> Option<u32> {
+    match c & 0x00FF_FFFF {
+        0xD87850 => Some(0xFFB0_6040),
+        0xD63B3B => Some(0xFFA8_2A2A),
+        0xF2F2F2 => Some(0xFFE6_E6E6),
+        0xDCE2E8 => Some(0xFFC4_CCD5), // the pompom's white on a light taskbar
+        _ => None,
+    }
+}
+
+/// The contact shadow on the pet's head under the second pet's feet (vertical scenes, when
+/// `Player.shadow`): the top `2 × scale` drawn rows of the columns from one pixel left of the
+/// guest's feet to one right, darkened. `x` is where the pet's own frame starts in `buf`.
+#[allow(clippy::too_many_arguments)]
+pub fn contact_shadow(
+    buf: &mut [u32],
+    buf_w: i32,
+    atlas: &Atlas,
+    p: &Player,
+    x: i32,
+    scale: i32,
+) {
+    let Some(g) = p.guest else { return };
+    if !p.shadow {
+        return;
+    }
+    let buf_h = buf.len() as i32 / buf_w.max(1);
+    let (f0, f1) = atlas.feet(g.clip, g.frame);
+    let (f0, f1) = if p.mirror_all {
+        (f0, f1) // the guest is drawn unmirrored when the pet is mirrored
+    } else {
+        (atlas.fw - 1 - f1, atlas.fw - 1 - f0)
+    };
+    for px in (x + (f0 - 1) * scale)..(x + (f1 + 2) * scale) {
+        if px < 0 || px >= buf_w {
+            continue;
+        }
+        let Some(top) = (0..buf_h).find(|&py| buf[(py * buf_w + px) as usize] != 0) else {
+            continue;
+        };
+        for py in top..(top + 2 * scale).min(buf_h) {
+            let i = (py * buf_w + px) as usize;
+            if let Some(d) = darker(buf[i]) {
+                buf[i] = d;
+            }
+        }
+    }
+}
+
 pub struct Atlas {
     clips: HashMap<String, Clip>,
     /// Premultiplied 0xAARRGGBB per cell character (0 = transparent), as drawn now.
