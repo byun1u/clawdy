@@ -3,13 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Clawdy, the taskbar pet for Claude (Windows 11)</title>
-<meta name="description" content="Clawdy is a free, open-source pixel pet for the Windows 11 taskbar. It types while Claude Code works, waves when Claude has answered and tells you when Claude needs your approval.">
+<title>Clawdy: a taskbar pet for Claude Code on Windows 11</title>
+<meta name="description" content="Free, open-source pixel pet for the Windows 11 taskbar. It types while Claude Code works, waves when Claude answers and tells you when it needs your OK.">
 <link rel="canonical" href="https://byun1u.github.io/clawdy/">
 <meta name="theme-color" content="#f7f1e8">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Clawdy">
-<meta property="og:title" content="Clawdy, the taskbar pet for Claude">
+<meta property="og:title" content="Clawdy: a taskbar pet for Claude Code">
+<meta property="og:locale" content="en_US">
 <meta property="og:description" content="A tiny pixel pet on your Windows 11 taskbar that shows what Claude is doing.">
 <meta property="og:url" content="https://byun1u.github.io/clawdy/">
 <meta property="og:image" content="https://byun1u.github.io/clawdy/media/social-preview.png">
@@ -17,7 +18,8 @@
 <meta property="og:image:height" content="640">
 <meta property="og:image:alt" content="Clawdy, a pixel pet typing on a laptop on the Windows taskbar">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="icon" href="media/favicon.png">
+<link rel="icon" type="image/png" sizes="64x64" href="media/favicon.png">
+<link rel="apple-touch-icon" href="media/apple-touch-icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="site.css">
@@ -30,13 +32,69 @@
   "description": "A tiny pixel pet on the Windows 11 taskbar that shows what Claude Code is doing: typing, waiting for you, needing your approval, done.",
   "applicationCategory": "DeveloperApplication",
   "operatingSystem": "Windows 11",
-  "softwareVersion": "0.1.0",
+  "isAccessibleForFree": true,
   "license": "https://opensource.org/licenses/MIT",
   "url": "https://byun1u.github.io/clawdy/",
   "downloadUrl": "https://github.com/byun1u/clawdy/releases/latest",
   "codeRepository": "https://github.com/byun1u/clawdy",
   "image": "https://byun1u.github.io/clawdy/media/social-preview.png",
-  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+  "screenshot": "https://byun1u.github.io/clawdy/media/hero.gif",
+  "author": {
+    "@type": "Person",
+    "name": "byun1u",
+    "url": "https://github.com/byun1u"
+  },
+  "featureList": [
+    "Shows when Claude Code is working, waiting for you or needs your approval",
+    "Lists waiting sessions and focuses the right terminal tab or VS Code window",
+    "Fits bottom, top, small and side taskbars",
+    "No sounds, no runtimes, no admin rights"
+  ],
+  "offers": {
+    "@type": "Offer",
+    "price": "0",
+    "priceCurrency": "USD"
+  }
+}
+</script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "Does Clawdy slow Claude down?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "No. Its hook finishes in about 10 ms."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "What does Clawdy change on my PC?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Only its own hooks in ~/.claude/settings.json, with a backup. Uninstalling removes only those."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Does Clawdy send anything?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Nothing about you or your chats. It only checks GitHub for updates."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Do I need anything else to run Clawdy?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "No runtimes and no admin rights: Windows 11 and Claude."
+      }
+    }
+  ]
 }
 </script>
 </head>
@@ -186,7 +244,7 @@
 
 <footer class="footer">
   <div class="container footer__grid">
-    <p class="footer__sign">Made by <a href="https://github.com/byun1u">byun1u</a>, December 2026.</p>
+    <p class="footer__sign">Made by <a href="https://github.com/byun1u">byun1u</a>.</p>
     <nav aria-label="Project">
       <ul class="footer__links">
         <li><a href="https://github.com/byun1u/clawdy">Source</a></li>

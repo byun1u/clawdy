@@ -23,7 +23,7 @@
 /* nav */
 .nav { position: relative; z-index: var(--z-sticky-nav); }
 .nav__row { display: flex; align-items: center; justify-content: space-between; min-height: 72px; }
-.wordmark { font-family: var(--font-display); font-weight: var(--display-weight); font-size: var(--text-title); letter-spacing: var(--tracking-display); text-decoration: none; }
+.wordmark { display: inline-flex; align-items: center; min-height: 44px; font-family: var(--font-display); font-weight: var(--display-weight); font-size: var(--text-title); letter-spacing: var(--tracking-display); text-decoration: none; }
 .wordmark:hover { color: var(--color-ink-2); }
 
 /* controls, eight states */
@@ -101,7 +101,7 @@ code { font-family: var(--font-outlier); font-size: 0.9em; padding: 0.1em 0.35em
 .footer__grid { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: var(--space-lg) var(--gap-columns); }
 .footer__sign { font-family: var(--font-display); font-weight: var(--display-weight); font-size: var(--text-title); }
 .footer__links { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--space-xs) var(--space-lg); justify-content: end; }
-.footer__links a { text-decoration: none; color: var(--color-ink); }
+.footer__links a { display: inline-flex; align-items: center; min-height: 44px; text-decoration: none; color: var(--color-ink); }
 .footer__links a:hover { color: var(--color-ink); text-decoration: underline; }
 .footer__legal { grid-column: 1 / -1; font-size: var(--text-sm); color: var(--color-ink-2); }
 
@@ -111,4 +111,6 @@ code { font-family: var(--font-outlier); font-size: 0.9em; padding: 0.1em 0.35em
   .tile--tall { grid-row: auto; }
   .footer__links { justify-content: start; }
   .panel__text p { max-width: none; }
+  .row { row-gap: var(--space-xs); }
+  .screen--side img { max-height: 420px; }
 }
