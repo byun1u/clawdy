@@ -83,6 +83,9 @@ pub struct TopBar {
     new_year: bool,
     /// The status item's snow, stepped by the app.
     item_snow: Option<StepSnow>,
+    /// New Year with a status item: a click-through panel over the free space left of it (from
+    /// the screen centre), where the GPU snow falls along the bar.
+    snow_panel: Option<(Retained<NSPanel>, f64)>,
     light: bool,
 }
 
@@ -93,11 +96,7 @@ pub fn start(mtm: MainThreadMarker, new_year: bool) -> TopBar {
     let (scale, menu_h, top) = main.as_ref().map_or((2.0, 24.0, 900.0), |s| {
         (s.scale, s.menu_bar_h, s.frame.max_y())
     });
-    let size = if new_year {
-        Pet::menu_bar_new_year(menu_h.max(22.0), scale)
-    } else {
-        Pet::menu_bar(menu_h.max(22.0), scale)
-    };
+    let size = Pet::menu_bar(menu_h.max(22.0), scale);
     let cell = size.px as f64 / scale;
     let home_len = (size.w + GAP).ceil();
 
@@ -151,6 +150,7 @@ pub fn start(mtm: MainThreadMarker, new_year: bool) -> TopBar {
         watch: bar.as_ref().map(Bar::watch).unwrap_or_default(),
         new_year,
         item_snow,
+        snow_panel: None,
         light: !dark,
         bar,
     };
@@ -301,6 +301,59 @@ impl TopBar {
             .floor()
     }
 
+    /// New Year with a status item: keeps the snow panel over the free space left of the item.
+    fn place_snow_panel(&mut self, mtm: MainThreadMarker) {
+        let Host::Item { item, .. } = &self.host else {
+            return;
+        };
+        if !self.new_year {
+            return;
+        }
+        let Some(window) = item.button(mtm).and_then(|b| b.window()) else {
+            return;
+        };
+        let f = window.frame();
+        let screen = window.screen();
+        let Some(screen) = screen else {
+            return;
+        };
+        let left = screen.frame().origin.x + screen.frame().size.width / 2.0;
+        let right = f.origin.x;
+        if f.size.height <= 0.0 || right - left < 10.0 {
+            return;
+        }
+        match &self.snow_panel {
+            Some((p, at)) if (*at - right).abs() < 0.5 => {
+                let _ = p;
+            }
+            Some((p, _)) => {
+                p.setFrame_display(
+                    NSRect::new(
+                        NSPoint::new(left, self.strip_y),
+                        NSSize::new(right - left, self.strip_h),
+                    ),
+                    false,
+                );
+                self.snow_panel = Some((p.clone(), right));
+            }
+            None => {
+                let p = make_panel(mtm, left, right, self.strip_y, self.strip_h);
+                if let Some(layer) = p.contentView().and_then(|v| v.layer()) {
+                    let flakes = snow(
+                        screen.frame().size.width,
+                        self.strip_h,
+                        self.cell,
+                        self.scale,
+                        self.light,
+                    );
+                    layer.addSublayer(&flakes);
+                    orient_snow(&flakes);
+                }
+                self.snow_panel = Some((p, right));
+            }
+        }
+    }
+
     /// Status item: changes its length. It grows to the left, so the pet keeps its place on
     /// screen by moving right inside it.
     fn set_len(&mut self, len: f64) {
@@ -324,6 +377,9 @@ impl TopBar {
             self.bar.as_ref().map(Bar::get)
         ));
         self.item_snow = None;
+        if let Some((p, _)) = self.snow_panel.take() {
+            p.orderOut(None);
+        }
         if let Host::Item { item, .. } = &self.host {
             NSStatusBar::systemStatusBar().removeStatusItem(item);
             // the other items move right into its place: read their edge again
@@ -341,7 +397,7 @@ impl TopBar {
                 let w = right - left + 2_000.0; // wider than any free space it may grow to
                 let flakes = snow(w, self.strip_h, self.cell, self.scale, self.light);
                 layer.addSublayer(&flakes);
-                orient_snow(&flakes, self.cell);
+                orient_snow(&flakes);
             }
             layer.addSublayer(&pet.layer);
         }
@@ -466,6 +522,9 @@ impl TopBar {
 
     /// Takes the pet out of the menu bar (the controller moves it elsewhere).
     pub fn stop(&mut self) {
+        if let Some((p, _)) = self.snow_panel.take() {
+            p.orderOut(None);
+        }
         match &self.host {
             Host::Item { item, .. } => NSStatusBar::systemStatusBar().removeStatusItem(item),
             Host::Panel { panel, .. } => panel.orderOut(None),
@@ -518,6 +577,7 @@ fn tick(t: &mut TopBar, mtm: MainThreadMarker, now: u64, base: Base) -> u64 {
     }
     t.pet.render(&t.atlas, &t.player);
     let snow_ms = t.item_snow.as_mut().map_or(u64::MAX, |s| s.step(now));
+    t.place_snow_panel(mtm);
     t.player
         .next_due(&t.atlas)
         .saturating_sub(now)

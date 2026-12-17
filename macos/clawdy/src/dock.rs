@@ -298,7 +298,7 @@ pub fn start(mtm: MainThreadMarker, new_year: bool, side: Side) -> Option<DockPe
         // the zone may grow: snow over more than it
         let flakes = snow(layout.zone.w + 1_000.0, layout.zone.h, cell, scale, !dark);
         root.addSublayer(&flakes);
-        orient_snow(&flakes, cell);
+        orient_snow(&flakes);
     }
     let pet = new_pet(&panel, &layout, cell);
     let screen_frame = r

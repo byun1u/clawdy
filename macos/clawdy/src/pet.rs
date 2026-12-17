@@ -228,7 +228,8 @@ impl GuestLayer {
 pub fn snow(w: f64, h: f64, cell: f64, scale: f64, light: bool) -> Retained<CAEmitterLayer> {
     let emitter = CAEmitterLayer::new();
     emitter.setFrame(CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(w, h)));
-    emitter.setEmitterPosition(CGPoint::new(w / 2.0, h + cell));
+    // inside the layer: an emitter outside its bounds draws nothing (measured, macOS 27)
+    emitter.setEmitterPosition(CGPoint::new(w / 2.0, h - 0.5));
     emitter.setEmitterSize(CGSize::new(w, 0.0));
     emitter.setEmitterShape(unsafe { kCAEmitterLayerLine });
     let (colors, size): (&[u32], f64) = if light {
@@ -256,7 +257,7 @@ pub fn snow(w: f64, h: f64, cell: f64, scale: f64, light: bool) -> Retained<CAEm
             cellr.setVelocityRange(2.0 * cell);
             cellr.setEmissionLongitude(-std::f64::consts::FRAC_PI_2); // straight down
             // enough lifetime for the slowest flake to cross; births keep `in_view` flakes falling
-            let life = (h + 2.0 * cell) / (3.0 * cell);
+            let life = (h + cell) / (3.0 * cell);
             cellr.setLifetime(life as f32);
             cellr.setBirthRate((in_view * speed / h / colors.len() as f64) as f32);
             unsafe {
@@ -272,10 +273,10 @@ pub fn snow(w: f64, h: f64, cell: f64, scale: f64, light: bool) -> Retained<CAEm
 
 /// Call after the snow layer is in its parent: under a flipped parent (the status item's
 /// button) the flakes must start at the other edge and fall the other way to fall down.
-pub fn orient_snow(emitter: &CAEmitterLayer, cell: f64) {
+pub fn orient_snow(emitter: &CAEmitterLayer) {
     if emitter.contentsAreFlipped() {
         let w = emitter.frame().size.width;
-        emitter.setEmitterPosition(CGPoint::new(w / 2.0, -cell));
+        emitter.setEmitterPosition(CGPoint::new(w / 2.0, 0.5));
         if let Some(cells) = emitter.emitterCells() {
             for c in cells.iter() {
                 c.setEmissionLongitude(std::f64::consts::FRAC_PI_2);

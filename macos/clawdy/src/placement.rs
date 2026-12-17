@@ -200,14 +200,11 @@ pub struct Pet {
 impl Pet {
     /// In the menu bar or a notch ear: feet on the icons' line (`menu_ground`), the biggest pet
     /// whose body fits up to the bar's top (up to `CUT_ROWS` cut), at most 1 pt per cell.
+    /// In the menu bar or a notch ear: nothing cut above the head in either theme (the jump
+    /// peaks and the New Year pompom use the top rows), standing up to 3 pt below the icons'
+    /// line to keep the size (the user's choice: the whole frame in the bar).
     pub fn menu_bar(bar_h: f64, scale: f64) -> Pet {
-        Pet::on_ground(bar_h - menu_ground(bar_h), scale, 1.0)
-    }
-
-    /// The New Year pet in the menu bar: its pompom starts at row 2, so only 2 rows may be cut
-    /// above the head; to keep the size it may stand up to 1 pt below the icons' line.
-    pub fn menu_bar_new_year(bar_h: f64, scale: f64) -> Pet {
-        Pet::sized(bar_h - menu_ground(bar_h), scale, 1.0, 2, 1.0)
+        Pet::sized(bar_h - menu_ground(bar_h), scale, 1.0, 0, 3.0)
     }
 
     /// Feet on a ground line with `band` points above it: the biggest pet whose body fits (up
@@ -831,15 +828,16 @@ mod tests {
 
     #[test]
     fn pet_sizes_on_known_bars() {
-        // M1, macOS 27: 30 pt bar, feet on the icons' line 6 pt up → 24 pt = 48 px above it;
-        // compact at 2 px needs (28 - 3 cut - 1 under the feet) × 2 = 48 → compact at 1 pt/cell
+        // M1, macOS 27: 30 pt bar, the icons' line 6 pt up; the whole compact frame at 2 px
+        // (28 pt) fits when it stands 3 pt lower: frame from 2 to 30 pt, nothing cut
         assert_eq!(menu_ground(30.0), 6.0);
         let p = m1().screen().top_bar_pet();
         assert_eq!(
             (p.compact, p.px, p.w, p.h, p.below),
-            (true, 2, 39.0, 28.0, 1.0)
+            (true, 2, 39.0, 28.0, 4.0)
         );
-        assert_eq!(p.bottom_in(30.0), 5.0);
+        assert_eq!(p.bottom_in(30.0), 2.0);
+        assert_eq!(p.bottom_in(30.0) + p.h, 30.0);
         // a 24 pt bar (macOS 15 look): ground 3, 21 pt = 42 px → full at 1 px per cell
         let p = mac(1440.0, 900.0, 24.0).screen().top_bar_pet();
         assert_eq!((p.compact, p.px, p.w, p.h), (false, 1, 26.0, 19.0));
@@ -856,16 +854,6 @@ mod tests {
     }
 
     #[test]
-    fn the_new_year_pompom_stays_in_the_bar() {
-        // 30 pt bar: 2 rows cut instead of 3, so the same pet stands 1 pt lower
-        let p = Pet::menu_bar_new_year(30.0, 2.0);
-        assert_eq!((p.compact, p.px, p.below), (true, 2, 2.0));
-        assert_eq!(p.bottom_in(30.0), 4.0);
-        // the frame's top: 4 + 28 = 32, 2 pt (2 rows) over the bar: rows 0-1, the pompom is row 2
-        assert_eq!(p.bottom_in(30.0) + p.h, 32.0);
-    }
-
-    #[test]
     fn top_bar_sits_left_of_the_status_items() {
         let r = readings(vec![m1().screen()]);
         let l = layout(&r, choice(PlaceKind::TopBar));
@@ -873,7 +861,7 @@ mod tests {
         assert_eq!(l.fallback, None);
         // no Accessibility: the right half, up to the status items
         assert_eq!(l.zone, rect(720.0, 870.0, 376.0, 30.0));
-        assert_eq!(l.home, (1096.0 - 39.0, 875.0));
+        assert_eq!(l.home, (1096.0 - 39.0, 872.0));
         // with Accessibility the zone starts after the app menus
         let r = Readings {
             menus_right: Some(400.0),
@@ -933,7 +921,7 @@ mod tests {
         assert_eq!(side, Side::Right);
         assert_eq!(panel, rect(645.5, 924.0, 179.0 + 43.0, 32.0));
         assert_eq!(l.zone, rect(824.5, 924.0, 43.0, 32.0));
-        assert_eq!(l.home, (826.5, 930.0));
+        assert_eq!(l.home, (826.5, 928.0)); // the whole frame in the 32 pt ear: 4..32
     }
 
     #[test]

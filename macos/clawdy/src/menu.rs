@@ -7,15 +7,12 @@
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSApplication, NSBackingStoreType, NSColor, NSEvent, NSFont, NSFontWeightRegular,
-    NSFontWeightSemibold, NSPanel, NSScreen, NSWindow, NSWindowCollectionBehavior,
-    NSWindowStyleMask,
+    NSApplication, NSBackingStoreType, NSColor, NSEvent, NSFont, NSImage, NSImageView, NSPanel,
+    NSScreen, NSTextField, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
-use objc2_core_foundation::{CFType, CGFloat, CGPoint, CGRect, CGSize};
+use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
-use objc2_quartz_core::{
-    CALayer, CATextLayer, kCAAlignmentLeft, kCAAlignmentRight, kCATruncationEnd,
-};
+use objc2_quartz_core::CALayer;
 
 use clawdy_core::i18n::Language;
 
@@ -23,11 +20,17 @@ use crate::bubble::Toward;
 use crate::placement::{PlaceKind, Side};
 use crate::settings::Theme;
 
-const WIDTH: CGFloat = 280.0;
-const ROW: CGFloat = 26.0;
-const MARGIN: CGFloat = 12.0;
-const PAD: CGFloat = 6.0;
-const RADIUS: CGFloat = 10.0;
+// metrics read off the system's own menus (macOS 26/27)
+const MIN_WIDTH: CGFloat = 200.0;
+const ROW: CGFloat = 24.0;
+const PAD: CGFloat = 5.0;
+/// Text starts here, or after the check mark column when any row can be checked.
+const TEXT_X: CGFloat = 21.0;
+const TEXT_X_CHECKS: CGFloat = 30.0;
+const CHECK_X: CGFloat = 11.0;
+const RIGHT: CGFloat = 16.0;
+const SEP_INSET: CGFloat = 14.0;
+const RADIUS: CGFloat = 12.0;
 const LEVEL: isize = 101;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -83,16 +86,11 @@ impl Item {
     }
 }
 
-fn rgb(c: u32) -> Retained<NSColor> {
-    let f = |s: u32| ((c >> s) & 0xFF) as CGFloat / 255.0;
-    NSColor::colorWithSRGBRed_green_blue_alpha(f(16), f(8), f(0), 1.0)
-}
-
 fn rect(x: f64, y: f64, w: f64, h: f64) -> CGRect {
     CGRect::new(CGPoint::new(x, y), CGSize::new(w, h))
 }
 
-const SEPARATOR: CGFloat = 9.0;
+const SEPARATOR: CGFloat = 11.0;
 
 fn height(i: &Item) -> f64 {
     match i {
@@ -110,6 +108,8 @@ pub struct Menu {
     open: bool,
     anchor: (f64, f64, Toward),
     drawn_hover: Option<Option<usize>>,
+    /// The width of the last drawing (it follows the content).
+    width: f64,
     /// The open submenu and the row it belongs to.
     child: Option<(usize, Box<Menu>)>,
 }
@@ -118,7 +118,7 @@ impl Menu {
     pub fn new(mtm: MainThreadMarker) -> Menu {
         let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
             mtm.alloc(),
-            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(WIDTH, ROW)),
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(MIN_WIDTH, ROW)),
             NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
             NSBackingStoreType::Buffered,
             false,
@@ -144,6 +144,7 @@ impl Menu {
             open: false,
             anchor: (0.0, 0.0, Toward::Down),
             drawn_hover: None,
+            width: MIN_WIDTH,
             child: None,
         }
     }
@@ -282,48 +283,65 @@ impl Menu {
             .name()
             .to_string()
             .contains("Dark");
-        // text in the list's (and the Windows menu's) colours, over the system glass
-        let (fg, muted) = if dark {
-            (0xF2F2F2, 0xA8A8A8)
-        } else {
-            (0x1A1A1A, 0x5F5F5F)
+        // AppKit labels in the system's menu font and label colours (vibrant on the glass), SF
+        // Symbols for the check mark and the chevron: what macOS menus are made of
+        let font = NSFont::menuFontOfSize(0.0);
+        let label = |s: &str, color: &NSColor| {
+            let l = NSTextField::labelWithString(&NSString::from_str(s), mtm);
+            l.setFont(Some(&font));
+            l.setTextColor(Some(color));
+            l
         };
+        let checks = self
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::Entry { checked: true, .. }));
+        let text_x = if checks { TEXT_X_CHECKS } else { TEXT_X };
+        // as wide as the longest row, like a system menu
+        let mut widest: f64 = 0.0;
+        for it in &self.items {
+            if let Item::Entry {
+                label: l,
+                value,
+                note,
+                submenu,
+                ..
+            } = it
+            {
+                let shown = match note {
+                    Some(n) => format!("{l} — {n}"),
+                    None => l.clone(),
+                };
+                let mut w = label(&shown, &NSColor::labelColor()).fittingSize().width;
+                if submenu.is_some() {
+                    w += 26.0;
+                    if let Some(v) = value {
+                        w += label(v, &NSColor::labelColor()).fittingSize().width + 14.0;
+                    }
+                }
+                widest = widest.max(w);
+            }
+        }
+        let width = (text_x + widest + RIGHT).max(MIN_WIDTH).ceil();
+        self.width = width;
         let h = self.items.iter().map(height).sum::<f64>() + 2.0 * PAD;
-        let Some(root) = self.content.layer() else {
+        let content = &self.content;
+        // copy first: the arrays change as the views and layers go
+        let views: Vec<_> = content.subviews().iter().collect();
+        for v in views {
+            v.removeFromSuperview();
+        }
+        let Some(root) = content.layer() else {
             return;
         };
-        let scale = NSScreen::mainScreen(mtm).map_or(2.0, |s| s.backingScaleFactor());
-        let content = CALayer::new();
-        content.setFrame(rect(0.0, 0.0, WIDTH, h));
-        content.setCornerRadius(RADIUS);
-        content.setMasksToBounds(true);
-        let text = |s: &str, size: f64, bold: bool, color: u32, frame: CGRect, right: bool| {
-            let l = CATextLayer::new();
-            let weight = unsafe {
-                if bold {
-                    NSFontWeightSemibold
-                } else {
-                    NSFontWeightRegular
-                }
-            };
-            let font = NSFont::systemFontOfSize_weight(size, weight);
-            let font: &CFType = unsafe { &*(&*font as *const NSFont).cast() };
-            unsafe {
-                l.setFont(Some(font));
-                l.setString(Some(&NSString::from_str(s)));
-                l.setAlignmentMode(if right {
-                    kCAAlignmentRight
-                } else {
-                    kCAAlignmentLeft
-                });
-                l.setTruncationMode(kCATruncationEnd);
+        if let Some(old) = unsafe { root.sublayers() } {
+            let old: Vec<_> = old.iter().collect();
+            for l in old {
+                l.removeFromSuperlayer();
             }
-            l.setFontSize(size);
-            l.setForegroundColor(Some(&rgb(color).CGColor()));
-            l.setContentsScale(scale);
-            l.setFrame(frame);
-            content.addSublayer(&l);
-        };
+        }
+        let frame =
+            |x: f64, y: f64, w: f64, h: f64| NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
         let mut top = h - PAD;
         for (i, it) in self.items.iter().enumerate() {
             let ih = height(it);
@@ -331,17 +349,17 @@ impl Menu {
             match it {
                 Item::Separator => {
                     let line = CALayer::new();
-                    line.setFrame(rect(MARGIN, y + SEPARATOR / 2.0, WIDTH - 2.0 * MARGIN, 1.0));
+                    line.setFrame(rect(SEP_INSET, y + ih / 2.0, width - 2.0 * SEP_INSET, 1.0));
                     let c = if dark {
                         NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.12)
                     } else {
                         NSColor::colorWithSRGBRed_green_blue_alpha(0.0, 0.0, 0.0, 0.10)
                     };
                     line.setBackgroundColor(Some(&c.CGColor()));
-                    content.addSublayer(&line);
+                    root.addSublayer(&line);
                 }
                 Item::Entry {
-                    label,
+                    label: text,
                     value,
                     note,
                     checked,
@@ -351,78 +369,73 @@ impl Menu {
                 } => {
                     if self.hover == Some(i) {
                         let hl = CALayer::new();
-                        hl.setFrame(rect(4.0, y, WIDTH - 8.0, ih));
-                        hl.setCornerRadius(4.0);
+                        hl.setFrame(rect(5.0, y, width - 10.0, ih));
+                        hl.setCornerRadius(6.0);
                         hl.setBackgroundColor(Some(&highlight(dark).CGColor()));
-                        content.addSublayer(&hl);
+                        root.addSublayer(&hl);
                     }
-                    let color = if *enabled { fg } else { muted };
+                    let color = if *enabled {
+                        NSColor::labelColor()
+                    } else {
+                        NSColor::tertiaryLabelColor()
+                    };
+                    let symbol = |name: &str, x: f64, tint: &NSColor| {
+                        if let Some(img) =
+                            NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                                &NSString::from_str(name),
+                                None,
+                            )
+                        {
+                            let v = NSImageView::imageViewWithImage(&img, mtm);
+                            v.setContentTintColor(Some(tint));
+                            v.setFrame(frame(x, y + 5.0, 12.0, 14.0));
+                            content.addSubview(&v);
+                        }
+                    };
                     if *checked {
-                        text(
-                            "✓",
-                            13.0,
-                            true,
-                            color,
-                            rect(MARGIN, y + 5.0, 16.0, 17.0),
-                            false,
+                        symbol("checkmark", CHECK_X, &color);
+                    }
+                    let mut right = width - RIGHT + 6.0;
+                    if submenu.is_some() {
+                        symbol(
+                            "chevron.right",
+                            width - 20.0,
+                            &NSColor::secondaryLabelColor(),
                         );
+                        right = width - 26.0;
+                        if let Some(v) = value {
+                            let l = label(v, &NSColor::secondaryLabelColor());
+                            let vw = l.fittingSize().width;
+                            l.setFrame(frame(right - vw, y + 3.0, vw, 18.0));
+                            content.addSubview(&l);
+                            right -= vw + 14.0;
+                        }
                     }
                     let shown = match note {
-                        Some(n) => format!("{label} — {n}"),
-                        None => label.clone(),
+                        Some(n) => format!("{text} — {n}"),
+                        None => text.clone(),
                     };
-                    let mut w = WIDTH - 2.0 * MARGIN - 18.0;
-                    if submenu.is_some() {
-                        // a group: the chevron, its current value grey before it
-                        let right = WIDTH - MARGIN;
-                        text(
-                            "›",
-                            15.0,
-                            false,
-                            muted,
-                            rect(right - 8.0, y + 4.0, 8.0, 18.0),
-                            false,
-                        );
-                        // the value as wide as its text; the label gets the rest
-                        let vw = value.as_deref().map_or(0.0, |v| measure(v, 13.0).ceil());
-                        if let Some(v) = value {
-                            let r = rect(right - 14.0 - vw, y + 5.0, vw, 17.0);
-                            text(v, 13.0, false, muted, r, true);
-                        }
-                        w -= vw + 24.0;
-                    }
-                    text(
-                        &shown,
-                        13.0,
-                        false,
-                        color,
-                        rect(MARGIN + 18.0, y + 5.0, w, 17.0),
-                        false,
-                    );
+                    let l = label(&shown, &color);
+                    l.setFrame(frame(text_x, y + 3.0, (right - text_x).max(10.0), 18.0));
+                    content.addSubview(&l);
                 }
             }
             top = y;
         }
-        if let Some(old) = unsafe { root.sublayers() } {
-            for l in old.iter() {
-                l.removeFromSuperlayer();
-            }
-        }
-        root.addSublayer(&content);
         let (ax, ay, toward) = self.anchor;
         let (mut x, mut y) = match toward {
-            Toward::Down => (ax - WIDTH / 2.0, ay - h - 4.0),
-            Toward::Up => (ax - WIDTH / 2.0, ay + 4.0),
+            Toward::Down => (ax - width / 2.0, ay - h - 4.0),
+            Toward::Up => (ax - width / 2.0, ay + 4.0),
             Toward::Right => (ax + 4.0, ay - h / 2.0),
-            Toward::Left => (ax - WIDTH - 4.0, ay - h / 2.0),
+            Toward::Left => (ax - width - 4.0, ay - h / 2.0),
         };
         if let Some(s) = NSScreen::mainScreen(mtm) {
             let f = s.visibleFrame();
-            x = x.clamp(f.origin.x + 4.0, f.origin.x + f.size.width - WIDTH - 4.0);
+            x = x.clamp(f.origin.x + 4.0, f.origin.x + f.size.width - width - 4.0);
             y = y.clamp(f.origin.y + 4.0, f.origin.y + f.size.height - h);
         }
         self.panel.setFrame_display(
-            NSRect::new(NSPoint::new(x.round(), y.round()), NSSize::new(WIDTH, h)),
+            NSRect::new(NSPoint::new(x.round(), y.round()), NSSize::new(width, h)),
             true,
         );
     }
@@ -435,17 +448,4 @@ fn highlight(dark: bool) -> Retained<NSColor> {
     } else {
         NSColor::colorWithSRGBRed_green_blue_alpha(0.0, 0.0, 0.0, 0.08)
     }
-}
-
-/// The width of a line of text in the system font (regular).
-fn measure(s: &str, size: f64) -> f64 {
-    let l = CATextLayer::new();
-    let font = NSFont::systemFontOfSize_weight(size, unsafe { NSFontWeightRegular });
-    let font: &CFType = unsafe { &*(&*font as *const NSFont).cast() };
-    unsafe {
-        l.setFont(Some(font));
-        l.setString(Some(&NSString::from_str(s)));
-    }
-    l.setFontSize(size);
-    l.preferredFrameSize().width
 }

@@ -608,11 +608,20 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
       on hover (places with the side below a separator), then start at login, Accessibility
       (while needed) and Quit between thin separators. No "copy diagnostics" item:
       `--print-screen` gives the same report.
-    - Status item: its button is 22 pt in a 30 pt bar and clips; the button layer no longer clips
-      (the beanie fits). Render-server particles never show in a status item, so there the snow
-      is stepped by the app every 60 ms (`StepSnow`, the Windows way); the panel and the Dock
-      keep the GPU snow. New Year in the menu bar: 2 rows may be cut (the pompom is row 2), the
-      pet stands 1 pt lower to keep its size.
+    - Rows are AppKit labels in the system menu font (`NSFont.menuFont`) and label colours,
+      the check mark and chevron are SF Symbols, the width follows the longest row: the same
+      look as the system's own menus.
+    - Menu bar pet (both themes, the user's choice): the whole frame stays in the bar, nothing
+      cut above the head (jump peaks, the pompom); it stands up to 3 pt below the icons' line
+      to keep its size (M1: compact at 2 px, frame 2..30 pt of the 30 pt bar).
+    - Status item: its button is 22 pt in a 30 pt bar and clips; the button layer no longer
+      clips. Render-server particles never show in a status item, so there the snow behind the
+      pet is stepped by the app every 60 ms (`StepSnow`, the Windows way), and a click-through
+      panel from the screen centre to the item carries the GPU snow along the bar.
+    - Snow falls along the whole free space of the bar (panel) or the Dock's side, not only
+      around the pet (the user asked; Windows keeps it in the pet's zone). A `CAEmitterLayer`
+      whose emitter point lies outside its bounds draws nothing (measured): the emitter sits
+      0.5 pt inside the top edge.
     - Checked on the M1: the menu on Liquid Glass, the New Year pet in the menu bar.
 12. Claude Desktop AX experiment (§6).
 13. Sign, notarize, DMG, README/site GIFs and screenshots for macOS (README.md and README.uk.md
