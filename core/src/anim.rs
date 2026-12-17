@@ -658,11 +658,12 @@ impl Player {
         }
         self.scale = b.scale;
         self.vertical = b.vertical;
-        // The first tick, or resumed after a pause: start counting from now. Never fast-forward
-        // through missed frames: this runs on the UI thread of a window inside Explorer's
-        // taskbar, and a long catch-up loop freezes the taskbar with it.
+        // The first tick, or resumed after a pause (the frame is over 2 s overdue): start counting
+        // from now. Never fast-forward through missed frames: this runs on the UI thread of a
+        // window inside Explorer's taskbar, and a long catch-up loop freezes the taskbar with it.
         // (also when the clock went back: an NTP fix or a manual change would freeze the frames)
-        if self.last_tick == 0 || now < self.last_tick || now - self.last_tick > 2_000 {
+        // A long gap alone is no pause: an app may sleep until `next_due`.
+        if self.last_tick == 0 || now < self.last_tick || now > self.next_due(atlas) + 2_000 {
             self.frame_start = now;
         }
         self.last_tick = now;
@@ -689,8 +690,7 @@ impl Player {
         } else {
             loop {
                 let clip = atlas.clip(self.clip);
-                let ms = ((clip.ms[self.frame.min(clip.ms.len() - 1)] as f32 * self.speed) as u64)
-                    .max(16);
+                let ms = self.frame_ms(atlas);
                 if now < self.frame_start + ms {
                     break;
                 }
@@ -756,6 +756,22 @@ impl Player {
             )
     }
 
+    /// How long the current frame of a clip shows, in ms.
+    fn frame_ms(&self, atlas: &Atlas) -> u64 {
+        let clip = atlas.clip(self.clip);
+        ((clip.ms[self.frame.min(clip.ms.len() - 1)] as f32 * self.speed) as u64).max(16)
+    }
+
+    /// When the drawn frame changes next on its own, on the clock `tick` gets: an app can sleep
+    /// until then instead of ticking on a fixed timer. Anything else that changes the frame comes
+    /// from the app (a new base state, a one-shot, new bounds), which ticks right away.
+    pub fn next_due(&self, atlas: &Atlas) -> u64 {
+        match self.script.front() {
+            Some(beat) => self.frame_start + beat.ms as u64,
+            None => self.frame_start + self.frame_ms(atlas),
+        }
+    }
+
     fn step_walk(&mut self, b: &Bounds) {
         let step = WALK_STEP * b.scale;
         match self.walk {
@@ -813,6 +829,39 @@ mod tests {
             t += 10;
         }
         seen
+    }
+
+    /// Sleeping until `next_due` shows exactly what ticking every millisecond shows.
+    #[test]
+    fn next_due_is_when_the_frame_changes() {
+        let a = Atlas::load(false, false);
+        let key = |p: &Player| (p.clip, p.frame, p.draw_pos(&a), p.mirrored());
+        let bases = [
+            Base::Sleep,
+            Base::Idle,
+            Base::Working { sessions: 2 },
+            Base::Waiting(Phase::Walk),
+            Base::Attention(Phase::Guard),
+            Base::Compacting,
+        ];
+        for base in bases {
+            let (mut fine, mut lazy) = (Player::new(false), Player::new(false));
+            fine.x = 300;
+            lazy.x = 300;
+            fine.request(Shot::Wave);
+            lazy.request(Shot::Wave);
+            lazy.tick(1, base, &a, &bounds());
+            let mut due = lazy.next_due(&a);
+            for t in 1..20_000 {
+                fine.tick(t, base, &a, &bounds());
+                if t == due {
+                    lazy.tick(t, base, &a, &bounds());
+                    due = lazy.next_due(&a);
+                    assert!(due > t, "{base:?}: next_due must be in the future");
+                }
+                assert_eq!(key(&fine), key(&lazy), "{base:?} at {t} ms");
+            }
+        }
     }
 
     #[test]

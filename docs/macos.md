@@ -123,7 +123,8 @@ Known values (for the test table; measure the rest with `--print-screen`):
 Modes were read with `CGDisplayCopyAllDisplayModes` (usable for desktop GUI). Two readings differ
 from §2: the status bar thickness API says 22 pt while the menu bar strip is 30 pt on macOS 27, so
 the pet size must come from the measured strip, not from a constant (§2 "Size"). `--print-screen`
-output for each option is added after step 2.
+output for each option goes here (only 1440×900 measured so far: menu bar 30 pt, Dock strip 60 pt,
+top bar pet compact at 2 px per cell).
 
 ### 0.1 Supported Macs and macOS versions
 
@@ -250,8 +251,11 @@ Works like the Windows horizontal taskbar (PROTOCOL §5.4), with the menu bar as
   items' bounds as the icons).
 - **Size**: read the menu bar's height at run time, never assume it. On the M1 with macOS 27,
   `NSStatusBar.system.thickness` = 22 pt but the strip above `visibleFrame` = 30 pt (step 0
-  results): 44–60 px on Retina → full pet at 1 px per cell either way. On a non-Retina external display (24 px) nothing fits: compact at 1 px per cell is
-  the closest; check it with the user.
+  results). The §1 size rule then gives, measured with `--print-screen`: 30 pt × 2 = 60 px →
+  **compact pet at 2 px (1 pt) per cell** (19.5×14 pt; the full pet at 2 px needs 70 px), which is
+  bigger than the full pet at 1 px (26×19 pt). A 24 pt bar (48 px) would give the full pet at
+  1 px. On a non-Retina external display (24–30 px) compact at 1 px per cell is the closest;
+  check it with the user.
 - **Hidden menu bar, fullscreen**: §1.1.
 
 ## 3. Next to the notch
@@ -442,8 +446,11 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
 1. ✅ `core/` crate: move the platform-free modules out of `windows/clawdy` (Windows still builds and
    its tests pass); `macos/` Cargo workspace with `clawdy` + `clawdy-hook`; `bundle.sh` makes a
    runnable `Clawdy.app` (LSUIElement) with both binaries in `Contents/MacOS`.
-2. `Atlas` + `MascotView`: the default pet animating in a plain test window; `--print-screen`,
-   `--debug-layout`.
+2. ✅ `Atlas` + `MascotView` (`macos/clawdy/src/pet.rs`): the pet animating in a test window
+   (`Clawdy [--state <name>] [--new-year] [--light] [--compact] [--zoom <n>]`); `--print-screen`,
+   `--debug-layout`. Frame images are cached and walking only moves the layer; the app sleeps
+   until `Player::next_due` instead of ticking every 25 ms. Release build, M1: CPU 0.03 % asleep,
+   0.4 % typing or walking.
 3. `Placement` as a pure layout function with its unit-test table (§0 step 0b).
 4. `TopBarHost` on the M1: free-space zone from status items (and app menus with AX), walking,
    knock, status item fallback, hiding (§1.1).

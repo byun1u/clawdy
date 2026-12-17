@@ -50,19 +50,7 @@ pub struct Anchor {
     pub edge: Edge,
 }
 
-/// A range along the taskbar in physical screen pixels (x for a horizontal taskbar, y for a
-/// vertical one), `left` inclusive, `right` exclusive.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Span {
-    pub left: i32,
-    pub right: i32,
-}
-
-impl Span {
-    pub fn width(&self) -> i32 {
-        self.right - self.left
-    }
-}
+pub use clawdy_core::fit::Span;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rect {

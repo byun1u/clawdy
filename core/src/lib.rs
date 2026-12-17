@@ -5,6 +5,7 @@
 
 pub mod anim;
 pub mod behavior;
+pub mod fit;
 pub mod hooks_install;
 pub mod i18n;
 pub mod scenes;

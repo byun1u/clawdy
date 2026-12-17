@@ -1,0 +1,129 @@
+//! The pet on screen: `clawdy-core` draws a frame into a small buffer at one pixel per art cell,
+//! and a `CALayer` shows it magnified with the nearest filter, so the GPU scales it. Each frame
+//! image is made once and cached; walking only moves the layer. Nothing is redrawn unless the
+//! frame or the position changed (CLAUDE.md: redraw only on frame change).
+
+use std::collections::HashMap;
+
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2_core_foundation::{CFData, CFRetained, CGPoint, CGRect, CGSize};
+use objc2_core_graphics::{
+    CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage, CGImageAlphaInfo,
+    CGImageByteOrderInfo,
+};
+use objc2_quartz_core::{CALayer, CATransaction, kCAFilterNearest};
+
+use clawdy_core::anim::{Atlas, Player};
+
+/// One frame image: clip, frame, mirrored.
+type ImageKey = (&'static str, usize, bool);
+/// Frame images kept (the default atlas has fewer; a 112-cell scene frame is 17 KB).
+const CACHE_MAX: usize = 128;
+
+pub struct PetLayer {
+    pub layer: Retained<CALayer>,
+    /// Where the zone starts in the parent layer, and points per art cell.
+    origin: CGPoint,
+    cell: f64,
+    cache: HashMap<ImageKey, CFRetained<CGImage>>,
+    last: Option<(ImageKey, i32)>,
+}
+
+impl PetLayer {
+    /// A pet in a zone whose bottom left corner is at `origin` (parent layer points), shown at
+    /// `cell` points per art cell.
+    pub fn new(cell: f64, origin: CGPoint) -> PetLayer {
+        let layer = CALayer::new();
+        unsafe {
+            layer.setMagnificationFilter(kCAFilterNearest);
+            layer.setMinificationFilter(kCAFilterNearest);
+        }
+        PetLayer {
+            layer,
+            origin,
+            cell,
+            cache: HashMap::new(),
+            last: None,
+        }
+    }
+
+    /// Shows the player's frame at its position when either changed; returns true when it did.
+    pub fn render(&mut self, atlas: &Atlas, p: &Player) -> bool {
+        // The second pet of the vertical scenes (`p.guest`) gets its own window per place (step 9).
+        let key = (p.clip, p.frame, p.mirrored());
+        let pos = p.draw_pos(atlas);
+        if self.last == Some((key, pos)) {
+            return false;
+        }
+        let new_image = self.last.is_none_or(|(k, _)| k != key);
+        self.last = Some((key, pos));
+
+        let clip = atlas.clip(p.clip);
+        // where the pet's own frame sits inside a wide clip (as `Atlas::draw` mirrors it)
+        let anchor = if key.2 {
+            clip.w - atlas.fw as usize - clip.anchor
+        } else {
+            clip.anchor
+        } as i32;
+        if new_image && !self.cache.contains_key(&key) {
+            if self.cache.len() >= CACHE_MAX {
+                self.cache.clear();
+            }
+            let mut buf = vec![0u32; clip.w * clip.h];
+            atlas.draw(&mut buf, clip.w, p.clip, p.frame, anchor, 0, 1, key.2);
+            if let Some(img) = image(&buf, clip.w, clip.h) {
+                self.cache.insert(key, img);
+            }
+        }
+        CATransaction::begin();
+        CATransaction::setDisableActions(true); // no implicit fade or slide between frames
+        if new_image && let Some(img) = self.cache.get(&key) {
+            let contents: &AnyObject = unsafe { &*(&**img as *const CGImage).cast() };
+            unsafe { self.layer.setContents(Some(contents)) };
+        }
+        let c = self.cell;
+        self.layer.setFrame(CGRect::new(
+            CGPoint::new(
+                self.origin.x + (pos - anchor) as f64 * c,
+                self.origin.y + (atlas.fh - clip.h as i32) as f64 * c,
+            ),
+            CGSize::new(clip.w as f64 * c, clip.h as f64 * c),
+        ));
+        CATransaction::commit();
+        true
+    }
+
+    /// Forget the frame images (the atlas changed: theme, light bar, size).
+    #[allow(dead_code)]
+    pub fn invalidate(&mut self) {
+        self.cache.clear();
+        self.last = None;
+    }
+}
+
+/// Premultiplied 0xAARRGGBB words → a CGImage (little-endian BGRA in memory).
+fn image(buf: &[u32], w: usize, h: usize) -> Option<CFRetained<CGImage>> {
+    let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), buf.len() * 4) };
+    let data = CFData::from_bytes(bytes);
+    let provider = CGDataProvider::with_cf_data(Some(&data))?;
+    let space = CGColorSpace::new_device_rgb()?;
+    let info = CGBitmapInfo(
+        CGImageAlphaInfo::PremultipliedFirst.0 | CGImageByteOrderInfo::Order32Little.0,
+    );
+    unsafe {
+        CGImage::new(
+            w,
+            h,
+            8,
+            32,
+            w * 4,
+            Some(&space),
+            info,
+            Some(&provider),
+            std::ptr::null(),
+            false,
+            CGColorRenderingIntent::RenderingIntentDefault,
+        )
+    }
+}
