@@ -22,11 +22,14 @@ use clawdy_core::i18n::I18n;
 use crate::bubble::Toward;
 use crate::focus::Target;
 
-const WIDTH: CGFloat = 300.0;
-const HEADER: CGFloat = 34.0;
-const ROW: CGFloat = 42.0;
+// the menu's metrics (menu.rs), so the two read as one design
+const WIDTH: CGFloat = 280.0;
+const HEADER: CGFloat = 24.0;
+const ROW: CGFloat = 40.0;
 const MARGIN: CGFloat = 12.0;
-const BOTTOM_PAD: CGFloat = 6.0;
+const PAD: CGFloat = 6.0;
+/// Text starts where the menu's labels do (after its check mark column).
+const TEXT_X: CGFloat = MARGIN + 18.0;
 const RADIUS: CGFloat = 10.0;
 /// Above apps and the menu bar.
 const LEVEL: isize = 101;
@@ -173,7 +176,7 @@ impl List {
     /// The row under a screen point.
     fn row_at(&self, p: NSPoint) -> Option<usize> {
         let f = self.panel.frame();
-        let top = f.origin.y + f.size.height - HEADER;
+        let top = f.origin.y + f.size.height - PAD - HEADER;
         if p.x < f.origin.x || p.x > f.origin.x + f.size.width || p.y > top {
             return None;
         }
@@ -208,7 +211,7 @@ impl List {
             .contains("Dark");
         let th = theme(dark);
         let n = self.rows.len().max(1) as f64;
-        let h = HEADER + n * ROW + BOTTOM_PAD;
+        let h = 2.0 * PAD + HEADER + n * ROW;
         let Some(root) = self.content.layer() else {
             return;
         };
@@ -251,10 +254,10 @@ impl List {
         // y counts from the bottom: the header is at the top
         text(
             &t.t("list.title"),
-            12.0,
+            11.0,
             true,
             th.muted,
-            rect(MARGIN, h - HEADER + 9.0, WIDTH - 2.0 * MARGIN, 16.0),
+            rect(MARGIN, h - PAD - HEADER + 4.0, WIDTH - 2.0 * MARGIN, 15.0),
             false,
         );
         if self.rows.is_empty() {
@@ -263,12 +266,17 @@ impl List {
                 12.0,
                 false,
                 th.muted,
-                rect(MARGIN, h - HEADER - ROW + 13.0, WIDTH - 2.0 * MARGIN, 16.0),
+                rect(
+                    TEXT_X,
+                    h - PAD - HEADER - ROW + 12.0,
+                    WIDTH - TEXT_X - MARGIN,
+                    16.0,
+                ),
                 false,
             );
         }
         for (i, row) in self.rows.iter().enumerate() {
-            let top = h - HEADER - (i as f64 + 1.0) * ROW;
+            let top = h - PAD - HEADER - (i as f64 + 1.0) * ROW;
             if self.hover == Some(i) {
                 let hl = CALayer::new();
                 hl.setFrame(rect(4.0, top, WIDTH - 8.0, ROW));
@@ -277,8 +285,9 @@ impl List {
                 content.addSublayer(&hl);
             }
             let dot = CALayer::new();
-            dot.setFrame(rect(MARGIN, top + ROW / 2.0 - 3.5, 7.0, 7.0));
-            dot.setCornerRadius(3.5);
+            // in the menu's check mark column, level with the title
+            dot.setFrame(rect(MARGIN + 5.0, top + 24.5, 6.0, 6.0));
+            dot.setCornerRadius(3.0);
             let c = if row.attention {
                 th.attention
             } else {
@@ -286,14 +295,14 @@ impl List {
             };
             dot.setBackgroundColor(Some(&rgb(c).CGColor()));
             content.addSublayer(&dot);
-            let left = MARGIN + 16.0;
-            let right_w = 110.0;
+            let left = TEXT_X;
+            let right_w = 100.0;
             text(
                 &waited[i],
-                12.0,
+                11.0,
                 false,
                 th.muted,
-                rect(WIDTH - MARGIN - right_w, top + 13.0, right_w, 16.0),
+                rect(WIDTH - MARGIN - right_w, top + 19.0, right_w, 15.0),
                 true,
             );
             let title_w = WIDTH - left - MARGIN - right_w - 6.0;
@@ -302,7 +311,7 @@ impl List {
                 13.0,
                 true,
                 th.fg,
-                rect(left, top + 20.0, title_w, 17.0),
+                rect(left, top + 19.0, title_w, 17.0),
                 false,
             );
             text(
@@ -310,7 +319,7 @@ impl List {
                 11.0,
                 false,
                 th.muted,
-                rect(left, top + 5.0, title_w, 15.0),
+                rect(left, top + 5.0, title_w, 14.0),
                 false,
             );
         }
