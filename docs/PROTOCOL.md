@@ -1,6 +1,6 @@
 # Clawdy event protocol (v1)
 
-The contract shared by the Windows app (Rust) and the macOS app (Swift).
+The contract shared by the Windows app and the macOS app (both Rust; shared logic in `core/`).
 Both platforms MUST follow this document; change it first, then the code.
 
 ## 1. Where the events come from

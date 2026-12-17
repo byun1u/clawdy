@@ -13,7 +13,9 @@ cd ~/Work/Projects/MY/clawdy
 claude      # then: "Read CLAUDE.md and docs/macos.md and start the macOS app, step 0"
 ```
 
-Needed: Xcode with the current SDK, Homebrew, `brew install xcodegen`.
+Needed: Xcode with the current SDK (SDK, `codesign`, `notarytool`; run `sudo xcodebuild -license accept`
+once), Rust via `rustup` (target `aarch64-apple-darwin`). The app is Rust + `objc2`, not Swift
+(ANALYSIS §4.1), so no Xcode project is needed.
 
 Development machines (both on macOS 27). Work **starts on the M1** (no notch); the notch steps wait
 for the M4. The models below are what the user remembers: **verify them first** (step 0).
@@ -67,15 +69,36 @@ the findings here as rules. Starting points to confirm or reject:
 
 The result of this step is a short "Rules" list replacing the bullets above, plus the test table.
 
+### Development Macs (step 0 results)
+
+| | MacBook Air M1 | MacBook Air M4 |
+|---|---|---|
+| Model identifier, chip, memory | `MacBookAir10,1`, Apple M1 (7-core GPU), 8 GB | not checked yet |
+| macOS | 27.3 (26C62) | |
+| Built-in display | 13.3" Retina LCD, panel 2560×1600, no notch (`safeAreaInsets` all 0, no auxiliary areas) | |
+| "Looks like" in use | 1440×900 pt at scale 2 (2880×1800 px backing) | |
+| "Looks like" options (scale 2) | 1024×640, 1280×800 (default), 1440×900, 1680×1050; also 825×525 among the HiDPI modes | |
+| "Show all resolutions" (scale 1) | 800×600, 840×525, 1024×768, 1152×720, 1280×800, 1440×900, 1650×1050, 2048×1280, 2560×1600 | |
+| `NSStatusBar.system.thickness` | **22 pt** (not 24) | |
+| Menu bar strip (`frame` − `visibleFrame`, top) | **30 pt** at 1440×900 | |
+| Dock (bottom, `tilesize` 40, magnification on, no auto-hide) | strip 60 pt (`visibleFrame.minY`) | |
+| Appearance | Dark | |
+
+Modes were read with `CGDisplayCopyAllDisplayModes` (usable for desktop GUI). Two readings differ
+from §2: the status bar thickness API says 22 pt while the menu bar strip is 30 pt on macOS 27, so
+the pet size must come from the measured strip, not from a constant (§2 "Size"). `--print-screen`
+output for each option is added after step 2.
+
 ### 0.1 Supported Macs and macOS versions
 
 - **Apple silicon only** (M1 and newer): build for `arm64` only (`ARCHS = arm64`), no Intel slice.
   Universal binaries and Intel testing are out of scope.
 - **macOS 15 Sequoia and newer** (15, 26 Tahoe, 27): deployment target
-  `MACOSX_DEPLOYMENT_TARGET = 15.0`. Every API in this file exists on 15 (notch geometry,
-  `SMAppService`, `NSPanel`, `NSStatusItem`, `CGWindowListCopyWindowInfo`, AX, `NWListener` with a
-  Unix endpoint, `CGEventSource`, SwiftUI in panels), so no fallbacks are needed. Anything newer than
-  15 only behind `if #available(...)`; treat availability warnings as errors.
+  `MACOSX_DEPLOYMENT_TARGET=15.0` (set for cargo in `macos/.cargo/config.toml`, and
+  `LSMinimumSystemVersion` 15.0 in Info.plist). Every API in this file exists on 15 (notch geometry,
+  `SMAppService`, `NSPanel`, `NSStatusItem`, `CGWindowListCopyWindowInfo`, AX, Unix sockets,
+  `CGEventSource`), so no fallbacks are needed. Anything newer than 15 only behind a run-time
+  version check (`objc2` `available!`).
 - macOS 26 changed the look of the menu bar (transparent by default) and of the Dock: check the
   light/dark choice (§1) and the bar readings (§1.1, §2, §4) on 15 as well as on 26/27.
 - **Testing macOS 15**: the two Macs run macOS 27. macOS 15 runs in a free virtual machine on Apple
@@ -187,8 +210,9 @@ Works like the Windows horizontal taskbar (PROTOCOL §5.4), with the menu bar as
 - **Needs permission scene**: the second pet comes out of the status icons and hops over the
   nearest ones onto the pet's head (as the vertical-taskbar scene, PROTOCOL §5.4, using the status
   items' bounds as the icons).
-- **Size**: the menu bar is 24 pt (`NSStatusBar.system.thickness`): 48 px on Retina → full pet at
-  1 px per cell. On a non-Retina external display (24 px) nothing fits: compact at 1 px per cell is
+- **Size**: read the menu bar's height at run time, never assume it. On the M1 with macOS 27,
+  `NSStatusBar.system.thickness` = 22 pt but the strip above `visibleFrame` = 30 pt (step 0
+  results): 44–60 px on Retina → full pet at 1 px per cell either way. On a non-Retina external display (24 px) nothing fits: compact at 1 px per cell is
   the closest; check it with the user.
 - **Hidden menu bar, fullscreen**: §1.1.
 
@@ -283,11 +307,29 @@ The closest to Windows: the Dock is the taskbar, its icons are the taskbar icons
 
 ## 5. Architecture
 
+Rust, like Windows. AppKit, Core Animation and Core Graphics through the `objc2` crates
+(`objc2-app-kit`, `objc2-quartz-core`, `objc2-core-graphics`, `objc2-foundation`); no Swift, no
+Xcode project. Code layout:
+
+```
+core/                 clawdy-core: platform-free logic for both apps, unit-tested on both
+                      (moved from windows/clawdy/src: anim, scenes, behavior, sessions,
+                      hooks_install, i18n, update logic; Win32 calls stay in windows/)
+macos/                Cargo workspace
+├─ clawdy/            the app (objc2), depends on ../core
+├─ clawdy-hook/       hook helper (std only + serde_json; Unix socket)
+└─ bundle.sh          cargo build --release → Clawdy.app (Info.plist, binaries, shared/ data), codesign
+```
+
 ```
 Clawdy.app
 ├─ Contents/MacOS/Clawdy           main app (LSUIElement = YES: no Dock icon)
-└─ Contents/MacOS/clawdy-hook      hook helper (Swift command-line target)
+├─ Contents/MacOS/clawdy-hook      hook helper
+└─ Contents/Resources/             sprite atlases, i18n, icon
 ```
+
+`core/` changes must keep the Windows app building: check it from the Mac with
+`cargo check --target x86_64-pc-windows-msvc` in `windows/` and run its tests on Windows (CI).
 
 | Component | Responsibility | Key APIs |
 |---|---|---|
@@ -300,7 +342,7 @@ Clawdy.app
 | `TopBarHost` | Free-space panel in the menu bar, plus the `NSStatusItem` fallback | §2 |
 | `NotchHost` | Black ear panel beside the notch | §3 |
 | `DockHost` | Panel beside the Dock, walking or hopping, knock, icon scene | §4 |
-| `ListPanel` / `Bubble` | Waiting list and reminder bubbles | child `NSPanel`, SwiftUI or AppKit content inside |
+| `ListPanel` / `Bubble` | Waiting list and reminder bubbles | child `NSPanel`, our own drawing (Core Graphics, Core Text) like the Windows popup |
 | `Focuser` | Bring the **existing** session window forward | §7 |
 | `Settings` | place, side per place, theme, autostart, language override | `UserDefaults`, `SMAppService.mainApp.register()` for start at login |
 | `Updater` | PROTOCOL §7, off the main thread | `URLSession` |
@@ -346,7 +388,7 @@ Apple Events need `NSAppleEventsUsageDescription` in Info.plist; macOS asks the 
 | Step | Tool |
 |---|---|
 | Apple Developer Program | $99/year, needed for Developer ID. Without it: ad-hoc signing only, users must use System Settings → Privacy & Security → "Open Anyway" (or `xattr -dr com.apple.quarantine`) |
-| Sign app + helper | Xcode "Developer ID Application", Hardened Runtime on |
+| Sign app + helper | `codesign --options runtime --timestamp -s "Developer ID Application: …"` (helper first, then the app) |
 | Notarize | `xcrun notarytool submit Clawdy.dmg --keychain-profile … --wait`, then `xcrun stapler staple` |
 | Package | DMG (`hdiutil create` or `create-dmg`) |
 | Updates | PROTOCOL §7: GitHub `releases/latest`, tag = version, menu "Check for updates" / "Update to X.Y.Z". Asset `Clawdy-X.Y.Z.dmg` (or `.zip`); install = replace `/Applications/Clawdy.app` and relaunch (a small helper process). Add the asset name to PROTOCOL §7 first |
@@ -359,7 +401,9 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
 
 ## 10. Order of work (each step ends with something you can run)
 0. Identify the Macs and screens (§0 step 0); research and rules for untested Macs (§0 step 0b).
-1. XcodeGen `project.yml` in `macos/`: app target (LSUIElement) + `clawdy-hook` CLI target, bundled in `Contents/MacOS`.
+1. `core/` crate: move the platform-free modules out of `windows/clawdy` (Windows still builds and
+   its tests pass); `macos/` Cargo workspace with `clawdy` + `clawdy-hook`; `bundle.sh` makes a
+   runnable `Clawdy.app` (LSUIElement) with both binaries in `Contents/MacOS`.
 2. `Atlas` + `MascotView`: the default pet animating in a plain test window; `--print-screen`,
    `--debug-layout`.
 3. `Placement` as a pure layout function with its unit-test table (§0 step 0b).
