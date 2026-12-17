@@ -1176,7 +1176,7 @@ impl App {
                 &self.atlas,
                 &self.player,
                 &self.snow,
-                snow_colours(self.light_bar),
+                snow_style(self.light_bar),
             );
         }
         show_guest(&mut self.guest, pet, &self.atlas, &self.player);
@@ -1389,7 +1389,13 @@ impl Pet {
         }
     }
 
-    fn render(&mut self, atlas: &Atlas, p: &Player, snow: &[(f32, f32, f32)], colours: [u32; 2]) {
+    fn render(
+        &mut self,
+        atlas: &Atlas,
+        p: &Player,
+        snow: &[(f32, f32, f32)],
+        (colours, size): ([u32; 2], i32),
+    ) {
         let pos = p.draw_pos(atlas);
         let key = (p.clip, p.frame, pos, p.mirrored(), p.shadow);
         if self.last == Some(key) && snow.is_empty() {
@@ -1439,8 +1445,8 @@ impl Pet {
         for &(fx, fy, speed) in snow {
             let colour = colours[usize::from(speed >= 5.0)]; // the faster ones are nearer
             let (x0, y0) = (fx as i32, fy as i32);
-            for dy in 0..self.scale {
-                for dx in 0..self.scale {
+            for dy in 0..self.scale * size {
+                for dx in 0..self.scale * size {
                     let (x, y) = (x0 + dx, y0 + dy);
                     if x >= 0 && y >= 0 && x < sw && y < sh {
                         let i = (y * sw + x) as usize;
@@ -1551,20 +1557,20 @@ fn show_guest(slot: &mut Option<GuestWin>, pet: &Pet, atlas: &Atlas, p: &Player)
     win.last = Some((g, s));
 }
 
+/// Snowflakes (PROTOCOL §5.5): colours (premultiplied ARGB, far and near) and size in pet pixels.
+/// White, 1 px, on a dark taskbar; on a light one two darker blue-greys at 2×2 px, so they show.
+fn snow_style(light_bar: bool) -> ([u32; 2], i32) {
+    if light_bar {
+        ([0xFF6F_87A8, 0xFF4F_6A8F], 2)
+    } else {
+        ([0xFFF2_F2F2, 0xFFF2_F2F2], 1)
+    }
+}
+
 /// The biggest pet that fits a taskbar `thickness` pixels thick: full size or compact, at the
 /// largest integer scale up to `ui_scale`. On a horizontal taskbar a few empty rows above the
 /// head may be cut; on a vertical one the whole frame fits with 4 px to spare on each side (the
 /// laptop and the arms reach the frame's edges).
-/// Snowflake colours (premultiplied ARGB), far and near: white on a dark taskbar, two blue-greys
-/// on a light one (PROTOCOL §5.5).
-fn snow_colours(light_bar: bool) -> [u32; 2] {
-    if light_bar {
-        [0xFF8F_A3BF, 0xFF6E_86A8]
-    } else {
-        [0xFFF2_F2F2, 0xFFF2_F2F2]
-    }
-}
-
 fn pet_size(thickness: i32, horizontal: bool, ui_scale: i32) -> (bool, i32) {
     for s in (1..=ui_scale.max(1)).rev() {
         for (compact, (w, h)) in [(false, FULL), (true, COMPACT)] {

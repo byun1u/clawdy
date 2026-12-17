@@ -205,7 +205,8 @@ striped scarf, plus:
   at it, squats and puts it back on (~2.4 s).
 - snow: a few pixels slowly falling around the pet all the time, whatever it does (drawn by the
   app, behind the pet): white `#F2F2F2` on a dark taskbar; on a light one (Windows light mode)
-  two blue-greys, `#8FA3BF` for far flakes and `#6E86A8` for near (faster) ones, so they show.
+  two blue-greys at 2×2 pet pixels, `#6F87A8` for far flakes and `#4F6A8F` for near (faster)
+  ones, so they show (a light taskbar is about `#DADDD6`).
 - on a light taskbar the pet's pale colours would vanish too, so they are swapped while drawing
   (the atlases do not change; a dark taskbar keeps the originals): white `#F2F2F2` (the pompom
   and the cuff) becomes `#DCE2E8` with a `#9AA3AD` outline where it meets the background, the
