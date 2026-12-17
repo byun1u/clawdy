@@ -252,7 +252,7 @@ Works like the Windows horizontal taskbar (PROTOCOL §5.4), with the menu bar as
 - **Size**: read the menu bar's height at run time, never assume it. On the M1 with macOS 27,
   `NSStatusBar.system.thickness` = 22 pt but the strip above `visibleFrame` = 30 pt (step 0
   results). The §1 size rule then gives, measured with `--print-screen`: 30 pt × 2 = 60 px →
-  **compact pet at 2 px (1 pt) per cell** (19.5×14 pt; the full pet at 2 px needs 70 px), which is
+  **compact pet at 2 px (1 pt) per cell** (39×28 pt, nearly the bar's full height; the full pet at 2 px needs 70 px), which is
   bigger than the full pet at 1 px (26×19 pt). A 24 pt bar (48 px) would give the full pet at
   1 px. On a non-Retina external display (24–30 px) compact at 1 px per cell is the closest;
   check it with the user.
@@ -451,7 +451,16 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
    `--debug-layout`. Frame images are cached and walking only moves the layer; the app sleeps
    until `Player::next_due` instead of ticking every 25 ms. Release build, M1: CPU 0.03 % asleep,
    0.4 % typing or walking.
-3. `Placement` as a pure layout function with its unit-test table (§0 step 0b).
+3. ✅ `Placement` (`macos/clawdy/src/placement.rs`): `layout(readings, choice)` → place, display,
+   zone, home, pet size and the fallback reason; `offered` and `default_place`. Pure, 13 unit
+   tests (`cargo test` in `macos/`): M1 at 24 and 30 pt bars, notched Air and Pro values from step
+   0b at several scalings, lid closed, external display main, both ears taken, odd readings, Dock
+   bottom/left/right, both sides, no room, auto-hidden Dock, Dock estimate without AX.
+   `--print-screen` now also prints what `layout` picks for each place.
+   Found on the M1: without AX the Dock estimate (kept items × tilesize) ends ~50 pt before the
+   real Dock (running apps that are not kept, separators): step 5 must count those or use AX
+   before the pet stands next to the Dock. Status items unknown → the top bar uses the status
+   item until step 4 reads their edge.
 4. `TopBarHost` on the M1: free-space zone from status items (and app menus with AX), walking,
    knock, status item fallback, hiding (§1.1).
 5. `DockHost` on the M1: bottom and side Dock, both sides, walking and hopping, knock by a new Dock

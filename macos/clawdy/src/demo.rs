@@ -65,9 +65,10 @@ pub fn run(mtm: MainThreadMarker, args: &[String]) {
     let light = flag("--light");
 
     let main = screens::screens(mtm).into_iter().find(|s| s.main);
-    let (scale, (compact_fit, px_per_cell)) = main
-        .as_ref()
-        .map_or((2.0, (false, 1)), |s| (s.scale, s.top_bar_pet()));
+    let (scale, (compact_fit, px_per_cell)) = main.as_ref().map_or((2.0, (false, 1)), |s| {
+        let p = s.top_bar_pet();
+        (s.scale, (p.compact, p.px))
+    });
     let compact = flag("--compact") || compact_fit;
     let atlas = Atlas::load_for(flag("--new-year"), compact, light);
     let cell = px_per_cell as f64 / scale * zoom; // points per art cell

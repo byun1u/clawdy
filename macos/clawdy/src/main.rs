@@ -10,6 +10,7 @@
 mod demo;
 mod overlay;
 mod pet;
+mod placement;
 mod screens;
 
 use objc2::MainThreadMarker;

@@ -1,0 +1,1027 @@
+//! Where the pet lives (docs/macos.md §1–4 and the step 0b rules): one pure function from what the
+//! system reported (plain values, in points) to frames. No AppKit here, so it is unit-tested with
+//! a table of Macs and displays; `screens.rs` fills the values in.
+//!
+//! Coordinates are AppKit global points: origin at the bottom left of the main display, y up.
+
+use clawdy_core::anim::{COMPACT, FULL};
+use clawdy_core::fit::pet_size;
+
+/// Space kept between the pet and the status items, app menus or Dock icons.
+pub const GAP: f64 = 4.0;
+/// Rule 9: a bar thicker than this is an odd reading.
+const MAX_BAR: f64 = 60.0;
+/// A Dock's thickness when only its preferences are known (auto-hidden): icons plus padding.
+/// An estimate, to check against the visible frame on the Mac.
+const DOCK_PADDING: f64 = 16.0;
+
+/// A rectangle in AppKit global points.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+impl Rect {
+    pub fn max_x(&self) -> f64 {
+        self.x + self.w
+    }
+    pub fn max_y(&self) -> f64 {
+        self.y + self.h
+    }
+    pub fn is_empty(&self) -> bool {
+        self.w <= 0.0 || self.h <= 0.0
+    }
+}
+
+impl std::fmt::Display for Rect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}x{} at ({}, {})", self.w, self.h, self.x, self.y)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DockEdge {
+    Bottom,
+    Left,
+    Right,
+}
+
+/// What `NSScreen` reports for one display.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Geometry {
+    pub frame: Rect,
+    pub visible: Rect,
+    pub scale: f64,
+    pub safe_top: f64,
+    pub aux_left: Rect,
+    pub aux_right: Rect,
+    pub builtin: bool,
+    pub main: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Screen {
+    pub name: String,
+    pub display_id: u32,
+    pub builtin: bool,
+    pub main: bool,
+    pub frame: Rect,
+    pub visible: Rect,
+    pub scale: f64,
+    pub safe_top: f64,
+    pub aux_left: Rect,
+    pub aux_right: Rect,
+    /// The camera housing (rule 2: safe top and both auxiliary areas), else None.
+    pub notch: Option<Rect>,
+    /// `frame.maxY - visibleFrame.maxY` (rule 3); 0 when the menu bar hides itself.
+    pub menu_bar_h: f64,
+    /// The Dock's strip from frame vs visible frame (rule 5), when it is on this display.
+    pub dock: Option<(DockEdge, f64)>,
+}
+
+impl Screen {
+    pub fn from_geometry(g: Geometry) -> Screen {
+        let (frame, visible) = (g.frame, g.visible);
+        let notch =
+            (g.safe_top > 0.0 && !g.aux_left.is_empty() && !g.aux_right.is_empty()).then(|| Rect {
+                x: g.aux_left.max_x(),
+                y: frame.max_y() - g.safe_top,
+                w: g.aux_right.x - g.aux_left.max_x(),
+                h: g.safe_top,
+            });
+        let bottom = visible.y - frame.y;
+        let left = visible.x - frame.x;
+        let right = frame.max_x() - visible.max_x();
+        let dock = if bottom > 0.0 {
+            Some((DockEdge::Bottom, bottom))
+        } else if left > 0.0 {
+            Some((DockEdge::Left, left))
+        } else if right > 0.0 {
+            Some((DockEdge::Right, right))
+        } else {
+            None
+        };
+        Screen {
+            builtin: g.builtin,
+            main: g.main,
+            frame,
+            visible,
+            scale: g.scale,
+            safe_top: g.safe_top,
+            aux_left: g.aux_left,
+            aux_right: g.aux_right,
+            notch,
+            menu_bar_h: frame.max_y() - visible.max_y(),
+            dock,
+            ..Screen::default()
+        }
+    }
+
+    /// The pet in the menu bar (§1 size rule, at most 1 pt per cell).
+    pub fn top_bar_pet(&self) -> Pet {
+        Pet::fit(self.menu_bar_h, self.scale, true, 1.0)
+    }
+
+    /// The pet beside the Dock (at most 2 pt per cell, §4).
+    pub fn dock_pet(&self) -> Option<Pet> {
+        let (edge, t) = self.dock?;
+        Some(Pet::fit(t, self.scale, edge == DockEdge::Bottom, 2.0))
+    }
+}
+
+/// The Dock's preferences (rule 5), as `defaults read com.apple.dock` shows them.
+#[derive(Clone, Debug, Default)]
+pub struct DockPrefs {
+    pub orientation: String,
+    pub tile_size: f64,
+    pub autohide: bool,
+    pub magnification: bool,
+}
+
+/// The pet's size on a bar: full or compact, pixels per art cell, and its frame in points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pet {
+    pub compact: bool,
+    pub px: i32,
+    pub w: f64,
+    pub h: f64,
+}
+
+impl Pet {
+    /// PROTOCOL §5.4 counted in pixels: the biggest pet for a bar `thickness` points thick, at
+    /// most `max_pt` points per art cell.
+    pub fn fit(thickness: f64, scale: f64, horizontal: bool, max_pt: f64) -> Pet {
+        let px_cap = (max_pt * scale).round().max(1.0) as i32;
+        let (compact, px) = pet_size((thickness * scale).round() as i32, horizontal, px_cap);
+        let (cw, ch) = if compact { COMPACT } else { FULL };
+        Pet {
+            compact,
+            px,
+            w: (cw * px) as f64 / scale,
+            h: (ch * px) as f64 / scale,
+        }
+    }
+}
+
+/// Which way from the notch or the Dock icons. On a side Dock: Left = above the icons, Right =
+/// below them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaceKind {
+    Notch,
+    TopBar,
+    Dock,
+}
+
+/// The user's settings: the place and a side for each place that has one.
+#[derive(Clone, Copy, Debug)]
+pub struct Choice {
+    pub place: PlaceKind,
+    pub notch_side: Side,
+    pub dock_side: Side,
+}
+
+/// Everything read from the system besides the screens.
+#[derive(Clone, Debug, Default)]
+pub struct Readings {
+    pub screens: Vec<Screen>,
+    pub dock: DockPrefs,
+    /// Left edge of the status items on the main display (x), when it could be read.
+    pub status_left: Option<f64>,
+    /// Right edge of the frontmost app's menus (x), with Accessibility permission only.
+    pub menus_right: Option<f64>,
+    /// The Dock icons' extent along the Dock (x on a bottom Dock, y on a side one), from AX.
+    pub dock_icons: Option<(f64, f64)>,
+    /// Items in the Dock (kept apps, running apps, separators, Trash) for an estimate without AX.
+    pub dock_items: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Placed {
+    /// The ear beside the notch; `panel` covers the notch and the ear (a black shape).
+    Notch {
+        side: Side,
+        panel: Rect,
+    },
+    /// A panel in the menu bar's free space.
+    TopBar,
+    /// No room or no reading: an `NSStatusItem` of fixed width (macOS places it).
+    StatusItem,
+    Dock {
+        edge: DockEdge,
+        side: Side,
+    },
+}
+
+/// Why the pet is not where the user chose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// The chosen place does not exist on this Mac right now (no notch, lid closed, no Dock).
+    Unavailable,
+    /// Both notch ears would cover status items or app menus.
+    EarsTaken,
+    /// The free space is narrower than the pet.
+    NoRoom,
+    /// The status items' edge could not be read (rule 6).
+    NoStatusEdge,
+    /// A reading made no sense (rule 9).
+    Odd(&'static str),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Layout {
+    pub place: Placed,
+    /// Index into `Readings::screens`.
+    pub screen: usize,
+    /// Where the pet may stand and walk (empty for a status item).
+    pub zone: Rect,
+    /// The pet's bottom left corner at home.
+    pub home: (f64, f64),
+    /// The pet hops along y (side Dock) instead of walking along x.
+    pub vertical: bool,
+    pub pet: Pet,
+    /// Set when the pet is not where the user chose, with the reason.
+    pub fallback: Option<Why>,
+}
+
+/// The places Settings offers: the notch only on a Mac with a notch (on its built-in display).
+pub fn offered(screens: &[Screen]) -> Vec<PlaceKind> {
+    let notch = screens.iter().any(|s| s.builtin && s.notch.is_some());
+    let mut out = Vec::new();
+    if notch {
+        out.push(PlaceKind::Notch);
+    }
+    out.extend([PlaceKind::TopBar, PlaceKind::Dock]);
+    out
+}
+
+/// First run: next to the notch on a Mac with a notch, else the top bar.
+pub fn default_place(screens: &[Screen]) -> PlaceKind {
+    offered(screens)[0]
+}
+
+/// Where the pet goes now. Falls back as docs/macos.md §1 says: a place that is not available
+/// right now → the top bar; no room or odd readings → the status item, which always works.
+pub fn layout(r: &Readings, c: Choice) -> Layout {
+    let main = r.screens.iter().position(|s| s.main).unwrap_or(0);
+    let placed = match c.place {
+        PlaceKind::Notch => notch(r, c.notch_side),
+        PlaceKind::TopBar => Err(None),
+        PlaceKind::Dock => dock(r, c.dock_side),
+    };
+    match placed {
+        Ok(l) => l,
+        Err(why) => {
+            // Settings says why the chosen place is not used: its own reason comes first
+            let mut l = top_bar(r, main);
+            if why.is_some() {
+                l.fallback = why;
+            }
+            l
+        }
+    }
+}
+
+/// A status item on `screen`, with a reason.
+fn status_item(r: &Readings, screen: usize, why: Why) -> Layout {
+    let pet = r
+        .screens
+        .get(screen)
+        .map_or(Pet::fit(24.0, 2.0, true, 1.0), |s| {
+            // as high as the bar; with no reading, 24 pt as macOS 15 draws it
+            let bar = if s.menu_bar_h > 0.0 && s.menu_bar_h <= MAX_BAR {
+                s.menu_bar_h
+            } else {
+                24.0
+            };
+            Pet::fit(bar, s.scale.max(1.0), true, 1.0)
+        });
+    Layout {
+        place: Placed::StatusItem,
+        screen,
+        zone: Rect::default(),
+        home: (0.0, 0.0),
+        vertical: false,
+        pet,
+        fallback: Some(why),
+    }
+}
+
+fn odd_screen(s: &Screen) -> Option<&'static str> {
+    if s.frame.is_empty() || s.scale <= 0.0 {
+        Some("display size")
+    } else {
+        None
+    }
+}
+
+/// §2: the free space between the app menus and the status items, home next to the status items.
+fn top_bar(r: &Readings, screen: usize) -> Layout {
+    let Some(s) = r.screens.get(screen) else {
+        return status_item(r, screen, Why::Odd("no display"));
+    };
+    if let Some(odd) = odd_screen(s) {
+        return status_item(r, screen, Why::Odd(odd));
+    }
+    if s.menu_bar_h <= 0.0 {
+        // the menu bar hides itself: a status item shows and hides with it
+        return status_item(r, screen, Why::Odd("menu bar hidden"));
+    }
+    if s.menu_bar_h > MAX_BAR {
+        return status_item(r, screen, Why::Odd("menu bar thicker than 60 pt"));
+    }
+    let Some(status_left) = r.status_left else {
+        return status_item(r, screen, Why::NoStatusEdge);
+    };
+    let pet = s.top_bar_pet();
+    let f = s.frame;
+    // without the app menus' edge (no Accessibility), keep to the right half (§2)
+    let left = r.menus_right.map_or(f.x + f.w / 2.0, |m| m + GAP).max(f.x);
+    let right = (status_left - GAP).min(f.max_x());
+    if right - left < pet.w {
+        return status_item(r, screen, Why::NoRoom);
+    }
+    let strip = Rect {
+        x: left,
+        y: f.max_y() - s.menu_bar_h,
+        w: right - left,
+        h: s.menu_bar_h,
+    };
+    Layout {
+        place: Placed::TopBar,
+        screen,
+        zone: strip,
+        home: (right - pet.w, centred(strip, pet.h)),
+        vertical: false,
+        pet,
+        fallback: None,
+    }
+}
+
+/// The pet's bottom in a horizontal strip: centred, or standing on the bottom edge when the pet
+/// is taller than the strip (as `pet_top` does on Windows).
+fn centred(strip: Rect, h: f64) -> f64 {
+    if strip.h >= h {
+        strip.y + (strip.h - h) / 2.0
+    } else {
+        strip.y
+    }
+}
+
+fn other(side: Side) -> Side {
+    match side {
+        Side::Left => Side::Right,
+        Side::Right => Side::Left,
+    }
+}
+
+/// §3: an ear beside the notch on the built-in display.
+fn notch(r: &Readings, side: Side) -> Result<Layout, Option<Why>> {
+    let Some((i, s)) = r
+        .screens
+        .iter()
+        .enumerate()
+        .find(|(_, s)| s.builtin && s.notch.is_some())
+    else {
+        return Err(Some(Why::Unavailable)); // no notch, or the lid is closed
+    };
+    let Some(n) = s.notch else {
+        return Err(Some(Why::Unavailable));
+    };
+    if odd_screen(s).is_some() || n.w <= 0.0 || n.w > s.frame.w / 2.0 || n.h > MAX_BAR {
+        return Err(Some(Why::Odd("notch size")));
+    }
+    let pet = Pet::fit(n.h, s.scale, true, 1.0);
+    let ear_w = pet.w + GAP;
+    let ear = |side: Side| match side {
+        Side::Right => Rect {
+            x: n.max_x(),
+            w: ear_w,
+            ..n
+        },
+        Side::Left => Rect {
+            x: n.x - ear_w,
+            w: ear_w,
+            ..n
+        },
+    };
+    // An ear stays inside its auxiliary area and off the status items or app menus (§3). Those
+    // are in the main display's menu bar: they matter when the notched display is the main one.
+    let free = |side: Side| {
+        let e = ear(side);
+        match side {
+            Side::Right => {
+                e.max_x() <= s.aux_right.max_x()
+                    && !(s.main && r.status_left.is_some_and(|x| x < e.max_x()))
+            }
+            Side::Left => {
+                e.x >= s.aux_left.x && !(s.main && r.menus_right.is_some_and(|x| x > e.x))
+            }
+        }
+    };
+    let Some(side) = [side, other(side)].into_iter().find(|&sd| free(sd)) else {
+        return Err(Some(Why::EarsTaken));
+    };
+    let e = ear(side);
+    let panel = Rect {
+        x: n.x.min(e.x),
+        w: n.w + ear_w,
+        ..n
+    };
+    // home: next to the notch, half the gap from its edge
+    let home_x = match side {
+        Side::Right => e.x + GAP / 2.0,
+        Side::Left => e.max_x() - GAP / 2.0 - pet.w,
+    };
+    Ok(Layout {
+        place: Placed::Notch { side, panel },
+        screen: i,
+        zone: e,
+        home: (home_x, centred(e, pet.h)),
+        vertical: false,
+        pet,
+        fallback: None,
+    })
+}
+
+/// §4: beside the Dock's icons, on the display that has the Dock.
+fn dock(r: &Readings, side: Side) -> Result<Layout, Option<Why>> {
+    let found = r
+        .screens
+        .iter()
+        .enumerate()
+        .find_map(|(i, s)| s.dock.map(|d| (i, s, d)));
+    let (i, s, (edge, thickness)) = match found {
+        Some(f) => f,
+        None if r.dock.autohide => {
+            // auto-hidden: no strip in the visible frame; estimate from the preferences
+            let i = r.screens.iter().position(|s| s.main).unwrap_or(0);
+            let Some(s) = r.screens.get(i) else {
+                return Err(Some(Why::Odd("no display")));
+            };
+            let edge = match r.dock.orientation.as_str() {
+                "left" => DockEdge::Left,
+                "right" => DockEdge::Right,
+                _ => DockEdge::Bottom,
+            };
+            (i, s, (edge, r.dock.tile_size + DOCK_PADDING))
+        }
+        None => return Err(Some(Why::Unavailable)),
+    };
+    if odd_screen(s).is_some() {
+        return Err(Some(Why::Odd("display size")));
+    }
+    let f = s.frame;
+    let vertical = edge != DockEdge::Bottom;
+    let across = if vertical { f.w } else { f.h };
+    if thickness <= 0.0 || thickness > across / 3.0 {
+        return Err(Some(Why::Odd("Dock thickness")));
+    }
+    // the icons along the Dock: AX frames, else an estimate centred on the display
+    let (lo, hi) = match r.dock_icons {
+        Some(e) => e,
+        None => {
+            if r.dock_items == 0 || r.dock.tile_size <= 0.0 {
+                return Err(Some(Why::Odd("Dock size unknown")));
+            }
+            let len = r.dock_items as f64 * r.dock.tile_size + DOCK_PADDING;
+            let (start, size) = if vertical { (f.y, f.h) } else { (f.x, f.w) };
+            let mid = start + size / 2.0;
+            (mid - len / 2.0, mid + len / 2.0)
+        }
+    };
+    let pet = Pet::fit(thickness, s.scale, !vertical, 2.0);
+    let pet_len = if vertical { pet.h } else { pet.w };
+    // the free range along the Dock; a side Dock stops below the menu bar
+    let (start, end) = if vertical {
+        (f.y, f.max_y() - s.menu_bar_h.max(0.0))
+    } else {
+        (f.x, f.max_x())
+    };
+    // Side::Left = before the icons: left of them, or above them on a side Dock (higher y)
+    let range = |sd: Side| -> (f64, f64) {
+        match (sd, vertical) {
+            (Side::Left, false) => (start, lo - GAP),
+            (Side::Right, false) => (hi + GAP, end),
+            (Side::Left, true) => (hi + GAP, end),
+            (Side::Right, true) => (start, lo - GAP),
+        }
+    };
+    let Some(side) = [side, other(side)]
+        .into_iter()
+        .find(|&sd| range(sd).1 - range(sd).0 >= pet_len)
+    else {
+        return Err(Some(Why::NoRoom));
+    };
+    let (a, b) = range(side);
+    // home is next to the icons
+    let home_along = match (side, vertical) {
+        (Side::Left, false) | (Side::Right, true) => b - pet_len,
+        (Side::Right, false) | (Side::Left, true) => a,
+    };
+    let (zone, home) = match edge {
+        DockEdge::Bottom => (
+            Rect {
+                x: a,
+                y: f.y,
+                w: b - a,
+                h: thickness,
+            },
+            // standing on the screen's bottom edge (§4)
+            (home_along, f.y),
+        ),
+        DockEdge::Left | DockEdge::Right => {
+            let x = if edge == DockEdge::Left {
+                f.x
+            } else {
+                f.max_x() - thickness
+            };
+            (
+                Rect {
+                    x,
+                    y: a,
+                    w: thickness,
+                    h: b - a,
+                },
+                (x + (thickness - pet.w) / 2.0, home_along),
+            )
+        }
+    };
+    Ok(Layout {
+        place: Placed::Dock { edge, side },
+        screen: i,
+        zone,
+        home,
+        vertical,
+        pet,
+        fallback: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
+        Rect { x, y, w, h }
+    }
+
+    /// A display as `NSScreen` reports it: size, scale, menu bar, Dock strip, notch.
+    struct Mac {
+        w: f64,
+        h: f64,
+        scale: f64,
+        menu: f64,
+        dock: Option<(DockEdge, f64)>,
+        /// (safe top, notch width): the auxiliary areas are the rest of the top strip
+        notch: Option<(f64, f64)>,
+        builtin: bool,
+        main: bool,
+    }
+
+    impl Mac {
+        fn screen(&self) -> Screen {
+            let frame = rect(0.0, 0.0, self.w, self.h);
+            let mut visible = rect(0.0, 0.0, self.w, self.h - self.menu);
+            match self.dock {
+                Some((DockEdge::Bottom, t)) => {
+                    visible.y = t;
+                    visible.h -= t;
+                }
+                Some((DockEdge::Left, t)) => {
+                    visible.x = t;
+                    visible.w -= t;
+                }
+                Some((DockEdge::Right, t)) => visible.w -= t,
+                None => {}
+            }
+            let (safe_top, aux_left, aux_right) = match self.notch {
+                Some((top, nw)) => {
+                    let side = (self.w - nw) / 2.0;
+                    (
+                        top,
+                        rect(0.0, self.h - top, side, top),
+                        rect(side + nw, self.h - top, side, top),
+                    )
+                }
+                None => (0.0, Rect::default(), Rect::default()),
+            };
+            Screen::from_geometry(Geometry {
+                frame,
+                visible,
+                scale: self.scale,
+                safe_top,
+                aux_left,
+                aux_right,
+                builtin: self.builtin,
+                main: self.main,
+            })
+        }
+    }
+
+    fn mac(w: f64, h: f64, menu: f64) -> Mac {
+        Mac {
+            w,
+            h,
+            scale: 2.0,
+            menu,
+            dock: Some((DockEdge::Bottom, 60.0)),
+            notch: None,
+            builtin: true,
+            main: true,
+        }
+    }
+
+    /// Our MacBook Air M1, macOS 27.3, "Looks like" 1440×900 (measured, docs/macos.md step 0).
+    fn m1() -> Mac {
+        mac(1440.0, 900.0, 30.0)
+    }
+
+    /// MacBook Air M5 13.6", 1470×956: safe top 32, notch ≈ 179 (boring.notch#1760).
+    fn air_m5() -> Mac {
+        Mac {
+            notch: Some((32.0, 179.0)),
+            ..mac(1470.0, 956.0, 32.0)
+        }
+    }
+
+    fn external() -> Mac {
+        Mac {
+            builtin: false,
+            scale: 1.0,
+            ..mac(2560.0, 1440.0, 24.0)
+        }
+    }
+
+    fn readings(screens: Vec<Screen>) -> Readings {
+        Readings {
+            screens,
+            dock: DockPrefs {
+                orientation: "bottom".into(),
+                tile_size: 40.0,
+                autohide: false,
+                magnification: true,
+            },
+            status_left: Some(1100.0),
+            menus_right: None,
+            dock_icons: Some((500.0, 940.0)),
+            dock_items: 11,
+        }
+    }
+
+    fn choice(place: PlaceKind) -> Choice {
+        Choice {
+            place,
+            notch_side: Side::Right,
+            dock_side: Side::Right,
+        }
+    }
+
+    #[test]
+    fn places_offered_and_default_follow_the_notch() {
+        let m1 = vec![m1().screen()];
+        assert_eq!(offered(&m1), vec![PlaceKind::TopBar, PlaceKind::Dock]);
+        assert_eq!(default_place(&m1), PlaceKind::TopBar);
+        let m5 = vec![air_m5().screen()];
+        assert_eq!(
+            offered(&m5),
+            vec![PlaceKind::Notch, PlaceKind::TopBar, PlaceKind::Dock]
+        );
+        assert_eq!(default_place(&m5), PlaceKind::Notch);
+        // an external display never offers the notch
+        assert_eq!(default_place(&[external().screen()]), PlaceKind::TopBar);
+    }
+
+    #[test]
+    fn pet_sizes_on_known_bars() {
+        // M1, macOS 27: 30 pt = 60 px → compact at 2 px (1 pt) per cell
+        let p = m1().screen().top_bar_pet();
+        assert_eq!((p.compact, p.px, p.w, p.h), (true, 2, 39.0, 28.0));
+        // a 24 pt bar (macOS 15 look) = 48 px → full pet at 1 px per cell
+        let p = mac(1440.0, 900.0, 24.0).screen().top_bar_pet();
+        assert_eq!((p.compact, p.px, p.w, p.h), (false, 1, 26.0, 19.0));
+        // Dock strip 60 pt = 120 px, at most 2 pt per cell → compact at 4 px
+        let p = m1().screen().dock_pet().unwrap();
+        assert_eq!((p.compact, p.px), (true, 4));
+        // non-Retina external display, 24 px bar: the smallest pet, never nothing
+        let p = external().screen().top_bar_pet();
+        assert_eq!((p.compact, p.px), (true, 1));
+    }
+
+    #[test]
+    fn top_bar_sits_left_of_the_status_items() {
+        let r = readings(vec![m1().screen()]);
+        let l = layout(&r, choice(PlaceKind::TopBar));
+        assert_eq!(l.place, Placed::TopBar);
+        assert_eq!(l.fallback, None);
+        // no Accessibility: the right half, up to the status items
+        assert_eq!(l.zone, rect(720.0, 870.0, 376.0, 30.0));
+        assert_eq!(l.home, (1096.0 - 39.0, 871.0));
+        // with Accessibility the zone starts after the app menus
+        let r = Readings {
+            menus_right: Some(400.0),
+            ..r
+        };
+        assert_eq!(layout(&r, choice(PlaceKind::TopBar)).zone.x, 404.0);
+    }
+
+    #[test]
+    fn top_bar_falls_back_to_a_status_item() {
+        let r = readings(vec![m1().screen()]);
+        // the status items' edge unknown (rule 6)
+        let unknown = Readings {
+            status_left: None,
+            ..r.clone()
+        };
+        let l = layout(&unknown, choice(PlaceKind::TopBar));
+        assert_eq!(
+            (l.place, l.fallback),
+            (Placed::StatusItem, Some(Why::NoStatusEdge))
+        );
+        // app menus reach the status items
+        let full = Readings {
+            menus_right: Some(1090.0),
+            ..r
+        };
+        let l = layout(&full, choice(PlaceKind::TopBar));
+        assert_eq!(
+            (l.place, l.fallback),
+            (Placed::StatusItem, Some(Why::NoRoom))
+        );
+        // auto-hidden menu bar, odd thickness
+        for (menu, why) in [
+            (0.0, "menu bar hidden"),
+            (80.0, "menu bar thicker than 60 pt"),
+        ] {
+            let r = readings(vec![mac(1440.0, 900.0, menu).screen()]);
+            let l = layout(&r, choice(PlaceKind::TopBar));
+            assert_eq!(
+                (l.place, l.fallback),
+                (Placed::StatusItem, Some(Why::Odd(why)))
+            );
+        }
+    }
+
+    #[test]
+    fn notch_ear_beside_the_camera() {
+        let r = readings(vec![air_m5().screen()]);
+        let l = layout(&r, choice(PlaceKind::Notch));
+        let n = r.screens[0].notch.unwrap();
+        assert_eq!(n, rect(645.5, 924.0, 179.0, 32.0));
+        // 32 pt = 64 px → compact at 2 px; ear = pet + 4 pt
+        assert_eq!((l.pet.compact, l.pet.px, l.pet.w), (true, 2, 39.0));
+        let Placed::Notch { side, panel } = l.place else {
+            panic!("{l:?}")
+        };
+        assert_eq!(side, Side::Right);
+        assert_eq!(panel, rect(645.5, 924.0, 179.0 + 43.0, 32.0));
+        assert_eq!(l.zone, rect(824.5, 924.0, 43.0, 32.0));
+        assert_eq!(l.home, (826.5, 926.0));
+    }
+
+    #[test]
+    fn notch_takes_the_other_ear_then_the_top_bar() {
+        let r = readings(vec![air_m5().screen()]);
+        // status items reach the right ear: the left one
+        let right_taken = Readings {
+            status_left: Some(830.0),
+            menus_right: Some(300.0),
+            ..r.clone()
+        };
+        let l = layout(&right_taken, choice(PlaceKind::Notch));
+        assert!(matches!(
+            l.place,
+            Placed::Notch {
+                side: Side::Left,
+                ..
+            }
+        ));
+        assert_eq!(l.zone, rect(602.5, 924.0, 43.0, 32.0));
+        // both ears taken: the top bar, between the menus and the status items
+        let both = Readings {
+            status_left: Some(830.0),
+            menus_right: Some(640.0),
+            ..r.clone()
+        };
+        let l = layout(&both, choice(PlaceKind::Notch));
+        assert_eq!(
+            (l.place, l.fallback),
+            (Placed::TopBar, Some(Why::EarsTaken))
+        );
+        assert_eq!(l.zone, rect(644.0, 924.0, 182.0, 32.0));
+        // and with the menus reaching the status items there too: the status item, and the
+        // reason given is still the notch's own
+        let none = Readings {
+            menus_right: Some(800.0),
+            ..both
+        };
+        let l = layout(&none, choice(PlaceKind::Notch));
+        assert_eq!(
+            (l.place, l.fallback),
+            (Placed::StatusItem, Some(Why::EarsTaken))
+        );
+        // left ear under the menus, right ear free: the right one even when Left was chosen
+        let left_taken = Readings {
+            status_left: Some(1200.0),
+            menus_right: Some(1000.0),
+            ..r
+        };
+        let c = Choice {
+            notch_side: Side::Left,
+            ..choice(PlaceKind::Notch)
+        };
+        assert!(matches!(
+            layout(&left_taken, c).place,
+            Placed::Notch {
+                side: Side::Right,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn no_notch_or_lid_closed_uses_the_top_bar() {
+        // the M1 has no notch
+        let l = layout(&readings(vec![m1().screen()]), choice(PlaceKind::Notch));
+        assert_eq!(
+            (l.place, l.fallback),
+            (Placed::TopBar, Some(Why::Unavailable))
+        );
+        // MacBook with the lid closed: only an external display is left
+        let r = Readings {
+            status_left: Some(2200.0),
+            ..readings(vec![external().screen()])
+        };
+        let l = layout(&r, choice(PlaceKind::Notch));
+        assert_eq!(
+            (l.place, l.fallback),
+            (Placed::TopBar, Some(Why::Unavailable))
+        );
+        // lid open, external display main: the ear still goes on the built-in display
+        let mut m5 = air_m5();
+        m5.main = false;
+        let r = readings(vec![external().screen(), m5.screen()]);
+        let l = layout(&r, choice(PlaceKind::Notch));
+        assert_eq!(l.screen, 1);
+        assert!(matches!(
+            l.place,
+            Placed::Notch {
+                side: Side::Right,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn odd_notch_readings_fall_back() {
+        // a "notch" wider than half the display
+        let odd = Mac {
+            notch: Some((32.0, 900.0)),
+            ..mac(1470.0, 956.0, 32.0)
+        };
+        let l = layout(&readings(vec![odd.screen()]), choice(PlaceKind::Notch));
+        assert_eq!(
+            (l.place, l.fallback),
+            (Placed::TopBar, Some(Why::Odd("notch size")))
+        );
+    }
+
+    #[test]
+    fn notched_macs_at_their_scalings() {
+        // known and fixture values: (w, h, safe top, notch width)
+        for (w, h, top, nw) in [
+            (1470.0, 956.0, 32.0, 179.0),  // Air 13.6" M5 (boring.notch#1760)
+            (1512.0, 982.0, 32.0, 186.0),  // Pro 14" (fixture, dmyersdev/claude-notch)
+            (1512.0, 982.0, 34.0, 186.0),  // Pro 14" M2 Pro safe top (Apple forum 779268)
+            (1280.0, 832.0, 32.0, 160.0),  // a smaller "Looks like": the notch shrinks in points
+            (1710.0, 1112.0, 32.0, 208.0), // a larger "Looks like"
+        ] {
+            let m = Mac {
+                notch: Some((top, nw)),
+                ..mac(w, h, top)
+            };
+            let r = Readings {
+                status_left: Some(w - 300.0),
+                ..readings(vec![m.screen()])
+            };
+            let l = layout(&r, choice(PlaceKind::Notch));
+            let Placed::Notch { panel, .. } = l.place else {
+                panic!("{w}x{h}: {l:?}")
+            };
+            // the panel starts at the notch, the ear right after it, all in the top strip
+            assert_eq!(panel.x, (w - nw) / 2.0, "{w}x{h}");
+            assert_eq!(l.zone.x, (w + nw) / 2.0, "{w}x{h}");
+            assert!(l.pet.h <= top, "{w}x{h}: pet {} tall", l.pet.h);
+            assert!(l.home.1 >= h - top, "{w}x{h}: below the menu bar");
+        }
+    }
+
+    #[test]
+    fn dock_bottom_both_sides() {
+        let r = readings(vec![m1().screen()]);
+        let l = layout(&r, choice(PlaceKind::Dock));
+        assert_eq!(
+            l.place,
+            Placed::Dock {
+                edge: DockEdge::Bottom,
+                side: Side::Right
+            }
+        );
+        assert_eq!(l.zone, rect(944.0, 0.0, 496.0, 60.0));
+        assert_eq!(l.home, (944.0, 0.0)); // next to the icons, on the bottom edge
+        let left = Choice {
+            dock_side: Side::Left,
+            ..choice(PlaceKind::Dock)
+        };
+        let l = layout(&r, left);
+        assert_eq!(l.zone, rect(0.0, 0.0, 496.0, 60.0));
+        assert_eq!(l.home.0, 496.0 - l.pet.w);
+    }
+
+    #[test]
+    fn dock_takes_the_other_side_then_the_top_bar() {
+        let left = Choice {
+            dock_side: Side::Left,
+            ..choice(PlaceKind::Dock)
+        };
+        // icons reach the left edge: the right side
+        let r = Readings {
+            dock_icons: Some((10.0, 900.0)),
+            ..readings(vec![m1().screen()])
+        };
+        assert!(matches!(
+            layout(&r, left).place,
+            Placed::Dock {
+                side: Side::Right,
+                ..
+            }
+        ));
+        // a Dock across the whole display: no room, the top bar
+        let r = Readings {
+            dock_icons: Some((10.0, 1430.0)),
+            ..r
+        };
+        let l = layout(&r, left);
+        assert_eq!((l.place, l.fallback), (Placed::TopBar, Some(Why::NoRoom)));
+    }
+
+    #[test]
+    fn side_dock_hops_above_or_below_the_icons() {
+        let m = Mac {
+            dock: Some((DockEdge::Left, 60.0)),
+            ..m1()
+        };
+        let r = Readings {
+            dock_icons: Some((200.0, 650.0)),
+            ..readings(vec![m.screen()])
+        };
+        let above = Choice {
+            dock_side: Side::Left,
+            ..choice(PlaceKind::Dock)
+        };
+        let l = layout(&r, above);
+        assert!(l.vertical);
+        // above the icons, below the menu bar; home next to the icons
+        assert_eq!(l.zone, rect(0.0, 654.0, 60.0, 870.0 - 654.0));
+        assert_eq!(l.home.1, 654.0);
+        // below: home just under the icons
+        let l = layout(&r, choice(PlaceKind::Dock));
+        assert_eq!(l.zone, rect(0.0, 0.0, 60.0, 196.0));
+        assert_eq!(l.home.1, 196.0 - l.pet.h);
+    }
+
+    #[test]
+    fn dock_estimates_without_accessibility_or_when_hidden() {
+        // no AX: 11 items × 40 pt + 16, centred on 1440
+        let r = Readings {
+            dock_icons: None,
+            ..readings(vec![m1().screen()])
+        };
+        let l = layout(&r, choice(PlaceKind::Dock));
+        assert_eq!(l.zone.x, 720.0 + 228.0 + GAP);
+        // auto-hidden Dock: no strip in the visible frame, size from tilesize
+        let hidden = Mac { dock: None, ..m1() };
+        let mut r = Readings {
+            dock_icons: None,
+            ..readings(vec![hidden.screen()])
+        };
+        r.dock.autohide = true;
+        let l = layout(&r, choice(PlaceKind::Dock));
+        assert_eq!(l.zone.h, 56.0);
+        // no Dock reading at all: the top bar
+        r.dock.autohide = false;
+        let l = layout(&r, choice(PlaceKind::Dock));
+        assert_eq!(
+            (l.place, l.fallback),
+            (Placed::TopBar, Some(Why::Unavailable))
+        );
+    }
+}

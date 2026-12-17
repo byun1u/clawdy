@@ -13,7 +13,8 @@ use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use objc2_quartz_core::{CALayer, CATextLayer};
 
-use crate::screens::{self, Rect};
+use crate::placement::{DockEdge, Rect};
+use crate::screens;
 
 /// Above the menu bar, the Dock and every app window.
 const LEVEL: isize = 1000;
@@ -76,19 +77,19 @@ pub fn show(mtm: MainThreadMarker) -> Vec<Retained<NSWindow>> {
         }
         if let Some((edge, t)) = s.dock {
             let r = match edge {
-                screens::DockEdge::Bottom => Rect {
+                DockEdge::Bottom => Rect {
                     x: f.x,
                     y: f.y,
                     w: f.w,
                     h: t,
                 },
-                screens::DockEdge::Left => Rect {
+                DockEdge::Left => Rect {
                     x: f.x,
                     y: f.y,
                     w: t,
                     h: f.h,
                 },
-                screens::DockEdge::Right => Rect {
+                DockEdge::Right => Rect {
                     x: f.max_x() - t,
                     y: f.y,
                     w: t,

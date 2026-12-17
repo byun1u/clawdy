@@ -14,137 +14,41 @@ use objc2_core_graphics::{
 };
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSRect, NSString, NSUserDefaults};
 
-use clawdy_core::fit::pet_size;
-
-/// A rectangle in AppKit global points (origin at the bottom left of the main display).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Rect {
-    pub x: f64,
-    pub y: f64,
-    pub w: f64,
-    pub h: f64,
-}
-
-impl Rect {
-    fn from_ns(r: NSRect) -> Rect {
-        Rect {
-            x: r.origin.x,
-            y: r.origin.y,
-            w: r.size.width,
-            h: r.size.height,
-        }
-    }
-    pub fn max_x(&self) -> f64 {
-        self.x + self.w
-    }
-    pub fn max_y(&self) -> f64 {
-        self.y + self.h
-    }
-    pub fn is_empty(&self) -> bool {
-        self.w <= 0.0 || self.h <= 0.0
-    }
-}
-
-impl std::fmt::Display for Rect {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}x{} at ({}, {})", self.w, self.h, self.x, self.y)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DockEdge {
-    Bottom,
-    Left,
-    Right,
-}
-
-#[derive(Clone, Debug)]
-pub struct Screen {
-    pub name: String,
-    pub display_id: u32,
-    pub builtin: bool,
-    pub main: bool,
-    pub frame: Rect,
-    pub visible: Rect,
-    pub scale: f64,
-    pub safe_top: f64,
-    pub aux_left: Rect,
-    pub aux_right: Rect,
-    /// The camera housing, when the display has one (rule 2: safe top and both areas).
-    pub notch: Option<Rect>,
-    /// `frame.maxY - visibleFrame.maxY` (rule 3), 0 when the menu bar is hidden.
-    pub menu_bar_h: f64,
-    /// The Dock's strip from frame vs visible frame (rule 5), when the Dock is on this display.
-    pub dock: Option<(DockEdge, f64)>,
-}
-
-impl Screen {
-    /// The pet in the menu bar: (compact, pixels per art cell), PROTOCOL §5.4 counted in pixels,
-    /// at most 1 pt per cell (docs/macos.md §1 size rule).
-    pub fn top_bar_pet(&self) -> (bool, i32) {
-        let px = (self.menu_bar_h * self.scale).round() as i32;
-        pet_size(px, true, self.scale.round() as i32)
-    }
-
-    /// The pet beside the Dock: at most 2 pt per cell (docs/macos.md §4).
-    pub fn dock_pet(&self) -> Option<(bool, i32)> {
-        let (edge, t) = self.dock?;
-        let px = (t * self.scale).round() as i32;
-        Some(pet_size(
-            px,
-            edge == DockEdge::Bottom,
-            (2.0 * self.scale).round() as i32,
-        ))
-    }
-}
+use crate::placement::{
+    Choice, DockPrefs, Geometry, PlaceKind, Readings, Rect, Screen, Side, default_place, layout,
+    offered,
+};
 
 pub fn screens(mtm: MainThreadMarker) -> Vec<Screen> {
     let main = NSScreen::mainScreen(mtm);
     NSScreen::screens(mtm)
         .iter()
         .map(|s| {
-            let frame = Rect::from_ns(s.frame());
-            let visible = Rect::from_ns(s.visibleFrame());
-            let safe_top = s.safeAreaInsets().top;
-            let aux_left = Rect::from_ns(s.auxiliaryTopLeftArea());
-            let aux_right = Rect::from_ns(s.auxiliaryTopRightArea());
-            let notch =
-                (safe_top > 0.0 && !aux_left.is_empty() && !aux_right.is_empty()).then(|| Rect {
-                    x: aux_left.max_x(),
-                    y: frame.max_y() - safe_top,
-                    w: aux_right.x - aux_left.max_x(),
-                    h: safe_top,
-                });
             let display_id = display_id(&s);
-            let bottom = visible.y - frame.y;
-            let left = visible.x - frame.x;
-            let right = frame.max_x() - visible.max_x();
-            let dock = if bottom > 0.0 {
-                Some((DockEdge::Bottom, bottom))
-            } else if left > 0.0 {
-                Some((DockEdge::Left, left))
-            } else if right > 0.0 {
-                Some((DockEdge::Right, right))
-            } else {
-                None
-            };
-            Screen {
-                name: s.localizedName().to_string(),
-                display_id,
+            let mut sc = Screen::from_geometry(Geometry {
+                frame: rect(s.frame()),
+                visible: rect(s.visibleFrame()),
+                scale: s.backingScaleFactor(),
+                safe_top: s.safeAreaInsets().top,
+                aux_left: rect(s.auxiliaryTopLeftArea()),
+                aux_right: rect(s.auxiliaryTopRightArea()),
                 builtin: CGDisplayIsBuiltin(display_id),
                 main: main.as_ref().is_some_and(|m| **m == *s),
-                frame,
-                visible,
-                scale: s.backingScaleFactor(),
-                safe_top,
-                aux_left,
-                aux_right,
-                notch,
-                menu_bar_h: frame.max_y() - visible.max_y(),
-                dock,
-            }
+            });
+            sc.name = s.localizedName().to_string();
+            sc.display_id = display_id;
+            sc
         })
         .collect()
+}
+
+fn rect(r: NSRect) -> Rect {
+    Rect {
+        x: r.origin.x,
+        y: r.origin.y,
+        w: r.size.width,
+        h: r.size.height,
+    }
 }
 
 fn display_id(s: &NSScreen) -> u32 {
@@ -153,15 +57,6 @@ fn display_id(s: &NSScreen) -> u32 {
         .objectForKey(&key)
         .and_then(|v| v.downcast::<NSNumber>().ok())
         .map_or(0, |n| n.unsignedIntValue())
-}
-
-/// The Dock's preferences (rule 5), as `defaults read com.apple.dock` shows them.
-#[derive(Clone, Debug, Default)]
-pub struct DockPrefs {
-    pub orientation: String,
-    pub tile_size: f64,
-    pub autohide: bool,
-    pub magnification: bool,
 }
 
 pub fn dock_prefs() -> DockPrefs {
@@ -179,6 +74,39 @@ pub fn dock_prefs() -> DockPrefs {
         autohide: num("autohide").is_some_and(|n| n.boolValue()),
         magnification: num("magnification").is_some_and(|n| n.boolValue()),
     }
+}
+
+/// Everything `placement::layout` needs, read now. Status items, app menus and Dock icons come
+/// in steps 4–5 (window list, Accessibility); until then they are unknown.
+pub fn readings(mtm: MainThreadMarker) -> Readings {
+    let wins = system_windows(mtm);
+    let status_left = wins
+        .iter()
+        .filter(|w| w.layer == 25)
+        .map(|w| w.bounds.x)
+        .reduce(f64::min);
+    Readings {
+        screens: screens(mtm),
+        dock: dock_prefs(),
+        status_left,
+        menus_right: None,
+        dock_icons: None,
+        dock_items: dock_items(),
+    }
+}
+
+/// Items kept in the Dock plus the Trash (running apps not kept there come with AX, step 5).
+fn dock_items() -> usize {
+    let defaults = NSUserDefaults::standardUserDefaults();
+    let Some(d) = defaults.persistentDomainForName(&NSString::from_str("com.apple.dock")) else {
+        return 0;
+    };
+    let count = |k: &str| {
+        d.objectForKey(&NSString::from_str(k))
+            .and_then(|v| v.downcast::<NSArray>().ok())
+            .map_or(0, |a| a.count())
+    };
+    count("persistent-apps") + count("persistent-others") + 1
 }
 
 /// A window of the WindowServer's list, bounds in AppKit global points.
@@ -273,21 +201,51 @@ pub fn report(mtm: MainThreadMarker) -> String {
         let notch = sc.notch.map_or("none".to_owned(), |n| n.to_string());
         let _ = writeln!(s, "  notch       {notch}");
         let _ = writeln!(s, "  menu bar    {} pt", sc.menu_bar_h);
-        let (compact, px) = sc.top_bar_pet();
+        let p = sc.top_bar_pet();
         let kind = |c: bool| if c { "compact" } else { "full" };
-        let _ = writeln!(s, "  top bar pet {} at {px} px per cell", kind(compact));
+        let _ = writeln!(
+            s,
+            "  top bar pet {} at {} px per cell",
+            kind(p.compact),
+            p.px
+        );
         match (sc.dock, sc.dock_pet()) {
-            (Some((edge, t)), Some((compact, px))) => {
+            (Some((edge, t)), Some(p)) => {
                 let _ = writeln!(
                     s,
-                    "  dock strip  {edge:?} {t} pt; pet {} at {px} px per cell",
-                    kind(compact)
+                    "  dock strip  {edge:?} {t} pt; pet {} at {} px per cell",
+                    kind(p.compact),
+                    p.px
                 );
             }
             _ => {
                 let _ = writeln!(s, "  dock strip  none");
             }
         }
+    }
+    let r = readings(mtm);
+    let names: Vec<_> = offered(&r.screens)
+        .iter()
+        .map(|p| format!("{p:?}"))
+        .collect();
+    let _ = writeln!(
+        s,
+        "places offered: {} (default {:?})",
+        names.join(", "),
+        default_place(&r.screens)
+    );
+    for place in [PlaceKind::Notch, PlaceKind::TopBar, PlaceKind::Dock] {
+        let c = Choice {
+            place,
+            notch_side: Side::Right,
+            dock_side: Side::Right,
+        };
+        let l = layout(&r, c);
+        let _ = writeln!(
+            s,
+            "  {place:?} → {:?} on display {}, zone {}, home ({}, {}), fallback {:?}",
+            l.place, l.screen, l.zone, l.home.0, l.home.1, l.fallback
+        );
     }
     let d = dock_prefs();
     let _ = writeln!(
