@@ -368,7 +368,7 @@ impl TopBar {
                     false,
                 );
                 *at = right;
-                snow.resize(w);
+                snow.moved(0.0, 0.0, w, self.strip_h); // the left edge stays (the centre)
             }
             None => {
                 let p = make_panel(mtm, left, right, self.strip_y, self.strip_h);
@@ -472,6 +472,7 @@ impl TopBar {
         );
         // keep the pet where it is on screen; the knock then throws it
         let shift = ((left - *old_l) / self.cell).round() as i32;
+        let dx = *old_l - left;
         (*old_l, *old_r) = (left, right);
         panel.setFrame_display(
             NSRect::new(
@@ -485,7 +486,7 @@ impl TopBar {
             self.player.knock(dir, now);
         }
         if let Some(snow) = &mut self.snow {
-            snow.resize(right - left);
+            snow.moved(dx, 0.0, right - left, self.strip_h);
         }
     }
 }
@@ -556,6 +557,19 @@ impl TopBar {
     }
 
     /// Takes the pet out of the menu bar (the controller moves it elsewhere).
+    /// The controller moves the pet to another place: this one's player goes along.
+    pub fn take_player(&mut self) -> Player {
+        std::mem::replace(&mut self.player, Player::new(false))
+    }
+
+    /// The pet from the previous place, here now: home, facing this place.
+    pub fn adopt(&mut self, mut p: Player, now: u64) {
+        p.moved(false, now);
+        p.atlas_changed(&self.atlas, now);
+        self.player = p;
+        self.player.x = self.bounds().home;
+    }
+
     pub fn stop(&mut self) {
         if let Some((p, _, _)) = self.snow_panel.take() {
             p.orderOut(None);

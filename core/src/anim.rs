@@ -557,6 +557,30 @@ impl Player {
         self.walk = None;
     }
 
+    /// The pet moved to another place (macOS: another bar, Dock or display; the place restarts):
+    /// it goes on with what it was doing (awake or asleep, the laptop, queued one-shots), only
+    /// what belongs to the old place ends (a scene, a walk, a knocked flight). Facing follows the
+    /// new place; the caller then sets `x` (home) and calls `atlas_changed` for the new atlas.
+    pub fn moved(&mut self, mirror_all: bool, now: u64) {
+        self.mirror_all = mirror_all;
+        let tied = !self.script.is_empty()
+            || self.walk.is_some()
+            || matches!(
+                self.clip,
+                "walk" | "knocked" | "turn_left_to_right" | "turn_right_to_left"
+            );
+        self.script.clear();
+        self.guest = None;
+        self.shadow = false;
+        self.walk = None;
+        if tied {
+            self.clip = "idle";
+            self.frame = 0;
+            self.frame_start = now;
+            self.looping = true;
+        }
+    }
+
     /// After the atlas changed (theme, size): drop what it cannot play and start afresh.
     pub fn atlas_changed(&mut self, atlas: &Atlas, now: u64) {
         self.queue.retain(|s| atlas.has(s.clip()));
@@ -980,6 +1004,22 @@ mod tests {
         p.x = 300;
         let seen = run(&mut p, &a, Base::Working { sessions: 1 }, 0, 3_000);
         assert_eq!(seen, vec!["wake_up", "working_intro", "typing"]);
+    }
+
+    #[test]
+    fn a_pet_that_moves_goes_on_typing_and_does_not_wake_up_again() {
+        let a = Atlas::load(false, false);
+        let mut p = Player::new(false);
+        p.x = 300;
+        run(&mut p, &a, Base::Working { sessions: 1 }, 0, 3_000);
+        p.request(Shot::Done);
+        p.moved(true, 3_000);
+        p.x = 100;
+        assert!(p.mirror_all);
+        // still typing, the one-shot still queued: no wake_up, no working_intro
+        let seen = run(&mut p, &a, Base::Working { sessions: 1 }, 3_000, 6_000);
+        assert_eq!(seen.first(), Some(&"working_outro"));
+        assert!(!seen.contains(&"wake_up") && seen.contains(&"done"));
     }
 
     #[test]

@@ -349,13 +349,18 @@ fn log(msg: &str) {
 /// 60 cells to one side) must open away from them: right of a bottom Dock's icons they are
 /// mirrored (the Windows left zone), left of them not.
 fn mirrored(l: &Layout) -> bool {
-    matches!(
-        l.place,
+    match l.place {
+        // a side Dock: facing the desktop, as on a vertical Windows taskbar (PROTOCOL §5.4)
+        Placed::Dock {
+            edge: DockEdge::Left,
+            ..
+        } => true,
         Placed::Dock {
             side: Side::Right,
-            edge: DockEdge::Bottom
-        }
-    )
+            edge: DockEdge::Bottom,
+        } => true,
+        _ => false,
+    }
 }
 
 /// A side Dock: a panel over the Dock's whole column for the second pet of the scenes, which
@@ -568,7 +573,7 @@ impl DockPet {
         }
         let old = self.layout;
         if l.pet != old.pet || l.vertical != old.vertical || l.place != old.place {
-            self.rebuild(mtm, l);
+            self.rebuild(mtm, l, now);
             return;
         }
         let moved = (l.zone.x - old.zone.x).abs() >= 1.0
@@ -596,15 +601,20 @@ impl DockPet {
         self.player.x += shift;
         self.layout = l;
         self.panel.setFrame_display(ns_rect(l.zone), false);
-        self.snow = None;
-        self.snow = new_snow(
-            &self.panel,
-            &l,
-            self.cell,
-            self.scale,
-            self.new_year,
-            !self.dark,
-        );
+        // the second pet follows the zone (its panel spans the screen's height)
+        if let Some(g) = &mut self.guest {
+            let screen_y = g.panel.frame().origin.y;
+            g.layer.set_zone_top(l.zone.max_y() - screen_y);
+        }
+        // the flakes stay where they are on screen
+        if let Some(snow) = &mut self.snow {
+            snow.moved(
+                old.zone.x - l.zone.x,
+                l.zone.max_y() - old.zone.max_y(),
+                l.zone.w,
+                l.zone.h,
+            );
+        }
         if l.vertical {
             self.pet.set_vertical(Some(l.zone.h));
         }
@@ -622,7 +632,7 @@ impl DockPet {
     }
 
     /// The Dock was resized or moved: a new pet size or orientation, the pet back home.
-    fn rebuild(&mut self, mtm: MainThreadMarker, l: Layout) {
+    fn rebuild(&mut self, mtm: MainThreadMarker, l: Layout, now: u64) {
         log(&format!("rebuild: {:?} -> {:?}", self.layout.pet, l.pet));
         self.pet.layer.removeFromSuperlayer();
         let scale = self
@@ -656,7 +666,9 @@ impl DockPet {
             .map(|s| s.frame)
             .unwrap_or_default();
         self.guest = guest_for(mtm, &l, self.cell, screen);
-        self.player = Player::new(mirrored(&l));
+        // the same pet goes on with what it was doing (no new wake-up)
+        self.player.moved(mirrored(&l), now);
+        self.player.atlas_changed(&self.atlas, now);
         self.layout = l;
         self.set_hover_area();
         self.player.x = self.bounds().home;
@@ -695,7 +707,7 @@ impl DockPet {
             } => (l.zone.x, l.zone.max_y() - pos - l.pet.h / 2.0, Toward::Left),
             _ => (
                 l.zone.x + pos + l.pet.w / 2.0,
-                l.zone.max_y() + 2.0,
+                l.zone.max_y(), // the bubble keeps its 2-pixel gap itself
                 Toward::Up,
             ),
         }
@@ -748,6 +760,19 @@ impl DockPet {
     }
 
     /// Takes the pet away from the Dock (the controller moves it elsewhere).
+    /// The controller moves the pet to another place: this one's player goes along.
+    pub fn take_player(&mut self) -> Player {
+        std::mem::replace(&mut self.player, Player::new(false))
+    }
+
+    /// The pet from the previous place, here now: home, facing this place.
+    pub fn adopt(&mut self, mut p: Player, now: u64) {
+        p.moved(mirrored(&self.layout), now);
+        p.atlas_changed(&self.atlas, now);
+        self.player = p;
+        self.player.x = self.bounds().home;
+    }
+
     pub fn stop(&mut self) {
         self.panel.orderOut(None);
         if let Some(g) = &self.guest {

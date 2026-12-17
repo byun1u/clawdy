@@ -296,7 +296,9 @@ impl List {
             dot.setBackgroundColor(Some(&rgb(c).CGColor()));
             content.addSublayer(&dot);
             let left = TEXT_X;
-            let right_w = 100.0;
+            // as wide as the text, the title gets the rest, never less than half the row (as on
+            // Windows)
+            let right_w = text_width(&waited[i], 11.0).min((WIDTH - left - MARGIN) / 2.0);
             text(
                 &waited[i],
                 11.0,
@@ -334,8 +336,9 @@ impl List {
         let (mut x, mut y) = match toward {
             Toward::Down => (ax - WIDTH / 2.0, ay - h - 4.0),
             Toward::Up => (ax - WIDTH / 2.0, ay + 4.0),
-            Toward::Right => (ax + 4.0, ay - h / 2.0),
-            Toward::Left => (ax - WIDTH - 4.0, ay - h / 2.0),
+            // beside a side Dock it hangs above the pet, its bottom a little below it (Windows)
+            Toward::Right => (ax + 4.0, ay - 16.0),
+            Toward::Left => (ax - WIDTH - 4.0, ay - 16.0),
         };
         if let Some(s) = NSScreen::mainScreen(mtm) {
             let f = s.visibleFrame();
@@ -370,4 +373,17 @@ fn highlight(dark: bool) -> Retained<NSColor> {
     } else {
         NSColor::colorWithSRGBRed_green_blue_alpha(0.0, 0.0, 0.0, 0.08)
     }
+}
+
+/// The width of a line in the system font (regular), rounded up.
+fn text_width(s: &str, size: f64) -> f64 {
+    let l = CATextLayer::new();
+    let font = NSFont::systemFontOfSize_weight(size, unsafe { NSFontWeightRegular });
+    let font: &CFType = unsafe { &*(&*font as *const NSFont).cast() };
+    unsafe {
+        l.setFont(Some(font));
+        l.setString(Some(&NSString::from_str(s)));
+    }
+    l.setFontSize(size);
+    l.preferredFrameSize().width.ceil()
 }

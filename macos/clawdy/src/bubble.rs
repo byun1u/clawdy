@@ -1,5 +1,5 @@
-//! The speech bubble next to the pet (PROTOCOL §5.3, docs/macos.md §1): a small click-through
-//! panel with a rounded body and a tail pointing at the pet, away from its bar: below the menu
+//! The speech bubble next to the pet (PROTOCOL §5.3, docs/macos.md §1): a small panel (a click
+//! on it opens the list) with a rounded body and a tail pointing at the pet, away from its bar: below the menu
 //! bar, above a bottom Dock, beside a side Dock. System light/dark colours, the same sizes as the
 //! Windows bubble (13 pt semibold, padding 12 × 7, tail 6, radius 7). Shown for 8 s by the app.
 
@@ -39,7 +39,10 @@ pub struct Bubble {
     panel: Retained<NSPanel>,
     shape: Retained<CAShapeLayer>,
     text: Retained<CATextLayer>,
-    shown: Option<(String, Toward)>,
+    /// What is drawn: the text, the side, dark.
+    shown: Option<(String, Toward, bool)>,
+    /// Device pixels per point of the display it is on.
+    scale: CGFloat,
     size: (CGFloat, CGFloat),
 }
 
@@ -60,8 +63,9 @@ impl Bubble {
         unsafe { panel.setReleasedWhenClosed(false) };
         panel.setOpaque(false);
         panel.setBackgroundColor(Some(&NSColor::clearColor()));
-        panel.setHasShadow(true);
-        panel.setIgnoresMouseEvents(true);
+        panel.setHasShadow(false); // flat, as on Windows
+        // a click on it opens the list (as on Windows)
+        panel.setIgnoresMouseEvents(false);
         panel.setLevel(LEVEL);
         panel.setCollectionBehavior(
             NSWindowCollectionBehavior::CanJoinAllSpaces
@@ -89,6 +93,7 @@ impl Bubble {
             shape,
             text,
             shown: None,
+            scale: 2.0,
             size: (0.0, 0.0),
         }
     }
@@ -96,12 +101,26 @@ impl Bubble {
     /// Shows `text` with the tail's tip at `anchor` (screen points), lying `toward` from it.
     /// Called again each tick while shown: redrawn only when the text or the side changes.
     pub fn show(&mut self, mtm: MainThreadMarker, text: &str, anchor: (f64, f64), toward: Toward) {
-        if self.shown.as_ref() != Some(&(text.to_owned(), toward)) {
-            self.draw(mtm, text, toward);
-            self.shown = Some((text.to_owned(), toward));
+        let dark = NSApplication::sharedApplication(mtm)
+            .effectiveAppearance()
+            .name()
+            .to_string()
+            .contains("Dark");
+        // redrawn for a new text, side or light/dark look (as Windows redraws on a theme switch)
+        let key = (text.to_owned(), toward, dark);
+        if self.shown.as_ref() != Some(&key) {
+            self.draw(mtm, text, toward, dark);
+            self.shown = Some(key);
         }
         let (w, h) = self.size;
-        let (ax, ay) = anchor;
+        // the tail's tip 2 device pixels off the bar, as on Windows
+        let gap = 2.0 / self.scale;
+        let (ax, ay) = match toward {
+            Toward::Down => (anchor.0, anchor.1 - gap),
+            Toward::Up => (anchor.0, anchor.1 + gap),
+            Toward::Right => (anchor.0 + gap, anchor.1),
+            Toward::Left => (anchor.0 - gap, anchor.1),
+        };
         let (mut x, mut y) = match toward {
             Toward::Down => (ax - w / 2.0, ay - h),
             Toward::Up => (ax - w / 2.0, ay),
@@ -121,29 +140,30 @@ impl Bubble {
         self.panel.orderFrontRegardless();
     }
 
+    /// The bubble's window (its clicks open the list).
+    pub fn owns(&self, w: &objc2_app_kit::NSWindow) -> bool {
+        self.shown.is_some() && std::ptr::eq(w, &**self.panel as &objc2_app_kit::NSWindow)
+    }
+
     pub fn hide(&mut self) {
         if self.shown.take().is_some() {
             self.panel.orderOut(None);
         }
     }
 
-    fn draw(&mut self, mtm: MainThreadMarker, text: &str, toward: Toward) {
-        let dark = NSApplication::sharedApplication(mtm)
-            .effectiveAppearance()
-            .name()
-            .to_string()
-            .contains("Dark");
-        // the Windows bubble's colours
+    fn draw(&mut self, mtm: MainThreadMarker, text: &str, toward: Toward, dark: bool) {
+        // the Windows bubble's colours (gfx::theme: bg, fg, and `muted` for the border)
         let (bg, fg, border) = if dark {
-            (0x2B2B2B, 0xF2F2F2, 0x454545)
+            (0x2B2B2B, 0xF2F2F2, 0xA8A8A8)
         } else {
-            (0xF9F9F9, 0x1A1A1A, 0xD0D0D0)
+            (0xF9F9F9, 0x1A1A1A, 0x5F5F5F)
         };
         let scale = self
             .panel
             .screen()
             .or_else(|| NSScreen::mainScreen(mtm))
             .map_or(2.0, |s| s.backingScaleFactor());
+        self.scale = scale;
         self.text.setContentsScale(scale);
         self.text.setForegroundColor(Some(&rgb(fg).CGColor()));
         unsafe { self.text.setString(Some(&NSString::from_str(text))) };
@@ -162,33 +182,51 @@ impl Bubble {
             Toward::Left => (bw + TAIL, bh, at(0.0, 0.0, bw, bh)),
         };
         self.size = (w, h);
-        let tail = match toward {
-            Toward::Down => [(w / 2.0 - TAIL, bh), (w / 2.0, h), (w / 2.0 + TAIL, bh)],
-            Toward::Up => [
-                (w / 2.0 - TAIL, TAIL),
-                (w / 2.0, 0.0),
-                (w / 2.0 + TAIL, TAIL),
-            ],
-            Toward::Right => [
-                (TAIL, h / 2.0 - TAIL),
-                (0.0, h / 2.0),
-                (TAIL, h / 2.0 + TAIL),
-            ],
-            Toward::Left => [(bw, h / 2.0 - TAIL), (w, h / 2.0), (bw, h / 2.0 + TAIL)],
-        };
+        // One outline around the body and the tail (no line across the tail's base), one device
+        // pixel wide and just inside the shape, as on Windows.
+        let half = 0.5 / scale;
+        let (l, r) = (body.origin.x + half, body.origin.x + bw - half);
+        let (b, t_) = (body.origin.y + half, body.origin.y + bh - half);
+        let (cx, cy) = (body.origin.x + bw / 2.0, body.origin.y + bh / 2.0);
+        let rad = RADIUS - half;
         let path = CGMutablePath::new();
+        let p = Some(&*path);
+        let n = std::ptr::null();
         unsafe {
-            CGMutablePath::add_rounded_rect(Some(&path), std::ptr::null(), body, RADIUS, RADIUS);
-            CGMutablePath::move_to_point(Some(&path), std::ptr::null(), tail[0].0, tail[0].1);
-            CGMutablePath::add_line_to_point(Some(&path), std::ptr::null(), tail[1].0, tail[1].1);
-            CGMutablePath::add_line_to_point(Some(&path), std::ptr::null(), tail[2].0, tail[2].1);
+            CGMutablePath::move_to_point(p, n, l + rad, t_);
+            if toward == Toward::Down {
+                // the pet is above: the tail on the top edge
+                CGMutablePath::add_line_to_point(p, n, cx - TAIL, t_);
+                CGMutablePath::add_line_to_point(p, n, cx, h - half);
+                CGMutablePath::add_line_to_point(p, n, cx + TAIL, t_);
+            }
+            CGMutablePath::add_arc_to_point(p, n, r, t_, r, t_ - rad, rad);
+            if toward == Toward::Left {
+                CGMutablePath::add_line_to_point(p, n, r, cy + TAIL);
+                CGMutablePath::add_line_to_point(p, n, w - half, cy);
+                CGMutablePath::add_line_to_point(p, n, r, cy - TAIL);
+            }
+            CGMutablePath::add_arc_to_point(p, n, r, b, r - rad, b, rad);
+            if toward == Toward::Up {
+                CGMutablePath::add_line_to_point(p, n, cx + TAIL, b);
+                CGMutablePath::add_line_to_point(p, n, cx, half);
+                CGMutablePath::add_line_to_point(p, n, cx - TAIL, b);
+            }
+            CGMutablePath::add_arc_to_point(p, n, l, b, l, b + rad, rad);
+            if toward == Toward::Right {
+                CGMutablePath::add_line_to_point(p, n, l, cy - TAIL);
+                CGMutablePath::add_line_to_point(p, n, half, cy);
+                CGMutablePath::add_line_to_point(p, n, l, cy + TAIL);
+            }
+            CGMutablePath::add_arc_to_point(p, n, l, t_, l + rad, t_, rad);
         }
-        CGMutablePath::close_subpath(Some(&path));
+        CGMutablePath::close_subpath(p);
         let path: &CGPath = &path;
         self.shape.setPath(Some(path));
         self.shape.setFillColor(Some(&rgb(bg).CGColor()));
         self.shape.setStrokeColor(Some(&rgb(border).CGColor()));
-        self.shape.setLineWidth(1.0);
+        self.shape.setLineWidth(1.0 / scale);
+        self.shape.setContentsScale(scale);
         self.text.setFrame(at(
             body.origin.x + PAD_X,
             body.origin.y + PAD_Y - 1.0,

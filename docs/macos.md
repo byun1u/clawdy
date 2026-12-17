@@ -673,6 +673,26 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
       it still takes 16 pt and shifts the icons. The Dock follows the system theme. Checked:
       dark theme + Big Sur (dark bar), dark + Silver (light bar), light + Silver, back.
     - Checked on the M1: the menu on Liquid Glass, the New Year pet in the menu bar.
+    - Parity with Windows (2026-12-18, from a code audit of both apps):
+      - a restart of the place (theme, wallpaper, side, Dock size, fallback) keeps the same
+        pet (`core::anim::Player::moved`): it goes on with what it was doing, no new wake-up;
+        a new wallpaper restarts only the top bar (the Dock does not depend on it);
+      - side Dock: the pet faces the desktop (mirrored on a left Dock) and stands at the
+        bottom of its zone, as on a vertical Windows taskbar; the second pet follows the zone;
+      - snow: flakes stay put on the screen when the zone moves (no restart, no freeze while
+        the Dock is magnified), move by one device pixel like Windows, a new pattern each time;
+      - bubble: Windows colours (border `muted`), one outline around body and tail, no
+        shadow, the tail 2 device pixels off the bar, redrawn on a light/dark switch, hidden
+        while the list or the menu is open and back after, ends on time, a click opens the list;
+      - list: the duration column as wide as its text (at most half the row); beside a side
+        Dock it hangs above the pet like Windows;
+      - the menu's theme and language lists in the Windows order, "Check for updates";
+      - a locked screen pauses everything (`com.apple.screenIsLocked` / `…Unlocked`).
+      - Kept on purpose: knocks also from longer app menus, new status items and the magnified
+        Dock (the user asked for both sides); no Do Not Disturb check (no public API).
+      - Not done (small): a hand cursor over the pet and the bubble; clicks on the pet's frame
+        rectangle rather than its drawn pixels; Esc does not close the list (its panel never
+        becomes key).
 12. ✅ (partly) Claude Desktop AX experiment (§6): the tree opens with `AXManualAccessibility`,
     chat links give the chat id; the reply-in-progress markers still need a live check with the user.
 13. Sign, notarize, DMG, README/site GIFs and screenshots for macOS (README.md and README.uk.md

@@ -194,7 +194,7 @@ fn monitors() -> Vec<Retained<AnyObject>> {
 }
 
 /// A click: on the pet toggles the list; on a row brings that session forward; elsewhere closes
-/// the list. Right click: the menu comes with step 11.
+/// the list; on the bubble opens the list. Right click on the pet: the menu.
 fn on_click(e: &NSEvent, ours: bool) {
     let (Some(mtm), Some(app)) = (MainThreadMarker::new(), APP.with(|a| a.borrow().clone())) else {
         return;
@@ -218,6 +218,12 @@ fn on_click(e: &NSEvent, ours: bool) {
                 focus::focus(t);
             }
             a.list.close();
+            return;
+        }
+        // a click on the bubble opens the list (as on Windows)
+        if a.bubble.owns(w) && e.r#type() == NSEventType::LeftMouseDown {
+            a.menu.close();
+            a.open_list(mtm);
             return;
         }
         let on_pet = std::ptr::eq(w, &**a.hit as &objc2_app_kit::NSWindow)
@@ -280,6 +286,8 @@ struct App {
     /// Something changed: decide the place again (and restart it for new display geometry).
     dirty: Rc<Cell<bool>>,
     restart: Rc<Cell<bool>>,
+    /// The screen is locked: everything pauses (PROTOCOL §5.3, as on Windows).
+    locked: Rc<Cell<bool>>,
     _observers: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
     checked: u64,
     settings_read: u64,
@@ -344,7 +352,8 @@ pub fn run(mtm: MainThreadMarker, over: Overrides) -> bool {
     let host = start_host(mtm, want(mtm, choice), new_year);
     let dirty = Rc::new(Cell::new(false));
     let restart = Rc::new(Cell::new(false));
-    let observers = observe(dirty.clone(), restart.clone());
+    let locked = Rc::new(Cell::new(false));
+    let observers = observe(dirty.clone(), restart.clone(), locked.clone());
     let state = over.state.unwrap_or(0);
     let mut app = App {
         rx,
@@ -370,6 +379,7 @@ pub fn run(mtm: MainThreadMarker, over: Overrides) -> bool {
         over,
         dirty,
         restart,
+        locked,
         _observers: observers,
         checked: 0,
         settings_read: 0,
@@ -439,8 +449,29 @@ fn wallpaper(mtm: MainThreadMarker) -> Option<String> {
 fn observe(
     dirty: Rc<Cell<bool>>,
     restart: Rc<Cell<bool>>,
+    locked: Rc<Cell<bool>>,
 ) -> Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>> {
     let mut out = Vec::new();
+    // the screen locks and unlocks (distributed notifications the login window posts)
+    for (name, on) in [
+        ("com.apple.screenIsLocked", true),
+        ("com.apple.screenIsUnlocked", false),
+    ] {
+        let locked = locked.clone();
+        let block = RcBlock::new(move |_n: NonNull<NSNotification>| {
+            locked.set(on);
+            poke();
+        });
+        out.push(unsafe {
+            NSDistributedNotificationCenter::defaultCenter()
+                .addObserverForName_object_queue_usingBlock(
+                    Some(&NSString::from_str(name)),
+                    None,
+                    Some(&NSOperationQueue::mainQueue()),
+                    &block,
+                )
+        });
+    }
     let screen = restart.clone();
     let screen_block = RcBlock::new(move |_n: NonNull<NSNotification>| screen.set(true));
     out.push(unsafe {
@@ -606,8 +637,7 @@ impl App {
             Host::TopBar(t) => t.anchor(mtm),
             Host::Dock(d) => d.anchor(),
         };
-        self.bubble_text = None;
-        self.bubble.hide();
+        self.bubble.hide(); // back after the list closes if its time is not over (Windows)
         self.snooze_until = unix_ms() + SNOOZE_MS;
         let rows = self.rows();
         self.list.open(mtm, rows, (x, y, toward), &self.i18n);
@@ -762,8 +792,7 @@ impl App {
             Host::TopBar(t) => t.anchor(mtm),
             Host::Dock(d) => d.anchor(),
         };
-        self.bubble_text = None;
-        self.bubble.hide();
+        self.bubble.hide(); // back after the menu closes if its time is not over (Windows)
         let items = self.menu_items(mtm);
         self.menu.open(mtm, items, anchor);
     }
@@ -953,6 +982,12 @@ impl App {
     /// The bubble follows the pet while it shows.
     fn show_bubble(&mut self, mtm: MainThreadMarker) {
         match &self.bubble_text {
+            // hidden while the list or the menu is open, the text kept (as on Windows)
+            Some((_, until))
+                if unix_ms() < *until && (self.list.is_open() || self.menu.is_open()) =>
+            {
+                self.bubble.hide();
+            }
             Some((text, until)) if unix_ms() < *until => {
                 let (x, y, toward) = match &self.host {
                     Host::TopBar(t) => t.anchor(mtm),
@@ -995,11 +1030,23 @@ impl App {
             "move {:?} → {w:?} (restart {restart})",
             self.host.want()
         ));
-        match &mut self.host {
-            Host::TopBar(t) => t.stop(),
-            Host::Dock(d) => d.stop(),
-        }
+        // the same pet moves: it goes on with what it was doing (no new wake-up)
+        let player = match &mut self.host {
+            Host::TopBar(t) => {
+                t.stop();
+                t.take_player()
+            }
+            Host::Dock(d) => {
+                d.stop();
+                d.take_player()
+            }
+        };
         self.host = start_host(mtm, w, self.new_year);
+        let now = self.now();
+        match &mut self.host {
+            Host::TopBar(t) => t.adopt(player, now),
+            Host::Dock(d) => d.adopt(player, now),
+        }
     }
 }
 
@@ -1024,6 +1071,13 @@ fn wake(app: Rc<RefCell<App>>, mtm: MainThreadMarker) {
 }
 
 fn tick(a: &mut App, mtm: MainThreadMarker) -> u64 {
+    // a locked screen pauses everything (animation, reminders, bubbles); the unlock wakes it
+    if a.locked.get() {
+        a.bubble.hide();
+        a.list.close();
+        a.menu.close();
+        return 60_000;
+    }
     let now = a.now();
     a.drain();
     if a.demo() && now - a.state_since >= STATE_MS {
@@ -1045,7 +1099,10 @@ fn tick(a: &mut App, mtm: MainThreadMarker) -> u64 {
         let w = wallpaper(mtm);
         if w != a.wallpaper {
             a.wallpaper = w;
-            a.restart.set(true);
+            // the Dock's look follows the system theme, not the wallpaper
+            if matches!(a.host, Host::TopBar(_)) {
+                a.restart.set(true);
+            }
         }
         // the theme setting or the date (15 December, 16 January) changed the look
         let new_year = a.over.new_year || settings::new_year_now();
@@ -1095,5 +1152,15 @@ fn tick(a: &mut App, mtm: MainThreadMarker) -> u64 {
     } else {
         u64::MAX
     };
-    host_ms.min(state_ms).min(settings_ms).min(list_ms).max(1)
+    // the bubble goes away on time (ticks may be a second apart)
+    let bubble_ms = a
+        .bubble_text
+        .as_ref()
+        .map_or(u64::MAX, |(_, until)| until.saturating_sub(unix_ms()) + 1);
+    host_ms
+        .min(state_ms)
+        .min(settings_ms)
+        .min(list_ms)
+        .min(bubble_ms)
+        .max(1)
 }

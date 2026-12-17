@@ -651,10 +651,12 @@ fn dock(r: &Readings, side: Side) -> Result<Layout, Option<Why>> {
         return Err(Some(Why::NoRoom));
     };
     let (a, b) = range(side);
-    // home is next to the icons
+    // home: beside a bottom Dock next to the icons; beside a side Dock at the bottom of the
+    // zone, as on a vertical Windows taskbar (PROTOCOL §5.4; above the icons that is next to
+    // them, below them the screen's bottom)
     let home_along = match (side, vertical) {
-        (Side::Left, false) | (Side::Right, true) => b - pet_len,
-        (Side::Right, false) | (Side::Left, true) => a,
+        (Side::Left, false) => b - pet_len,
+        (Side::Right, false) | (_, true) => a,
     };
     let (zone, home) = match edge {
         DockEdge::Bottom => (
@@ -1143,10 +1145,10 @@ mod tests {
         // above the icons, below the menu bar; home next to the icons
         assert_eq!(l.zone, rect(0.0, 654.0, 60.0, 870.0 - 654.0));
         assert_eq!(l.home.1, 654.0);
-        // below: home just under the icons
+        // below: home at the bottom of the zone, as on a vertical Windows taskbar
         let l = layout(&r, choice(PlaceKind::Dock));
         assert_eq!(l.zone, rect(0.0, 0.0, 60.0, 196.0));
-        assert_eq!(l.home.1, 196.0 - l.pet.h);
+        assert_eq!(l.home.1, 0.0);
     }
 
     #[test]

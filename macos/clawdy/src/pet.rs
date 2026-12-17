@@ -181,6 +181,14 @@ impl GuestLayer {
         }
     }
 
+    /// The zone moved (the Dock got longer or shorter): its top in the guest panel's points.
+    pub fn set_zone_top(&mut self, zone_top: f64) {
+        if (zone_top - self.zone_top).abs() >= 0.5 {
+            self.zone_top = zone_top;
+            self.last = None; // place it again at the next frame
+        }
+    }
+
     /// Draws the guest when it changed; returns whether one is shown.
     pub fn render(&mut self, atlas: &Atlas, guest: Option<Guest>, mirror: bool) -> bool {
         let Some(g) = guest else {
@@ -261,7 +269,10 @@ impl StepSnow {
             scale,
             light,
             at: 0,
-            seed: 0x9E37_79B9,
+            // a different pattern each time (as on Windows, seeded from the clock)
+            seed: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0x9E37_79B9, |d| d.subsec_nanos() | 1),
         };
         s.fill();
         s.recolor(light);
@@ -294,17 +305,23 @@ impl StepSnow {
         }
     }
 
-    /// The area changed width (the free space, the Dock's side).
-    pub fn resize(&mut self, w: f64) {
-        if (w - self.w).abs() < 0.5 {
-            return;
-        }
+    /// The area moved and resized (the free space, the Dock's zone): the flakes stay where they
+    /// are on the screen, as on Windows. `dx`: how far the area's left edge moved left (the
+    /// flakes' x grows by it); `dy`: how far its top edge moved up (their y from the top grows).
+    pub fn moved(&mut self, dx: f64, dy: f64, w: f64, h: f64) {
         self.w = w;
+        self.h = h;
         self.fill();
         for i in 0..self.flakes.len() {
-            if self.flakes[i].0 >= w {
-                let r = self.rnd();
-                self.flakes[i].0 = r * w;
+            let (r1, r2) = (self.rnd(), self.rnd());
+            let f = &mut self.flakes[i];
+            f.0 += dx;
+            f.1 += dy;
+            if f.0 < 0.0 || f.0 >= w {
+                f.0 = r1 * w;
+            }
+            if f.1 < 0.0 || f.1 >= h {
+                f.1 = r2 * h;
             }
         }
         self.place();
@@ -347,9 +364,11 @@ impl StepSnow {
         CATransaction::begin();
         CATransaction::setDisableActions(true);
         for (x, y, _, l) in &self.flakes {
-            // y counts down from the top; snapped to the art grid like the pet
-            let px = (x / self.cell).floor() * self.cell;
-            let py = self.h - ((y / self.cell).floor() + size) * self.cell;
+            // y counts down from the top; on the device pixel grid, as on Windows (a flake
+            // moves a pixel at a time, half a cell at 2 px per cell)
+            let snap = |v: f64| (v * self.scale).floor() / self.scale;
+            let px = snap(*x);
+            let py = self.h - snap(*y) - size * self.cell;
             l.setPosition(CGPoint::new(px, py));
         }
         CATransaction::commit();
@@ -370,15 +389,17 @@ impl StepSnow {
         };
         self.at = now;
         let (w, h, cell) = (self.w, self.h, self.cell);
+        let pixel = 1.0 / self.scale;
         let mut respawned = false;
         for i in 0..self.flakes.len() {
             let (r1, r2, r3) = (self.rnd(), self.rnd(), self.rnd());
             let f = &mut self.flakes[i];
             f.1 += f.2 * dt * cell;
             if r1 < 0.04 {
-                f.0 = (f.0 + if r2 < 0.5 { -cell } else { cell }).clamp(0.0, (w - cell).max(0.0));
+                // a sideways drift of one device pixel, as on Windows
+                f.0 = (f.0 + if r2 < 0.5 { -pixel } else { pixel }).clamp(0.0, (w - cell).max(0.0));
             }
-            if f.1 >= h {
+            if f.1 >= h - pixel {
                 *f = (r2 * w, 0.0, 3.0 + r3 * 4.0, f.3.clone());
                 respawned = true;
             }
