@@ -9,6 +9,10 @@ use clawdy_core::fit::pet_size;
 
 /// Space kept between the pet and the status items, app menus or Dock icons.
 pub const GAP: f64 = 4.0;
+/// A bottom Dock's glass ends this far above the screen's bottom edge, whatever its size
+/// (measured on macOS 27: 11 px at scale 2 with tilesize 24, 40 and 64). The pet stands there,
+/// on the line where the Dock starts (the user's choice), sized from the icons' line.
+pub const DOCK_FLOOR: f64 = 5.5;
 /// Rule 9: a bar thicker than this is an odd reading.
 const MAX_BAR: f64 = 60.0;
 /// A Dock's thickness when only its preferences are known (auto-hidden): icons plus padding.
@@ -658,8 +662,11 @@ fn dock(r: &Readings, side: Side) -> Result<Layout, Option<Why>> {
                 w: b - a,
                 h: thickness,
             },
-            // feet on the icons' line, like in the menu bar
-            (home_along, f.y + ground - pet.below),
+            // feet where the Dock's glass ends at the bottom, on the pixel grid
+            (
+                home_along,
+                f.y + (DOCK_FLOOR * s.scale).round() / s.scale - pet.below,
+            ),
         ),
         DockEdge::Left | DockEdge::Right => {
             let x = if edge == DockEdge::Left {
@@ -1077,7 +1084,8 @@ mod tests {
             }
         );
         assert_eq!(l.zone, rect(944.0, 0.0, 496.0, 60.0));
-        assert_eq!(l.home, (944.0, 14.5)); // next to the icons, feet on their line
+        // next to the icons, the pet sized from their line, feet where the glass ends (5.5)
+        assert_eq!(l.home, (944.0, 4.0));
         let left = Choice {
             dock_side: Side::Left,
             ..choice(PlaceKind::Dock)

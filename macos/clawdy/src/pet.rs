@@ -11,7 +11,7 @@ use objc2::runtime::AnyObject;
 use objc2_core_foundation::{CFData, CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
     CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage, CGImageAlphaInfo,
-    CGImageByteOrderInfo,
+    CGImageByteOrderInfo, kCGColorSpaceSRGB,
 };
 use objc2_quartz_core::{CALayer, CATransaction, kCAFilterNearest};
 
@@ -127,7 +127,8 @@ fn image(buf: &[u32], w: usize, h: usize) -> Option<CFRetained<CGImage>> {
     let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), buf.len() * 4) };
     let data = CFData::from_bytes(bytes);
     let provider = CGDataProvider::with_cf_data(Some(&data))?;
-    let space = CGColorSpace::new_device_rgb()?;
+    // sRGB like on Windows: device RGB showed every colour paler (#D87850 → #D6906B, measured)
+    let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB }))?;
     let info = CGBitmapInfo(
         CGImageAlphaInfo::PremultipliedFirst.0 | CGImageByteOrderInfo::Order32Little.0,
     );

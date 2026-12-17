@@ -624,6 +624,13 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
       click-through panel advances only where something nearby is redrawn (snow showed only
       around the walking pet), in a status item never, and outside its layer's bounds it draws
       nothing.
+    - Bottom Dock: the pet is sized from the icons' line (unchanged, the user likes the size)
+      but stands lower, its feet where the Dock's glass ends: 5.5 pt above the screen's bottom
+      edge at every Dock size (measured: 11 px at scale 2 with tilesize 24, 40 and 64;
+      `DOCK_FLOOR`).
+    - Frame images are tagged sRGB (the atlas colours are sRGB, as on Windows), not device RGB.
+      Note for measuring: reading a Display P3 screenshot with `colorAt` and converting to sRGB
+      gives wrong values (a reference #D87850 panel reads #D6906B); compare against a reference.
     - Light or dark bar: on macOS 26+ the bar is see-through and takes its look from the
       wallpaper. A new status item button reports the light look for one run-loop turn, the
       bar's own 0.04 s later, so the top bar follows the button's look at every step (pet
