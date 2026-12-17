@@ -602,8 +602,17 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
       says why, and can still be chosen: Clawdy goes there when it returns), the side (notch
       ears, left/right or above/below the Dock; sides without room greyed), pet theme, language
       (Automatic / Українська / English), then start at login (`SMAppService`), Allow
-      Accessibility… (while not granted), Copy diagnostics (`--print-screen` to the pasteboard,
-      then a bubble), Quit. Changes apply at once and are saved.
+      Accessibility… (while not granted), Quit. Changes apply at once and are saved.
+    - Grouped like a macOS menu (the user asked for it short and tidy): three rows — where Clawdy
+      lives, pet theme, language — each with its current value and a submenu opening at the side
+      on hover (places with the side below a separator), then start at login, Accessibility
+      (while needed) and Quit between thin separators. No "copy diagnostics" item:
+      `--print-screen` gives the same report.
+    - Status item: its button is 22 pt in a 30 pt bar and clips; the button layer no longer clips
+      (the beanie fits). Render-server particles never show in a status item, so there the snow
+      is stepped by the app every 60 ms (`StepSnow`, the Windows way); the panel and the Dock
+      keep the GPU snow. New Year in the menu bar: 2 rows may be cut (the pompom is row 2), the
+      pet stands 1 pt lower to keep its size.
     - Checked on the M1: the menu on Liquid Glass, the New Year pet in the menu bar.
 12. Claude Desktop AX experiment (§6).
 13. Sign, notarize, DMG, README/site GIFs and screenshots for macOS (README.md and README.uk.md

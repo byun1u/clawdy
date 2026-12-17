@@ -37,7 +37,7 @@ use crate::ax;
 use crate::bubble::Toward;
 use crate::l10n;
 use crate::menubar::{Bar, Watch};
-use crate::pet::{PetLayer, snow};
+use crate::pet::{PetLayer, StepSnow, orient_snow, snow};
 use crate::placement::{GAP, Pet};
 use crate::screens;
 
@@ -81,6 +81,8 @@ pub struct TopBar {
     watch: Watch,
     /// New Year: snow over the pet (PROTOCOL §5.5), in the bar's light or dark style.
     new_year: bool,
+    /// The status item's snow, stepped by the app.
+    item_snow: Option<StepSnow>,
     light: bool,
 }
 
@@ -91,7 +93,11 @@ pub fn start(mtm: MainThreadMarker, new_year: bool) -> TopBar {
     let (scale, menu_h, top) = main.as_ref().map_or((2.0, 24.0, 900.0), |s| {
         (s.scale, s.menu_bar_h, s.frame.max_y())
     });
-    let size = Pet::menu_bar(menu_h.max(22.0), scale);
+    let size = if new_year {
+        Pet::menu_bar_new_year(menu_h.max(22.0), scale)
+    } else {
+        Pet::menu_bar(menu_h.max(22.0), scale)
+    };
     let cell = size.px as f64 / scale;
     let home_len = (size.w + GAP).ceil();
 
@@ -107,9 +113,16 @@ pub fn start(mtm: MainThreadMarker, new_year: bool) -> TopBar {
     };
     let atlas = Atlas::load_for(new_year, size.compact, !dark);
     let pet = item_pet(&host, cell, size.bottom_in(bar_h));
-    let screen_w = main.as_ref().map_or(1440.0, |s| s.frame.w);
+    let mut item_snow = None;
     if new_year && let Host::Item { root, .. } = &host {
-        root.addSublayer(&snow(screen_w, bar_h, cell, scale, !dark));
+        // stepped by the app: render-server particles never show in a status item
+        let area = CALayer::new();
+        area.setFrame(CGRect::new(
+            CGPoint::new(0.0, -(menu_h - bar_h) / 2.0),
+            CGSize::new(home_len, menu_h),
+        ));
+        root.addSublayer(&area);
+        item_snow = Some(StepSnow::new(&area, home_len, menu_h, cell, scale, !dark));
     }
 
     // Accessibility: read the bar with it when granted; ask once otherwise (§1.2). An
@@ -137,6 +150,7 @@ pub fn start(mtm: MainThreadMarker, new_year: bool) -> TopBar {
         len: home_len,
         watch: bar.as_ref().map(Bar::watch).unwrap_or_default(),
         new_year,
+        item_snow,
         light: !dark,
         bar,
     };
@@ -187,6 +201,10 @@ fn make_item(mtm: MainThreadMarker, len: f64) -> (Host, f64) {
     }) {
         // undo the button's flip, so frames count from the bottom left as everywhere else
         root.setGeometryFlipped(layer.contentsAreFlipped());
+        // The button is 22 pt (NSStatusBar.thickness) in a 30 pt bar: draw past its bounds, or
+        // the beanie's top and the snow are cut at the button's edge.
+        layer.setMasksToBounds(false);
+        root.setMasksToBounds(false);
         root.setFrame(layer.bounds());
         layer.addSublayer(&root);
         bar_h = layer.bounds().size.height;
@@ -305,6 +323,7 @@ impl TopBar {
             "panel {left}..{right}, edges {:?}",
             self.bar.as_ref().map(Bar::get)
         ));
+        self.item_snow = None;
         if let Host::Item { item, .. } = &self.host {
             NSStatusBar::systemStatusBar().removeStatusItem(item);
             // the other items move right into its place: read their edge again
@@ -320,7 +339,9 @@ impl TopBar {
         if let Some(layer) = panel.contentView().and_then(|v| v.layer()) {
             if self.new_year {
                 let w = right - left + 2_000.0; // wider than any free space it may grow to
-                layer.addSublayer(&snow(w, self.strip_h, self.cell, self.scale, self.light));
+                let flakes = snow(w, self.strip_h, self.cell, self.scale, self.light);
+                layer.addSublayer(&flakes);
+                orient_snow(&flakes, self.cell);
             }
             layer.addSublayer(&pet.layer);
         }
@@ -496,8 +517,10 @@ fn tick(t: &mut TopBar, mtm: MainThreadMarker, now: u64, base: Base) -> u64 {
         }
     }
     t.pet.render(&t.atlas, &t.player);
+    let snow_ms = t.item_snow.as_mut().map_or(u64::MAX, |s| s.step(now));
     t.player
         .next_due(&t.atlas)
         .saturating_sub(now)
+        .min(snow_ms)
         .clamp(1, 1_000)
 }

@@ -204,23 +204,36 @@ impl Pet {
         Pet::on_ground(bar_h - menu_ground(bar_h), scale, 1.0)
     }
 
+    /// The New Year pet in the menu bar: its pompom starts at row 2, so only 2 rows may be cut
+    /// above the head; to keep the size it may stand up to 1 pt below the icons' line.
+    pub fn menu_bar_new_year(bar_h: f64, scale: f64) -> Pet {
+        Pet::sized(bar_h - menu_ground(bar_h), scale, 1.0, 2, 1.0)
+    }
+
     /// Feet on a ground line with `band` points above it: the biggest pet whose body fits (up
     /// to `CUT_ROWS` cut above the head), at most `max_pt` points per cell.
     pub fn on_ground(band: f64, scale: f64, max_pt: f64) -> Pet {
+        Pet::sized(band, scale, max_pt, CUT_ROWS, 0.0)
+    }
+
+    /// `on_ground` with `cut` rows allowed above the head, and up to `slack` points of standing
+    /// lower than the ground line to keep a size.
+    fn sized(band: f64, scale: f64, max_pt: f64, cut: i32, slack: f64) -> Pet {
         let band_pt = band;
         let band = (band * scale).round() as i32;
         let cap = (max_pt * scale).round().max(1.0) as i32;
         for px in (1..=cap).rev() {
             for compact in [false, true] {
                 let (cw, ch) = if compact { COMPACT } else { FULL };
-                let need = (ch - CUT_ROWS - rows_below_feet(compact)) * px;
-                if need <= band {
+                let need = (ch - cut - rows_below_feet(compact)) * px;
+                let lower = (need - band).max(0) as f64 / scale;
+                if lower <= slack {
                     return Pet {
                         compact,
                         px,
                         w: (cw * px) as f64 / scale,
                         h: (ch * px) as f64 / scale,
-                        below: (rows_below_feet(compact) * px) as f64 / scale,
+                        below: (rows_below_feet(compact) * px) as f64 / scale + lower,
                         room: widest(compact, px, scale),
                     };
                 }
@@ -840,6 +853,16 @@ mod tests {
         // non-Retina external display, 24 px bar: the smallest pet, never nothing
         let p = external().screen().top_bar_pet();
         assert_eq!((p.compact, p.px), (true, 1));
+    }
+
+    #[test]
+    fn the_new_year_pompom_stays_in_the_bar() {
+        // 30 pt bar: 2 rows cut instead of 3, so the same pet stands 1 pt lower
+        let p = Pet::menu_bar_new_year(30.0, 2.0);
+        assert_eq!((p.compact, p.px, p.below), (true, 2, 2.0));
+        assert_eq!(p.bottom_in(30.0), 4.0);
+        // the frame's top: 4 + 28 = 32, 2 pt (2 rows) over the bar: rows 0-1, the pompom is row 2
+        assert_eq!(p.bottom_in(30.0) + p.h, 32.0);
     }
 
     #[test]

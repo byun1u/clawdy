@@ -237,7 +237,12 @@ pub fn snow(w: f64, h: f64, cell: f64, scale: f64, light: bool) -> Retained<CAEm
         (&[0xF2F2F2], 1.0)
     };
     let speed = 5.0 * cell; // 3–7 cells a second
-    let in_view = (w * scale / 45.0).max(1.0);
+    // CLAWDY_SNOW_DEBUG=<n>: n times as dense, to see it on a screenshot
+    let dense: f64 = std::env::var("CLAWDY_SNOW_DEBUG")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1.0);
+    let in_view = (w * scale / 45.0).max(1.0) * dense;
     let cells: Vec<Retained<CAEmitterCell>> = colors
         .iter()
         .filter_map(|&c| {
@@ -263,4 +268,114 @@ pub fn snow(w: f64, h: f64, cell: f64, scale: f64, light: bool) -> Retained<CAEm
         .collect();
     emitter.setEmitterCells(Some(&NSArray::from_retained_slice(&cells)));
     emitter
+}
+
+/// Call after the snow layer is in its parent: under a flipped parent (the status item's
+/// button) the flakes must start at the other edge and fall the other way to fall down.
+pub fn orient_snow(emitter: &CAEmitterLayer, cell: f64) {
+    if emitter.contentsAreFlipped() {
+        let w = emitter.frame().size.width;
+        emitter.setEmitterPosition(CGPoint::new(w / 2.0, -cell));
+        if let Some(cells) = emitter.emitterCells() {
+            for c in cells.iter() {
+                c.setEmissionLongitude(std::f64::consts::FRAC_PI_2);
+            }
+        }
+    }
+}
+
+/// Snow moved by the app (the Windows way), for the status item: macOS draws a status item's
+/// button apart from the app, and particles the render server animates (`snow`) never show
+/// there. Flakes step every 60 ms (only while the New Year look is on, in this place).
+pub struct StepSnow {
+    flakes: Vec<(f64, f64, f64, Retained<CALayer>)>,
+    w: f64,
+    h: f64,
+    cell: f64,
+    at: u64,
+    seed: u32,
+}
+
+impl StepSnow {
+    /// `w` × `h` points in `parent` (bottom-left origin), flakes of `size` cells.
+    pub fn new(parent: &CALayer, w: f64, h: f64, cell: f64, scale: f64, light: bool) -> StepSnow {
+        let (colors, size): (&[u32], f64) = if light {
+            (&[0x6F87A8, 0x4F6A8F], 2.0)
+        } else {
+            (&[0xF2F2F2], 1.0)
+        };
+        let count = ((w * scale / 45.0) as usize).clamp(2, 14);
+        let mut s = StepSnow {
+            flakes: Vec::new(),
+            w,
+            h,
+            cell,
+            at: 0,
+            seed: 0x9E37_79B9,
+        };
+        for i in 0..count {
+            let l = CALayer::new();
+            let c = colors[i % colors.len()];
+            let f = |b: u32| ((c >> b) & 0xFF) as f64 / 255.0;
+            let color =
+                objc2_app_kit::NSColor::colorWithSRGBRed_green_blue_alpha(f(16), f(8), f(0), 1.0);
+            l.setBackgroundColor(Some(&color.CGColor()));
+            l.setFrame(CGRect::new(
+                CGPoint::new(0.0, 0.0),
+                CGSize::new(size * cell, size * cell),
+            ));
+            parent.addSublayer(&l);
+            let (x, y, v) = (s.rnd() * w, s.rnd() * h, 3.0 + s.rnd() * 4.0);
+            s.flakes.push((x, y, v, l));
+        }
+        s.place();
+        s
+    }
+
+    fn rnd(&mut self) -> f64 {
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 17;
+        self.seed ^= self.seed << 5;
+        (self.seed % 10_000) as f64 / 10_000.0
+    }
+
+    fn place(&self) {
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        for (x, y, _, l) in &self.flakes {
+            // y counts down from the top; snapped to the art grid like the pet
+            let px = (x / self.cell).floor() * self.cell;
+            let py = self.h - ((y / self.cell).floor() + 1.0) * self.cell;
+            l.setPosition(CGPoint::new(px + self.cell / 2.0, py + self.cell / 2.0));
+        }
+        CATransaction::commit();
+    }
+
+    /// Moves the flakes; returns ms until the next step.
+    pub fn step(&mut self, now: u64) -> u64 {
+        if self.at != 0 && now < self.at + 60 {
+            return self.at + 60 - now;
+        }
+        let dt = if self.at == 0 {
+            0.0
+        } else {
+            (now - self.at) as f64 / 1000.0
+        };
+        self.at = now;
+        let (w, h, cell) = (self.w, self.h, self.cell);
+        for i in 0..self.flakes.len() {
+            let (r1, r2) = (self.rnd(), self.rnd());
+            let f = &mut self.flakes[i];
+            f.1 += f.2 * dt * cell;
+            if r1 < 0.04 {
+                f.0 = (f.0 + if r2 < 0.5 { -cell } else { cell }).clamp(0.0, w - cell);
+            }
+            if f.1 >= h {
+                f.1 = 0.0;
+                f.0 = r2 * w;
+            }
+        }
+        self.place();
+        60
+    }
 }

@@ -68,8 +68,7 @@ use crate::screens;
 use crate::settings;
 use crate::topbar::{self, TopBar};
 use clawdy_core::i18n::Language;
-use objc2_app_kit::{NSApplication, NSPasteboard, NSPasteboardTypeString};
-use objc2_foundation::NSString;
+use objc2_app_kit::NSApplication;
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
 
 /// Check the place again at least this often (ms).
@@ -550,12 +549,22 @@ impl App {
         self.list.open(mtm, rows, (x, y, toward), &self.i18n);
     }
 
-    /// The menu's entries now: offered places (greyed with the reason when not available now),
-    /// the side for the chosen place, theme, language, then the app's own items.
+    /// The menu: three groups (where Clawdy lives with its side, theme, language), each a row
+    /// with the current value and a submenu; then start at login, Accessibility (while not
+    /// granted) and quit.
     fn menu_items(&self, mtm: MainThreadMarker) -> Vec<Item> {
         let t = &self.i18n;
         let r = screens::dock_readings(mtm);
-        let mut items = vec![Item::Header(t.t("settings.placement"))];
+        let place_label = |p: PlaceKind| {
+            t.t(match p {
+                PlaceKind::Notch => "settings.placement.notch",
+                PlaceKind::TopBar => "settings.placement.menubar",
+                PlaceKind::Dock => "settings.placement.dock",
+            })
+        };
+        // where Clawdy lives: the offered places (one not available now says why; it can still be
+        // chosen, Clawdy goes there when it returns), then the side for the chosen place
+        let mut places = Vec::new();
         for p in placement::offered(&r.screens) {
             let l = placement::layout(
                 &r,
@@ -570,26 +579,17 @@ impl App {
                     | (PlaceKind::Notch, Placed::Notch { .. })
                     | (PlaceKind::TopBar, _)
             );
-            let note = (!here).then(|| {
-                t.t(match l.fallback {
-                    Some(Why::NoRoom) => "settings.why.no_room",
-                    Some(Why::EarsTaken) => "settings.why.ears",
-                    _ => "settings.why.unavailable",
-                })
-            });
-            let label = t.t(match p {
-                PlaceKind::Notch => "settings.placement.notch",
-                PlaceKind::TopBar => "settings.placement.menubar",
-                PlaceKind::Dock => "settings.placement.dock",
-            });
-            items.push(Item::Entry {
-                label,
-                note,
-                checked: self.choice.place == p,
-                // a greyed place can still be chosen: Clawdy goes there when it is back (§1)
-                enabled: true,
-                action: Action::Place(p),
-            });
+            let mut e = Item::entry(place_label(p), self.choice.place == p, Action::Place(p));
+            if let Item::Entry { note, .. } = &mut e {
+                *note = (!here).then(|| {
+                    t.t(match l.fallback {
+                        Some(Why::NoRoom) => "settings.why.no_room",
+                        Some(Why::EarsTaken) => "settings.why.ears",
+                        _ => "settings.why.unavailable",
+                    })
+                });
+            }
+            places.push(e);
         }
         let side_keys = match self.choice.place {
             PlaceKind::Notch => Some(("settings.side.notch_left", "settings.side.notch_right")),
@@ -600,7 +600,7 @@ impl App {
             PlaceKind::TopBar => None,
         };
         if let Some((left, right)) = side_keys {
-            items.push(Item::Header(t.t("menu.position")));
+            places.push(Item::Separator);
             let current = match self.choice.place {
                 PlaceKind::Notch => self.choice.notch_side,
                 _ => self.choice.dock_side,
@@ -608,77 +608,66 @@ impl App {
             let room = placement::dock_sides(&r);
             for (side, key) in [(Side::Left, left), (Side::Right, right)] {
                 let ok = self.choice.place != PlaceKind::Dock || room.contains(&side);
-                items.push(Item::Entry {
-                    label: t.t(key),
-                    note: (!ok).then(|| t.t("settings.why.no_room")),
-                    checked: current == side,
-                    enabled: ok,
-                    action: Action::Side(side),
-                });
+                let mut e = Item::entry(t.t(key), current == side, Action::Side(side));
+                if let Item::Entry { note, enabled, .. } = &mut e {
+                    *enabled = ok;
+                    *note = (!ok).then(|| t.t("settings.why.no_room"));
+                }
+                places.push(e);
             }
         }
-        items.push(Item::Header(t.t("menu.theme")));
         let theme = settings::theme();
-        for (th, key) in [
+        let themes = [
             (settings::Theme::Auto, "settings.theme.auto"),
             (settings::Theme::Default, "settings.theme.default"),
             (settings::Theme::NewYear, "settings.theme.newyear"),
-        ] {
-            items.push(Item::Entry {
-                label: t.t(key),
-                note: None,
-                checked: theme == th,
-                enabled: true,
-                action: Action::Theme(th),
-            });
-        }
-        items.push(Item::Header(t.t("settings.language")));
+        ];
         let lang = settings::language();
-        for (l, key) in [
+        let langs = [
             (Language::Auto, "settings.language.auto"),
             (Language::Uk, "settings.language.uk"),
             (Language::En, "settings.language.en"),
-        ] {
-            items.push(Item::Entry {
-                label: t.t(key),
-                note: None,
-                checked: lang == l,
-                enabled: true,
-                action: Action::Language(l),
-            });
-        }
-        items.push(Item::Header(String::new()));
+        ];
+        let value = |key: &str| t.t(key);
+        let mut items = vec![
+            Item::group(
+                t.t("settings.placement"),
+                place_label(self.choice.place),
+                places,
+            ),
+            Item::group(
+                t.t("menu.theme"),
+                value(themes.iter().find(|x| x.0 == theme).map_or("", |x| x.1)),
+                themes
+                    .iter()
+                    .map(|&(th, k)| Item::entry(t.t(k), th == theme, Action::Theme(th)))
+                    .collect(),
+            ),
+            Item::group(
+                t.t("settings.language"),
+                value(langs.iter().find(|x| x.0 == lang).map_or("", |x| x.1)),
+                langs
+                    .iter()
+                    .map(|&(l, k)| Item::entry(t.t(k), l == lang, Action::Language(l)))
+                    .collect(),
+            ),
+            Item::Separator,
+        ];
         let login = unsafe { SMAppService::mainAppService().status() };
-        items.push(Item::Entry {
-            label: t.t("settings.autostart"),
-            note: None,
-            checked: login == SMAppServiceStatus::Enabled,
-            enabled: true,
-            action: Action::Autostart,
-        });
+        items.push(Item::entry(
+            t.t("settings.autostart"),
+            login == SMAppServiceStatus::Enabled,
+            Action::Autostart,
+        ));
         if !ax::trusted() {
-            items.push(Item::Entry {
-                label: t.t("menu.accessibility"),
-                note: None,
-                checked: false,
-                enabled: true,
-                action: Action::Accessibility,
-            });
+            items.push(Item::entry(
+                t.t("menu.accessibility"),
+                false,
+                Action::Accessibility,
+            ));
         }
-        items.push(Item::Entry {
-            label: t.t("menu.diagnostics"),
-            note: None,
-            checked: false,
-            enabled: true,
-            action: Action::Diagnostics,
-        });
-        items.push(Item::Entry {
-            label: t.t("menu.quit"),
-            note: None,
-            checked: false,
-            enabled: true,
-            action: Action::Quit,
-        });
+        items.push(Item::Separator);
+        items.push(Item::entry(t.t("menu.quit"), false, Action::Quit));
         items
     }
 
@@ -735,16 +724,6 @@ impl App {
             }
             Action::Accessibility => {
                 std::thread::spawn(ax::open_settings);
-            }
-            Action::Diagnostics => {
-                let report = screens::report(mtm);
-                let pb = NSPasteboard::generalPasteboard();
-                pb.clearContents();
-                pb.setString_forType(&NSString::from_str(&report), unsafe {
-                    NSPasteboardTypeString
-                });
-                let text = self.i18n.t("menu.diagnostics.copied");
-                self.say(text);
             }
             Action::Quit => {
                 hooks::close();

@@ -54,8 +54,6 @@
   "settings.side.notch_left": "Ліворуч від чубчика",
   "settings.side.notch_right": "Праворуч від чубчика",
   "menu.accessibility": "Дозволити Accessibility…",
-  "menu.diagnostics": "Скопіювати діагностику",
-  "menu.diagnostics.copied": "Діагностику скопійовано",
   "settings.why.unavailable": "зараз недоступно",
   "settings.why.no_room": "немає місця для всіх анімацій",
   "settings.why.ears": "немає місця біля чубчика"

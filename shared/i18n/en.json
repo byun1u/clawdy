@@ -54,8 +54,6 @@
   "settings.side.notch_left": "Left of the notch",
   "settings.side.notch_right": "Right of the notch",
   "menu.accessibility": "Allow Accessibility…",
-  "menu.diagnostics": "Copy diagnostics",
-  "menu.diagnostics.copied": "Diagnostics copied",
   "settings.why.unavailable": "not available now",
   "settings.why.no_room": "no room for every animation",
   "settings.why.ears": "no room next to the notch"

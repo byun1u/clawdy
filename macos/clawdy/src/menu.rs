@@ -1,7 +1,8 @@
-//! The right-click menu (docs/macos.md §1 "Menu"): our own panel like the list, not `NSMenu`,
-//! in the system light/dark theme. Sections: where Clawdy lives (the places this Mac offers; one
-//! not available now is greyed with the reason), the side for that place, the pet theme, the
-//! language; then start at login, Accessibility (while not granted), copy diagnostics, quit.
+//! The right-click menu (docs/macos.md §1 "Menu"): our own panel on the system glass, grouped
+//! like a macOS menu. Short at the top level: where Clawdy lives, pet theme and language each a
+//! row with its current value and a submenu opening at the side on hover (a place not available
+//! now says why; sides without room are greyed); then start at login, Accessibility (while not
+//! granted) and quit, between thin separators.
 
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
@@ -12,7 +13,9 @@ use objc2_app_kit::{
 };
 use objc2_core_foundation::{CFType, CGFloat, CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
-use objc2_quartz_core::{CALayer, CATextLayer, kCAAlignmentLeft, kCATruncationEnd};
+use objc2_quartz_core::{
+    CALayer, CATextLayer, kCAAlignmentLeft, kCAAlignmentRight, kCATruncationEnd,
+};
 
 use clawdy_core::i18n::Language;
 
@@ -22,7 +25,6 @@ use crate::settings::Theme;
 
 const WIDTH: CGFloat = 280.0;
 const ROW: CGFloat = 26.0;
-const HEADER: CGFloat = 24.0;
 const MARGIN: CGFloat = 12.0;
 const PAD: CGFloat = 6.0;
 const RADIUS: CGFloat = 10.0;
@@ -36,21 +38,49 @@ pub enum Action {
     Language(Language),
     Autostart,
     Accessibility,
-    Diagnostics,
     Quit,
 }
 
 #[derive(Clone, Debug)]
 pub enum Item {
-    Header(String),
+    Separator,
     Entry {
         label: String,
+        /// The current value, grey on the right (rows with a submenu).
+        value: Option<String>,
         /// Why it is greyed out, shown after the label.
         note: Option<String>,
         checked: bool,
         enabled: bool,
-        action: Action,
+        action: Option<Action>,
+        submenu: Option<Vec<Item>>,
     },
+}
+
+impl Item {
+    pub fn entry(label: String, checked: bool, action: Action) -> Item {
+        Item::Entry {
+            label,
+            value: None,
+            note: None,
+            checked,
+            enabled: true,
+            action: Some(action),
+            submenu: None,
+        }
+    }
+
+    pub fn group(label: String, value: String, submenu: Vec<Item>) -> Item {
+        Item::Entry {
+            label,
+            value: Some(value),
+            note: None,
+            checked: false,
+            enabled: true,
+            action: None,
+            submenu: Some(submenu),
+        }
+    }
 }
 
 fn rgb(c: u32) -> Retained<NSColor> {
@@ -62,9 +92,11 @@ fn rect(x: f64, y: f64, w: f64, h: f64) -> CGRect {
     CGRect::new(CGPoint::new(x, y), CGSize::new(w, h))
 }
 
+const SEPARATOR: CGFloat = 9.0;
+
 fn height(i: &Item) -> f64 {
     match i {
-        Item::Header(_) => HEADER,
+        Item::Separator => SEPARATOR,
         Item::Entry { .. } => ROW,
     }
 }
@@ -78,6 +110,8 @@ pub struct Menu {
     open: bool,
     anchor: (f64, f64, Toward),
     drawn_hover: Option<Option<usize>>,
+    /// The open submenu and the row it belongs to.
+    child: Option<(usize, Box<Menu>)>,
 }
 
 impl Menu {
@@ -110,6 +144,7 @@ impl Menu {
             open: false,
             anchor: (0.0, 0.0, Toward::Down),
             drawn_hover: None,
+            child: None,
         }
     }
 
@@ -118,7 +153,9 @@ impl Menu {
     }
 
     pub fn owns(&self, w: &NSWindow) -> bool {
-        self.open && std::ptr::eq(w, &**self.panel as &NSWindow)
+        self.open
+            && (std::ptr::eq(w, &**self.panel as &NSWindow)
+                || self.child.as_ref().is_some_and(|(_, c)| c.owns(w)))
     }
 
     pub fn open(&mut self, mtm: MainThreadMarker, items: Vec<Item>, anchor: (f64, f64, Toward)) {
@@ -132,18 +169,77 @@ impl Menu {
     }
 
     pub fn close(&mut self) {
+        if let Some((_, mut c)) = self.child.take() {
+            c.close();
+        }
         if self.open {
             self.open = false;
             self.panel.orderOut(None);
         }
     }
 
-    /// Follows the mouse (hover).
+    fn contains(&self, p: NSPoint) -> bool {
+        let f = self.panel.frame();
+        self.open
+            && p.x >= f.origin.x
+            && p.x <= f.origin.x + f.size.width
+            && p.y >= f.origin.y
+            && p.y <= f.origin.y + f.size.height
+    }
+
+    /// A row's top and bottom on screen.
+    fn row_span(&self, i: usize) -> (f64, f64) {
+        let f = self.panel.frame();
+        let top =
+            f.origin.y + f.size.height - PAD - self.items[..i].iter().map(height).sum::<f64>();
+        (top, top - height(&self.items[i]))
+    }
+
+    /// Follows the mouse: hover, and the submenu of the row under it (as macOS menus do).
     pub fn refresh(&mut self, mtm: MainThreadMarker) {
         if !self.open {
             return;
         }
-        self.hover = self.item_at(NSEvent::mouseLocation());
+        let p = NSEvent::mouseLocation();
+        if let Some((_, c)) = self.child.as_mut()
+            && c.contains(p)
+        {
+            c.refresh(mtm);
+            return;
+        }
+        self.hover = self.item_at(p);
+        if let Some(i) = self.hover {
+            let wants = matches!(
+                &self.items[i],
+                Item::Entry {
+                    submenu: Some(_),
+                    ..
+                }
+            );
+            if self.child.as_ref().map(|(row, _)| *row) != Some(i) {
+                if let Some((_, mut c)) = self.child.take() {
+                    c.close();
+                }
+                if wants
+                    && let Item::Entry {
+                        submenu: Some(sub), ..
+                    } = &self.items[i]
+                {
+                    let (top, bottom) = self.row_span(i);
+                    let f = self.panel.frame();
+                    let mut c = Box::new(Menu::new(mtm));
+                    // beside the row, its first row level with it
+                    let sub_h = sub.iter().map(height).sum::<f64>() + 2.0 * PAD;
+                    let anchor = (
+                        f.origin.x + f.size.width - 2.0,
+                        (top + bottom) / 2.0 + sub_h / 2.0 - ROW / 2.0 - PAD,
+                        Toward::Right,
+                    );
+                    c.open(mtm, sub.clone(), anchor);
+                    self.child = Some((i, c));
+                }
+            }
+        }
         self.draw(mtm);
     }
 
@@ -163,11 +259,16 @@ impl Menu {
         None
     }
 
-    /// A click in the menu: the entry's action.
+    /// A click in the menu or its submenu: the entry's action (a group row only opens).
     pub fn clicked(&self, p: NSPoint) -> Option<Action> {
+        if let Some((_, c)) = &self.child
+            && c.contains(p)
+        {
+            return c.clicked(p);
+        }
         match self.items.get(self.item_at(p)?)? {
-            Item::Entry { action, .. } => Some(*action),
-            Item::Header(_) => None,
+            Item::Entry { action, .. } => *action,
+            _ => None,
         }
     }
 
@@ -196,7 +297,7 @@ impl Menu {
         content.setFrame(rect(0.0, 0.0, WIDTH, h));
         content.setCornerRadius(RADIUS);
         content.setMasksToBounds(true);
-        let text = |s: &str, size: f64, bold: bool, color: u32, frame: CGRect| {
+        let text = |s: &str, size: f64, bold: bool, color: u32, frame: CGRect, right: bool| {
             let l = CATextLayer::new();
             let weight = unsafe {
                 if bold {
@@ -210,7 +311,11 @@ impl Menu {
             unsafe {
                 l.setFont(Some(font));
                 l.setString(Some(&NSString::from_str(s)));
-                l.setAlignmentMode(kCAAlignmentLeft);
+                l.setAlignmentMode(if right {
+                    kCAAlignmentRight
+                } else {
+                    kCAAlignmentLeft
+                });
                 l.setTruncationMode(kCATruncationEnd);
             }
             l.setFontSize(size);
@@ -224,20 +329,24 @@ impl Menu {
             let ih = height(it);
             let y = top - ih;
             match it {
-                Item::Header(label) => {
-                    text(
-                        label,
-                        11.0,
-                        true,
-                        muted,
-                        rect(MARGIN, y + 4.0, WIDTH - 2.0 * MARGIN, 15.0),
-                    );
+                Item::Separator => {
+                    let line = CALayer::new();
+                    line.setFrame(rect(MARGIN, y + SEPARATOR / 2.0, WIDTH - 2.0 * MARGIN, 1.0));
+                    let c = if dark {
+                        NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.12)
+                    } else {
+                        NSColor::colorWithSRGBRed_green_blue_alpha(0.0, 0.0, 0.0, 0.10)
+                    };
+                    line.setBackgroundColor(Some(&c.CGColor()));
+                    content.addSublayer(&line);
                 }
                 Item::Entry {
                     label,
+                    value,
                     note,
                     checked,
                     enabled,
+                    submenu,
                     ..
                 } => {
                     if self.hover == Some(i) {
@@ -249,19 +358,46 @@ impl Menu {
                     }
                     let color = if *enabled { fg } else { muted };
                     if *checked {
-                        text("✓", 13.0, true, color, rect(MARGIN, y + 5.0, 16.0, 17.0));
+                        text(
+                            "✓",
+                            13.0,
+                            true,
+                            color,
+                            rect(MARGIN, y + 5.0, 16.0, 17.0),
+                            false,
+                        );
                     }
                     let shown = match note {
                         Some(n) => format!("{label} — {n}"),
                         None => label.clone(),
                     };
-                    let w = WIDTH - 2.0 * MARGIN - 18.0;
+                    let mut w = WIDTH - 2.0 * MARGIN - 18.0;
+                    if submenu.is_some() {
+                        // a group: the chevron, its current value grey before it
+                        let right = WIDTH - MARGIN;
+                        text(
+                            "›",
+                            15.0,
+                            false,
+                            muted,
+                            rect(right - 8.0, y + 4.0, 8.0, 18.0),
+                            false,
+                        );
+                        // the value as wide as its text; the label gets the rest
+                        let vw = value.as_deref().map_or(0.0, |v| measure(v, 13.0).ceil());
+                        if let Some(v) = value {
+                            let r = rect(right - 14.0 - vw, y + 5.0, vw, 17.0);
+                            text(v, 13.0, false, muted, r, true);
+                        }
+                        w -= vw + 24.0;
+                    }
                     text(
                         &shown,
                         13.0,
                         false,
                         color,
                         rect(MARGIN + 18.0, y + 5.0, w, 17.0),
+                        false,
                     );
                 }
             }
@@ -299,4 +435,17 @@ fn highlight(dark: bool) -> Retained<NSColor> {
     } else {
         NSColor::colorWithSRGBRed_green_blue_alpha(0.0, 0.0, 0.0, 0.08)
     }
+}
+
+/// The width of a line of text in the system font (regular).
+fn measure(s: &str, size: f64) -> f64 {
+    let l = CATextLayer::new();
+    let font = NSFont::systemFontOfSize_weight(size, unsafe { NSFontWeightRegular });
+    let font: &CFType = unsafe { &*(&*font as *const NSFont).cast() };
+    unsafe {
+        l.setFont(Some(font));
+        l.setString(Some(&NSString::from_str(s)));
+    }
+    l.setFontSize(size);
+    l.preferredFrameSize().width
 }
