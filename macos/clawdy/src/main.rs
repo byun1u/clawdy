@@ -1,14 +1,15 @@
 //! Clawdy for macOS: a pixel pet beside the notch, in the menu bar or beside the Dock that shows
-//! Claude's state (docs/macos.md). Step 4: the pet in the top bar, playing every state in turn
+//! Claude's state (docs/macos.md). Step 6: the pet in its place (settings, fallback and return), playing every state in turn
 //! (real states come with the hooks, step 8).
 //!
-//! Run: `Clawdy [--state <name>] [--new-year]`   the pet in the top bar
-//!      `Clawdy --place dock [--side left|right] [--state <name>] [--new-year]`   beside the Dock
+//! Run: `Clawdy [--place topbar|dock|notch] [--side left|right] [--state <name>] [--new-year]`
+//!      (the place and side come from the settings; the flags override them, unsaved)
 //!      `Clawdy --test-window [--state <name>] [--new-year] [--light] [--compact] [--zoom <n>]`
 //!      `Clawdy --print-screen`   what the system says about each display, then exit
 //!      `Clawdy --debug-layout`   outline it on every display (Ctrl+C quits)
 //!      `Clawdy --version`
 
+mod app;
 mod ax;
 mod demo;
 mod dock;
@@ -18,6 +19,7 @@ mod overlay;
 mod pet;
 mod placement;
 mod screens;
+mod settings;
 mod topbar;
 
 use objc2::MainThreadMarker;
@@ -40,19 +42,28 @@ fn main() {
         print!("{}", screens::report(mtm));
         return;
     }
+    let value = |f: &str| {
+        args.iter()
+            .position(|a| a == f)
+            .and_then(|i| args.get(i + 1))
+            .map(String::as_str)
+    };
     let _overlay = if flag("--debug-layout") {
         overlay::show(mtm)
     } else {
-        let place = args
-            .iter()
-            .position(|a| a == "--place")
-            .and_then(|i| args.get(i + 1))
-            .map(String::as_str);
         if flag("--test-window") {
             demo::run(mtm, &args);
-        } else if place != Some("dock") || !dock::run(mtm, &args) {
-            // the top bar is the default, and where an unavailable Dock place falls back to
-            topbar::run(mtm, &args);
+        } else {
+            app::run(
+                mtm,
+                app::Overrides {
+                    place: value("--place").and_then(settings::parse_place),
+                    side: value("--side").and_then(settings::parse_side),
+                    state: value("--state")
+                        .and_then(|s| demo::STATES.iter().position(|(n, ..)| *n == s)),
+                    new_year: flag("--new-year"),
+                },
+            );
         }
         Vec::new()
     };

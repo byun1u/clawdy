@@ -13,14 +13,14 @@
 //!   knock it away like a new icon. The pet's size never follows the magnified Dock.
 //! - A changed zone that hits the pet knocks it (`core::fit::knock_dir`).
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use block2::RcBlock;
 use objc2::MainThreadMarker;
@@ -36,16 +36,13 @@ use objc2_core_graphics::{
     CGEvent, CGEventMask, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
     CGEventTapProxy, CGEventType,
 };
-use objc2_foundation::{
-    NSNotification, NSObjectProtocol, NSPoint, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize,
-    NSTimer,
-};
+use objc2_foundation::{NSNotification, NSObjectProtocol, NSPoint, NSRect, NSSize};
 
-use clawdy_core::anim::{Atlas, Bounds, Player};
+use clawdy_core::anim::{Atlas, Bounds, Player, Shot};
+use clawdy_core::behavior::Base;
 use clawdy_core::fit::{Span, knock_dir};
 
 use crate::ax;
-use crate::demo::{STATE_MS, STATES};
 use crate::menubar::{self, Bar, Watch};
 use crate::pet::PetLayer;
 use crate::placement::{self, Choice, DockEdge, Layout, PlaceKind, Placed, Readings, Rect, Side};
@@ -81,6 +78,19 @@ struct Hover {
 
 impl Hover {
     /// The reader thread: parks until the mouse is over the Dock, then reads every 40 ms.
+    /// The process's one reader and mouse tap (they outlive a Dock place that is switched off).
+    fn shared(primary_h: f64) -> Hover {
+        static SHARED: OnceLock<Hover> = OnceLock::new();
+        SHARED
+            .get_or_init(|| {
+                let h = Hover::default();
+                h.start(primary_h);
+                h.watch_mouse(primary_h);
+                h
+            })
+            .clone()
+    }
+
     fn start(&self, primary_h: f64) {
         let me = self.clone();
         let handle = thread::Builder::new()
@@ -217,7 +227,7 @@ unsafe extern "C-unwind" fn on_mouse(
     event.as_ptr()
 }
 
-struct DockPet {
+pub struct DockPet {
     panel: Retained<NSPanel>,
     pet: PetLayer,
     atlas: Atlas,
@@ -242,55 +252,43 @@ struct DockPet {
     busy_until: u64,
     /// The last tick saw the magnified Dock.
     magnified: bool,
-    start: Instant,
-    pinned: Option<usize>,
-    state: usize,
-    state_since: u64,
 }
 
-/// Starts the pet beside the Dock; false when the Dock place is not available now (the caller
+/// Starts the pet beside the Dock; None when the Dock place has no room now (the controller
 /// then uses the top bar, docs/macos.md §1).
-pub fn run(mtm: MainThreadMarker, args: &[String]) -> bool {
-    let value = |f: &str| {
-        args.iter()
-            .position(|a| a == f)
-            .and_then(|i| args.get(i + 1))
-            .cloned()
-    };
-    let pinned = value("--state").and_then(|s| STATES.iter().position(|(n, ..)| *n == s));
-    let side = match value("--side").as_deref() {
-        Some("left") => Side::Left,
-        _ => Side::Right,
-    };
+pub fn start(mtm: MainThreadMarker, new_year: bool, side: Side) -> Option<DockPet> {
     let choice = Choice {
         place: PlaceKind::Dock,
         notch_side: Side::Right,
         dock_side: side,
     };
     let bar = ax::trusted().then(Bar::start);
-    let hover = Hover::default();
-    if bar.is_some()
-        && let Ok(mut g) = hover.rest.lock()
-    {
-        // once, on the main thread (under 1 ms): the first layout needs it
-        *g = menubar::dock_pid().and_then(ax::dock_rest);
-    }
+    let primary_h = screens::screens(mtm).first().map_or(0.0, |s| s.frame.h);
+    // magnification needs AX: without it the magnified Dock cannot be read
+    let hover = if bar.is_some() {
+        let h = Hover::shared(primary_h);
+        if let Ok(mut g) = h.rest.lock() {
+            // once, on the main thread (under 1 ms): the first layout needs it
+            *g = menubar::dock_pid().and_then(ax::dock_rest);
+        }
+        h
+    } else {
+        Hover::default()
+    };
     let r = readings(mtm, bar.as_ref(), &hover);
     let layout = placement::layout(&r, choice);
     if !matches!(layout.place, Placed::Dock { .. }) {
         log(&format!("no Dock place: {:?}", layout.fallback));
-        return false;
+        return None;
     }
     log(&format!("{layout:?}"));
     let scale = r.screens.get(layout.screen).map_or(2.0, |s| s.scale);
-    let primary_h = r.screens.first().map_or(0.0, |s| s.frame.h);
     let strip = strip_now(mtm);
     let dark = NSApplication::sharedApplication(mtm)
         .effectiveAppearance()
         .name()
         .to_string()
         .contains("Dark");
-    let new_year = args.iter().any(|a| a == "--new-year");
     let atlas = Atlas::load_for(new_year, layout.pet.compact, !dark);
     let cell = layout.pet.px as f64 / scale;
     let panel = make_panel(mtm, layout.zone);
@@ -299,13 +297,7 @@ pub fn run(mtm: MainThreadMarker, args: &[String]) -> bool {
     let dirty = Rc::new(Cell::new(false));
     let observers = watch_apps(dirty.clone());
     let watch = bar.as_ref().map(Bar::watch).unwrap_or_default();
-    // magnification needs AX: without it the magnified Dock cannot be read
-    if bar.is_some() {
-        hover.start(primary_h);
-        hover.watch_mouse(primary_h);
-    }
-
-    let me = Rc::new(RefCell::new(DockPet {
+    let mut d = DockPet {
         panel,
         pet,
         atlas,
@@ -326,21 +318,10 @@ pub fn run(mtm: MainThreadMarker, args: &[String]) -> bool {
         laid_out: 0,
         busy_until: 0,
         magnified: false,
-        start: Instant::now(),
-        pinned,
-        state: pinned.unwrap_or(0),
-        state_since: 0,
-    }));
-    {
-        let mut d = me.borrow_mut();
-        d.set_hover_area();
-        d.player.x = d.bounds().home;
-        if let Some(shot) = STATES[d.state].2 {
-            d.player.request(shot);
-        }
-    }
-    wake(me, mtm);
-    true
+    };
+    d.set_hover_area();
+    d.player.x = d.bounds().home;
+    Some(d)
 }
 
 /// Diagnostics to stderr when `CLAWDY_LOG` is set.
@@ -608,29 +589,37 @@ impl DockPet {
     }
 }
 
-/// Ticks, then sleeps until the frame changes on its own, the next state is due, or a short
-/// while (to follow launches, a resized Dock and the magnified Dock).
-fn wake(me: Rc<RefCell<DockPet>>, mtm: MainThreadMarker) {
-    let delay_ms = tick(&mut me.borrow_mut(), mtm);
-    let block = RcBlock::new(move |_t: NonNull<NSTimer>| wake(me.clone(), mtm));
-    let timer = unsafe {
-        NSTimer::timerWithTimeInterval_repeats_block(delay_ms as f64 / 1000.0, false, &block)
-    };
-    timer.setTolerance(0.002);
-    unsafe { NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
+impl DockPet {
+    /// One step: follows launches, a resized Dock and the magnified Dock, advances the animation
+    /// in `base` (the controller's state). Returns how long to sleep.
+    pub fn tick(&mut self, mtm: MainThreadMarker, now: u64, base: Base) -> u64 {
+        tick(self, mtm, now, base)
+    }
+
+    /// A one-shot clip (done, error, wave, …).
+    pub fn request(&mut self, shot: Shot) {
+        self.player.request(shot);
+    }
+
+    /// The side of the icons the pet is on now.
+    pub fn side(&self) -> Side {
+        match self.layout.place {
+            Placed::Dock { side, .. } => side,
+            _ => self.choice.dock_side,
+        }
+    }
+
+    /// Takes the pet away from the Dock (the controller moves it elsewhere).
+    pub fn stop(&mut self) {
+        self.panel.orderOut(None);
+        if let Ok(mut a) = self.hover.area.lock() {
+            *a = None;
+        }
+        self.hover.on.store(false, Ordering::Relaxed);
+    }
 }
 
-fn tick(d: &mut DockPet, mtm: MainThreadMarker) -> u64 {
-    let now = d.start.elapsed().as_millis() as u64;
-    if now - d.state_since >= STATE_MS {
-        if d.pinned.is_none() {
-            d.state = (d.state + 1) % STATES.len();
-        }
-        if let Some(shot) = STATES[d.state].2 {
-            d.player.request(shot);
-        }
-        d.state_since = now;
-    }
+fn tick(d: &mut DockPet, mtm: MainThreadMarker, now: u64, base: Base) -> u64 {
     // a launch or quit changes the Dock within a few seconds: look every 0.5 s for 6 s; a
     // resized Dock shows in the visible frame at once
     if d.dirty.replace(false) || (strip_now(mtm) - d.strip).abs() >= 1.0 {
@@ -647,12 +636,11 @@ fn tick(d: &mut DockPet, mtm: MainThreadMarker) -> u64 {
         d.magnified = hovering;
         d.relayout(mtm, now, false);
     }
-    let base = STATES[d.state].1;
     let b = d.bounds();
     d.player.x = d.player.x.clamp(b.min_x, b.max_x);
     d.player.tick(now, base, &d.atlas, &b);
     d.pet.render(&d.atlas, &d.player);
-    let due = d.player.next_due(&d.atlas).min(d.state_since + STATE_MS);
+    let due = d.player.next_due(&d.atlas);
     let cap = if hovering {
         HOVER_EVERY.as_millis() as u64
     } else if now < d.busy_until {

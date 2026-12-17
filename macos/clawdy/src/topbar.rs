@@ -12,10 +12,7 @@
 //!
 //! It starts as a status item and moves to the panel once AX gives both edges.
 
-use std::cell::RefCell;
 use std::ptr::NonNull;
-use std::rc::Rc;
-use std::time::Instant;
 
 use block2::RcBlock;
 use objc2::MainThreadMarker;
@@ -32,12 +29,11 @@ use objc2_foundation::{
 };
 use objc2_quartz_core::CALayer;
 
-use clawdy_core::anim::{Atlas, Bounds, Player};
+use clawdy_core::anim::{Atlas, Bounds, Player, Shot};
 use clawdy_core::behavior::{Base, Phase};
 use clawdy_core::fit::{Span, knock_dir};
 
 use crate::ax;
-use crate::demo::{STATE_MS, STATES};
 use crate::l10n;
 use crate::menubar::{Bar, Watch};
 use crate::pet::PetLayer;
@@ -64,7 +60,7 @@ enum Host {
     },
 }
 
-struct TopBar {
+pub struct TopBar {
     host: Host,
     pet: PetLayer,
     atlas: Atlas,
@@ -82,22 +78,11 @@ struct TopBar {
     bar: Option<Bar>,
     /// Workspace observers that wake the bar reader.
     watch: Watch,
-    start: Instant,
-    pinned: Option<usize>,
-    state: usize,
-    state_since: u64,
 }
 
-pub fn run(mtm: MainThreadMarker, args: &[String]) {
-    let value = |f: &str| {
-        args.iter()
-            .position(|a| a == f)
-            .and_then(|i| args.get(i + 1))
-            .cloned()
-    };
-    let pinned = value("--state").and_then(|s| STATES.iter().position(|(n, ..)| *n == s));
-    let new_year = args.iter().any(|a| a == "--new-year");
-
+/// Starts the pet in the top bar (as a status item; it moves into the panel once AX gives the
+/// free space). The app's controller ticks it and stops it when the place changes.
+pub fn start(mtm: MainThreadMarker, new_year: bool) -> TopBar {
     let main = screens::screens(mtm).into_iter().find(|s| s.main);
     let (scale, menu_h, top) = main.as_ref().map_or((2.0, 24.0, 900.0), |s| {
         (s.scale, s.menu_bar_h, s.frame.max_y())
@@ -130,7 +115,7 @@ pub fn run(mtm: MainThreadMarker, args: &[String]) {
         None
     };
 
-    let top = Rc::new(RefCell::new(TopBar {
+    let mut top = TopBar {
         host,
         pet,
         atlas,
@@ -144,18 +129,9 @@ pub fn run(mtm: MainThreadMarker, args: &[String]) {
         len: home_len,
         watch: bar.as_ref().map(Bar::watch).unwrap_or_default(),
         bar,
-        start: Instant::now(),
-        pinned,
-        state: pinned.unwrap_or(0),
-        state_since: 0,
-    }));
-    {
-        let mut t = top.borrow_mut();
-        let home = t.bounds().home;
-        t.player.x = home;
-        enter(&mut t, 0);
-    }
-    wake(top, mtm);
+    };
+    top.player.x = top.bounds().home;
+    top
 }
 
 /// Asks for Accessibility once, with our own explanation (§1.2): the system's own prompt
@@ -395,40 +371,37 @@ fn log(msg: &str) {
     }
 }
 
-fn enter(t: &mut TopBar, now: u64) {
-    if let Some(shot) = STATES[t.state].2 {
-        t.player.request(shot);
+impl TopBar {
+    /// One step: follows the free space and the walking item, advances the animation in `base`
+    /// (the controller's state). Returns how long to sleep, at most a second.
+    pub fn tick(&mut self, mtm: MainThreadMarker, now: u64, base: Base) -> u64 {
+        tick(self, mtm, now, base)
     }
-    t.state_since = now;
-}
 
-/// Ticks, then sleeps until the frame changes on its own, the next state is due, or at most
-/// a second (to follow the free space).
-fn wake(top: Rc<RefCell<TopBar>>, mtm: MainThreadMarker) {
-    let delay_ms = tick(&mut top.borrow_mut(), mtm);
-    let block = RcBlock::new(move |_t: NonNull<NSTimer>| wake(top.clone(), mtm));
-    let timer = unsafe {
-        NSTimer::timerWithTimeInterval_repeats_block(delay_ms as f64 / 1000.0, false, &block)
-    };
-    timer.setTolerance(0.002);
-    unsafe { NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
-}
+    /// A one-shot clip (done, error, wave, …).
+    pub fn request(&mut self, shot: Shot) {
+        self.player.request(shot);
+    }
 
-fn tick(t: &mut TopBar, mtm: MainThreadMarker) -> u64 {
-    let now = t.start.elapsed().as_millis() as u64;
-    if now - t.state_since >= STATE_MS {
-        if t.pinned.is_none() {
-            t.state = (t.state + 1) % STATES.len();
+    /// Takes the pet out of the menu bar (the controller moves it elsewhere).
+    pub fn stop(&mut self) {
+        match &self.host {
+            Host::Item { item, .. } => NSStatusBar::systemStatusBar().removeStatusItem(item),
+            Host::Panel { panel, .. } => panel.orderOut(None),
         }
-        enter(t, now);
+        // the bar reader's thread ends when its last sender goes
+        self.watch.clear();
+        self.bar = None;
     }
+}
+
+fn tick(t: &mut TopBar, mtm: MainThreadMarker, now: u64, base: Base) -> u64 {
     // Accessibility granted later (the system prompt): start reading the bar
     if t.bar.is_none() && t.strip_h > 0.0 && ax::trusted() {
         let bar = Bar::start();
         t.watch = bar.watch();
         t.bar = Some(bar);
     }
-    let base = STATES[t.state].1;
     if let Some((l, r)) = t.free_space()
         && r - l >= t.size.w
     {
@@ -454,6 +427,8 @@ fn tick(t: &mut TopBar, mtm: MainThreadMarker) -> u64 {
     t.player.x = t.player.x.clamp(b.min_x, b.max_x);
     t.player.tick(now, base, &t.atlas, &b);
     t.pet.render(&t.atlas, &t.player);
-    let due = t.player.next_due(&t.atlas).min(t.state_since + STATE_MS);
-    due.saturating_sub(now).clamp(1, 1_000)
+    t.player
+        .next_due(&t.atlas)
+        .saturating_sub(now)
+        .clamp(1, 1_000)
 }

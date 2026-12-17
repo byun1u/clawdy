@@ -518,8 +518,23 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
      Dock settings were restored from a backup afterwards.
    - Release, M1: 11 MB, CPU 0.12 % asleep. Not done: an auto-hiding Dock does not hide the
      pet yet (§1.1).
-6. Places in Settings: offered places per Mac, default, fallback and return (scaling, displays
-   added or removed).
+6. ✅ Places (`app.rs`, `settings.rs`): the controller hosts the pet in one place and moves it.
+   - Settings in `UserDefaults` (`io.github.byun1u.clawdy`): `place` = notch / topbar / dock,
+     `notchSide`, `dockSide` = left / right. The first run saves the default for this Mac
+     (`default_place`: top bar on the M1). `--place`, `--side` override them, unsaved. A bare
+     `target/.../Clawdy` (no bundle) uses the domain `Clawdy`: test settings with the bundle.
+   - The place used is `placement::layout`'s: the chosen one when available, else the fallback
+     (no Dock room → top bar, no notch / lid closed → top bar); it goes back by itself.
+   - Checked again on display or scaling changes (`NSApplicationDidChangeScreenParameters`, which
+     also restarts the place; the Dock's resize fires it too), app launches and quits, settings
+     changes (read every 5 s; the menu in step 11 applies its own at once) and every 30 s.
+   - Checked on the M1 with the bundle: first run saved `topbar`; `place dock` → right of the
+     icons; `dockSide left` → left; tilesize 64 → no room → top bar; tilesize 40 → back to the
+     Dock on the left; `place topbar` → top bar. Release: CPU 0.14–0.17 % asleep (one wake a
+     second to follow the free space; the bar reader could wake the main thread instead),
+     10–12 MB.
+   - Settings UI (offered places, greyed out with the reason, sides from `dock_sides`) comes
+     with the menu, step 11.
 7. `NotchHost` on the M4: ear beside the notch, both sides, walking ear, lid closed → back.
    (If the M4 is not at hand yet, do steps 8–13 first and come back.)
 8. `HookServer` + `clawdy-hook` + `HookInstaller` → states from real Claude Code sessions.
