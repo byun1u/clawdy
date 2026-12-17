@@ -167,13 +167,13 @@ Windows builds are going to be signed through the SignPath Foundation program fo
 | Platform | Guide |
 |---|---|
 | Windows | [docs/windows.md](docs/windows.md): Rust (stable, MSVC) |
-| macOS | coming soon |
+| macOS | [docs/macos.md](docs/macos.md): Rust (stable), Xcode command line tools; Apple silicon, macOS 15+ (the app is in testing, no release yet) |
 
 ```
 docs/            protocol, per-platform guides, media for this README
 shared/          what both apps use: i18n strings, sprite atlases, icon
 windows/         Rust workspace: clawdy (app) + clawdy-hook (hook helper), installer
-macos/           macOS app (coming soon)
+macos/           Rust workspace: Clawdy.app (menu bar, notch, Dock) + clawdy-hook
 tools/           GIF previews and README media from the sprite atlases
 ```
 
