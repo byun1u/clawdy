@@ -15,8 +15,8 @@ Installer: Inno Setup 6 (`winget install JRSoftware.InnoSetup`), then from the r
 
 ```powershell
 python tools/make_icon.py                      # only when the sprite changes
-& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" /DAppVersion=0.1.2 windows\installer\clawdy.iss
-# -> windows\installer\Output\Clawdy-Setup-0.1.2.exe
+& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" /DAppVersion=0.1.3 windows\installer\clawdy.iss
+# -> windows\installer\Output\Clawdy-Setup-0.1.3.exe
 ```
 
 CI (`.github/workflows/windows.yml`) checks formatting and lints, runs the tests and builds the release
@@ -70,6 +70,10 @@ UI Automation tree under `Shell_TrayWnd` (36 elements, ~48 ms from PowerShell, m
 | Widgets / Search / Task View | buttons (present only when enabled) | to be verified |
 | Tray area | pane `TrayNotifyWnd`; buttons `SystemTray.NormalButton`, `SystemTray.AccentButton`, `SystemTray.OmniButton*`, `SystemTray.ShowDesktopButton` | `SystemTrayIcon`, `NotifyItemIcon` |
 | Ignore | `Taskbar.TaskbarFrameAutomationPeer`, `ReBarWindow32`, `MSTaskSwWClass` (legacy, wrong bounds) | |
+
+While Explorer's right-click menu on the taskbar is open (and while Explorer starts) the tree has
+**no buttons at all** (seen 2026-12-17: 33 buttons, then 0, then 33 again). A read without the tray
+or without any other button is not a layout: the app keeps the last one.
 
 Free zones = the gaps between the bounding boxes of all **buttons**, inside the taskbar rect:
 - **Right zone** = from the right edge of the last non-tray button to the left edge of the first tray button.

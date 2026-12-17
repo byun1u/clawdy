@@ -3,7 +3,7 @@
 ; Per-user install, no admin rights. Merges Claude Code hooks on install, removes them on uninstall.
 
 #ifndef AppVersion
-  #define AppVersion "0.1.2"
+  #define AppVersion "0.1.3"
 #endif
 
 [Setup]

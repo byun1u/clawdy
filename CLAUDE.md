@@ -23,7 +23,7 @@ Public, open source (MIT), unofficial fan project. Read before working:
   (`#E5484D #F5C04A #46A758 #3E8BE6 #8E4EC6 #E5649B`).
 - Pet themes: Default and New Year (`shared/sprites/clawdy-newyear.json`: knitted beanie, red-green
   scarf on the body only, `hat_fall` clip, runtime snow). Extra colours only for it:
-  `#D63B3B #A82A2A #F2F2F2 #2E8B57`, and for snow on a light taskbar `#8FA3BF #6E86A8`. Automatic = New Year from 15 Dec to 15 Jan.
+  `#D63B3B #A82A2A #F2F2F2 #2E8B57`, and on a light taskbar only (snow and stand-ins for pale colours, PROTOCOL §5.5) `#8FA3BF #6E86A8 #DCE2E8 #9AA3AD #7A7A7A #D9A21B`. Automatic = New Year from 15 Dec to 15 Jan.
 - Only `clawdy.json` is drawn by hand. The others are generated from it, never edited:
   `python tools/newyear_atlas.py` (New Year) then `python tools/compact_atlas.py` (the compact 39×28
   pet for small and side taskbars, `*-compact.json`; fails on a check problem). Run both after any

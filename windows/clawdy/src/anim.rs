@@ -34,10 +34,20 @@ pub struct Clip {
     pub dx: Vec<i32>,
 }
 
+/// Stand-ins on a light taskbar (PROTOCOL §5.5): the pompom's white turns a pale blue-grey (it
+/// still reads as white), the "Zzz" and dust grey, the yellow confetti a darker gold.
+const LIGHT_SWAPS: [(u8, u32); 3] = [(b'w', 0xDCE2E8), (b'z', 0x7A7A7A), (b'y', 0xD9A21B)];
+/// The outline where the white meets the background on a light taskbar.
+const LIGHT_OUTLINE: u32 = 0x9AA3AD;
+
 pub struct Atlas {
     clips: HashMap<String, Clip>,
-    /// Premultiplied 0xAARRGGBB per cell character (0 = transparent).
+    /// Premultiplied 0xAARRGGBB per cell character (0 = transparent), as drawn now.
     colors: [u32; 128],
+    /// The atlas's own colours (for a dark taskbar).
+    base: [u32; 128],
+    /// Drawn on a light taskbar: the colours that vanish on it are swapped (PROTOCOL §5.5).
+    light: bool,
     /// The pet's frame in art pixels.
     pub fw: i32,
     pub fh: i32,
@@ -62,8 +72,15 @@ fn decode(rle: &str, w: usize) -> Vec<u8> {
 }
 
 impl Atlas {
-    /// The default or New Year atlas, full size or compact (small and side taskbars).
+    /// The default or New Year atlas, full size or compact (small and side taskbars), for a dark
+    /// taskbar.
+    #[cfg(test)]
     pub fn load(new_year: bool, compact: bool) -> Atlas {
+        Self::load_for(new_year, compact, false)
+    }
+
+    /// Like `load`, for a light (`true`) or dark taskbar.
+    pub fn load_for(new_year: bool, compact: bool, light: bool) -> Atlas {
         let src = match (new_year, compact) {
             (false, false) => ATLAS,
             (true, false) => ATLAS_NEW_YEAR,
@@ -130,12 +147,16 @@ impl Atlas {
         }
         let idle = clips.get("idle").expect("atlas has an idle clip");
         let (fw, fh) = (idle.w as i32, idle.h as i32);
-        Atlas {
+        let mut atlas = Atlas {
             clips,
             colors,
+            base: colors,
+            light: false,
             fw,
             fh,
-        }
+        };
+        atlas.set_light(light);
+        atlas
     }
 
     /// First and last non-empty row of a frame (art pixels).
@@ -177,6 +198,21 @@ impl Atlas {
     }
 
     /// Draws one frame into a top-down 32-bit buffer; `x` is where the pet's own 52-px frame goes.
+    /// Draws on a light (`true`) or a dark taskbar. On a light one the white, the pale grey and
+    /// the yellow would vanish: they get darker stand-ins, and the white (the beanie's pompom
+    /// and cuff) a thin outline where it meets the background.
+    pub fn set_light(&mut self, light: bool) {
+        self.light = light;
+        self.colors = self.base;
+        if light {
+            for (ch, rgb) in LIGHT_SWAPS {
+                if self.base[ch as usize] != 0 {
+                    self.colors[ch as usize] = 0xFF00_0000 | rgb;
+                }
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &self,
@@ -203,10 +239,21 @@ impl Atlas {
         for cy in 0..clip.h {
             for cx in 0..clip.w {
                 let v = cells[cy * clip.w + cx];
-                if v == b'.' {
-                    continue;
-                }
-                let color = self.colors[v as usize & 127];
+                let color = if v == b'.' {
+                    // the outline around white on a light taskbar
+                    let white = |x: usize, y: usize| cells[y * clip.w + x] == b'w';
+                    let touches = self.light
+                        && ((cx > 0 && white(cx - 1, cy))
+                            || (cx + 1 < clip.w && white(cx + 1, cy))
+                            || (cy > 0 && white(cx, cy - 1))
+                            || (cy + 1 < clip.h && white(cx, cy + 1)));
+                    if !touches {
+                        continue;
+                    }
+                    0xFF00_0000 | LIGHT_OUTLINE
+                } else {
+                    self.colors[v as usize & 127]
+                };
                 if color == 0 {
                     continue;
                 }
@@ -986,6 +1033,33 @@ mod tests {
             t += 25;
         }
         assert!(seen.len() > 3, "idle frames seen: {seen:?}");
+    }
+
+    #[test]
+    fn on_a_light_taskbar_the_white_is_swapped_and_outlined() {
+        let draw = |light: bool| {
+            let a = Atlas::load_for(true, false, light);
+            let mut buf = vec![0u32; 52 * 38];
+            a.draw(&mut buf, 52, "idle", 0, 0, 0, 1, false);
+            buf
+        };
+        let dark = draw(false);
+        let light = draw(true);
+        let has = |b: &[u32], rgb: u32| b.contains(&(0xFF00_0000 | rgb));
+        assert!(
+            has(&dark, 0xF2F2F2),
+            "the pompom is white on a dark taskbar"
+        );
+        assert!(!has(&dark, LIGHT_OUTLINE));
+        assert!(!has(&light, 0xF2F2F2), "no white left on a light taskbar");
+        assert!(has(&light, 0xDCE2E8));
+        assert!(has(&light, LIGHT_OUTLINE));
+        // the rest of the pet is the same
+        let orange = 0xFF00_0000 | 0xD87850;
+        assert_eq!(
+            dark.iter().filter(|&&c| c == orange).count(),
+            light.iter().filter(|&&c| c == orange).count()
+        );
     }
 
     #[test]

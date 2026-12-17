@@ -206,6 +206,10 @@ striped scarf, plus:
 - snow: a few pixels slowly falling around the pet all the time, whatever it does (drawn by the
   app, behind the pet): white `#F2F2F2` on a dark taskbar; on a light one (Windows light mode)
   two blue-greys, `#8FA3BF` for far flakes and `#6E86A8` for near (faster) ones, so they show.
+- on a light taskbar the pet's pale colours would vanish too, so they are swapped while drawing
+  (the atlases do not change; a dark taskbar keeps the originals): white `#F2F2F2` (the pompom
+  and the cuff) becomes `#DCE2E8` with a `#9AA3AD` outline where it meets the background, the
+  pale grey `#E6E6E6` ("Zzz", dust) `#7A7A7A`, the yellow confetti `#F5C04A` `#D9A21B`.
 - in `done` the beanie flies up with the jump; asleep it covers the eyes; it never covers an arm
   raised beside the head;
 - in `knocked` the beanie flies off at the hit and lands beside the pet; the pet picks it up and

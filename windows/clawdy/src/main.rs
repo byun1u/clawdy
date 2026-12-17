@@ -264,7 +264,7 @@ fn main() {
             claude_running: procs::snapshot().claude_running,
             i18n: Rc::new(I18n::load(settings.language)),
             bubble: Bubble::new(),
-            atlas: Atlas::load(settings.theme.is_new_year(), false),
+            atlas: Atlas::load_for(settings.theme.is_new_year(), false, gfx::light_mode()),
             player: Player::new(side == Side::Left),
             brain: Brain::default(),
             last_base: None,
@@ -479,7 +479,8 @@ fn layout_worker(controller: usize) {
             };
             let edge = Edge::of(rect, monitor_of(tray));
             match p.layout(tray as usize, rect, edge) {
-                Ok(layout) => {
+                Ok(None) => {} // not a whole taskbar this time (a menu is open): keep the last
+                Ok(Some(layout)) => {
                     let wanted = LAYOUT_WANTED.swap(false, Ordering::SeqCst);
                     if wanted || last.as_ref() != Some(&layout) {
                         if post_boxed(controller, WM_APP_LAYOUT, layout.clone()) {
@@ -655,7 +656,8 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             };
             if name == "ImmersiveColorSet" {
                 with_app(|app| {
-                    app.light_bar = gfx::light_mode(); // the snow's colour follows the taskbar
+                    app.light_bar = gfx::light_mode(); // snow and pale colours follow the taskbar
+                    app.atlas.set_light(app.light_bar);
                     if let Some(pet) = app.pet.as_mut() {
                         pet.last = None;
                     }
@@ -819,7 +821,7 @@ impl App {
         let (compact, scale) = pet_size(thickness, horizontal, self.pixel_scale());
         if compact != self.compact {
             self.compact = compact;
-            self.atlas = Atlas::load(self.new_year, compact);
+            self.atlas = Atlas::load_for(self.new_year, compact, self.light_bar);
             self.player.atlas_changed(&self.atlas, now_ms());
             self.relocate = true;
         }
@@ -1068,7 +1070,7 @@ impl App {
         let ny = self.settings.theme.is_new_year();
         if ny != self.new_year {
             self.new_year = ny;
-            self.atlas = Atlas::load(ny, self.compact);
+            self.atlas = Atlas::load_for(ny, self.compact, self.light_bar);
             self.player.atlas_changed(&self.atlas, now_ms());
             if let Some(pet) = self.pet.as_mut() {
                 pet.last = None;

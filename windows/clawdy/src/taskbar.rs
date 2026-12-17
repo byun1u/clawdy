@@ -164,9 +164,18 @@ impl Probe {
     }
 
     /// Reads every button on the taskbar in one cross-process round trip and computes the zones.
-    pub fn layout(&self, tray: usize, taskbar: Rect, edge: Edge) -> windows::core::Result<Layout> {
+    /// `None` when the read is not a whole taskbar: while Explorer's right-click menu is open
+    /// (and while it starts) the tree has no buttons at all, and zones computed from that would
+    /// span the whole bar.
+    pub fn layout(
+        &self,
+        tray: usize,
+        taskbar: Rect,
+        edge: Edge,
+    ) -> windows::core::Result<Option<Layout>> {
         let bar = taskbar.along(edge);
         let mut tray_left = bar.right;
+        let mut saw_tray = false;
         let mut start: Option<Span> = None;
         let mut buttons: Vec<Span> = Vec::new();
 
@@ -185,14 +194,15 @@ impl Probe {
                     right: r.right,
                     bottom: r.bottom,
                 };
-                // Only buttons on the bar itself: menus, flyouts and thumbnails Explorer opens
-                // above it (its right-click menu, say) are in the same tree.
+                // Only buttons on the bar itself, never a flyout or popup Explorer may put
+                // beside it.
                 if !on_bar(rect, taskbar) {
                     continue;
                 }
                 let span = rect.along(edge);
                 let class = String::from_utf16_lossy(&element.CachedClassName()?);
                 if class.starts_with("SystemTray.") {
+                    saw_tray = true;
                     tray_left = tray_left.min(span.left);
                     continue;
                 }
@@ -203,10 +213,13 @@ impl Probe {
             }
         }
 
+        if !complete(saw_tray, &buttons) {
+            return Ok(None);
+        }
         let centered = icons_centered();
-        Ok(compute(
+        Ok(Some(compute(
             tray, taskbar, edge, centered, tray_left, start, &buttons,
-        ))
+        )))
     }
 }
 
@@ -270,6 +283,11 @@ fn compute(
         right_zone,
         icons,
     }
+}
+
+/// A read with the tray and at least one other button: a real taskbar, not a passing empty tree.
+fn complete(saw_tray: bool, buttons: &[Span]) -> bool {
+    saw_tray && !buttons.is_empty()
 }
 
 /// A non-empty element whose centre lies on the taskbar (a button on it, not a menu above it).
@@ -428,8 +446,7 @@ mod tests {
 
     #[test]
     fn only_elements_on_the_bar_count() {
-        // From a screenshot (2026-12-17): Explorer's right-click menu sits above the taskbar,
-        // its items at x 1930..2086, right over the pet's zone.
+        // A rectangle above a 1392..1440 taskbar, over the pet's zone.
         let menu_item = Rect {
             left: 1930,
             top: 1340,
@@ -467,6 +484,16 @@ mod tests {
             bottom: 640,
         };
         assert!(!on_bar(flyout, side));
+    }
+
+    #[test]
+    fn an_empty_read_is_not_a_layout() {
+        // Seen 2026-12-17: with Explorer's right-click menu open, UI Automation returns no
+        // buttons at all, and the zones came out as the whole bar.
+        assert!(!complete(false, &[]));
+        assert!(!complete(true, &[]));
+        assert!(!complete(false, &[span(774, 819)]));
+        assert!(complete(true, &[span(774, 819)]));
     }
 
     #[test]

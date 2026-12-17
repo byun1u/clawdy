@@ -14,7 +14,7 @@ body:
     attributes:
       label: Clawdy version
       description: Right-click the pet → Check for updates shows it, or Windows Settings → Apps.
-      placeholder: 0.1.2
+      placeholder: 0.1.3
   - type: input
     id: windows
     attributes:
