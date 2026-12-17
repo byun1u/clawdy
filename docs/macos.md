@@ -52,29 +52,58 @@ The user has two Macs; the app must work on every Apple silicon Mac and display.
 placement code, **research how macOS developers handle this** (Apple's Human Interface Guidelines
 and AppKit docs on the notch, safe areas and display scaling; open-source notch and menu bar apps
 such as Boring Notch, NotchNook-like projects, Ice, Hidden Bar, Stats; developer forums), and write
-the findings here as rules. Starting points to confirm or reject:
-- **Never branch on the model.** Read geometry from the system at run time (`NSScreen.frame`,
-  `visibleFrame`, `safeAreaInsets`, auxiliary areas, `backingScaleFactor`, `NSStatusBar.thickness`)
-  and lay out in points; a model table is for testing only.
-- **One pure layout function.** `Placement` takes the geometry as plain values and returns frames.
-  Unit-test it with a table of every known Apple silicon Mac and display: built-in resolutions, every
-  "Looks like" option, notch sizes, Dock sizes and positions, menu bar items. Fill the table from
-  Apple's tech specs pages (support.apple.com "Tech Specs") and from `--print-screen` reports.
-- **Change scaling on our own Macs**: each "Looks like" option changes the points and the scale
-  factor, so two Macs cover many geometries. An external display at other scalings and a
-  non-Retina display cover more.
-- **Virtual machines** (UTM, `tart`) accept any display size: use them for odd resolutions and
-  scale factors (no notch there).
-- **Debug overlay** (`--debug-layout`): draws the zone, the notch rect, the status items and the
-  Dock frames, so a screenshot shows at once what went wrong.
-- **Reports from users**: a menu item "Copy diagnostics" copies the `--print-screen` output (no
-  personal data) for a GitHub issue; add a "Display" field to the bug report template. A TestFlight-
-  like public beta (a pre-release on GitHub) before each release, asking owners of other models to try.
-- **Safe defaults**: whenever a reading is missing or odd (zero sizes, a notch wider than half the
-  screen, a status bar thicker than 60 pt), fall back to the top bar status item rather than drawing
-  in a wrong place, and log it.
+the findings here as rules.
 
-The result of this step is a short "Rules" list replacing the bullets above, plus the test table.
+**Rules** (research done 2026-12-17: Ice, Boring Notch, NotchDrop, DynamicNotchKit, three Claude notch
+apps, Apple docs and forums; checked on the M1 where marked ✓):
+
+1. **Never branch on the model**: read geometry at run time, lay out in points, recompute on
+   `NSApplication.didChangeScreenParametersNotification`. A model table is for tests only.
+2. **Notch** = `safeAreaInsets.top > 0` **and** both `auxiliaryTopLeftArea` and
+   `auxiliaryTopRightArea` present. Rect: x = left area's `maxX`, width = right area's `minX` −
+   left area's `maxX`, height = `safeAreaInsets.top` (as Ice's `frameOfNotch`). No hard-coded
+   widths or "+4" fudges (Boring Notch drifted on new models, boring.notch#1760).
+3. **Menu bar height** = `frame.maxY − visibleFrame.maxY` of that screen (✓ 30 pt on the M1; the
+   WindowServer "Menubar" window at layer 24 is also 30 pt high). **Never `NSStatusBar.thickness`**:
+   it says 22 here and 24 on a 14" Pro whose strip is about 34 (Apple forum 779268).
+4. **Built-in display** = `CGDisplayIsBuiltin` of the screen's `NSScreenNumber`; not among the
+   screens ⇒ lid closed ⇒ no notch place (NotchDrop).
+5. **Dock** without permission: its side and thickness from `frame` vs `visibleFrame`, plus
+   `com.apple.dock` `orientation`, `tilesize`, `autohide`, `magnification`
+   (`CFPreferencesCopyAppValue`). AX `AXList` frames only when `AXIsProcessTrusted()`.
+   The Dock's layer-20 window is full-screen on macOS 27 (✓ 1440×900): its bounds say nothing
+   about the icons; use it only for "shown or hidden" (`kCGWindowIsOnscreen`, alpha).
+6. **Status items are a hint, not a must** ✓: from a terminal process `CGWindowListCopyWindowInfo`
+   showed no layer-25 windows at all on macOS 27.3 (7 on-screen windows in total). Menu bar
+   managers (Ice, Bartender) and "Allow in the Menu Bar" hide items too. Step 4 re-checks it from
+   the real app; until then the zone must work with an empty list (keep to the right of the
+   screen centre, as without AX).
+7. **Fullscreen and hidden bars** without polling: `NSWorkspace.activeSpaceDidChangeNotification`,
+   frontmost app changes, `NSApp.currentSystemPresentationOptions`, and
+   `NSWindow.didChangeOcclusionStateNotification` on our own panel. No private CGS calls
+   (Ice uses `CGSSpaceGetType`; it can break in any release).
+8. **Multiple displays**: read each screen on its own (Ice#114 used one display's height for all);
+   AX menu bar readings belong to the active screen only.
+9. **Safe defaults**: a missing or odd reading (zero sizes, a notch wider than half the screen, a
+   bar thicker than 60 pt) ⇒ the top bar status item, and a log line.
+10. **One pure layout function** (`Placement`): plain values in (frame, visibleFrame, safe top,
+    auxiliary areas, scale, Dock prefs, status item and menu rects), frames out; unit-tested with
+    the table below and every "Looks like" option.
+11. **Diagnostics**: `--print-screen`, `--debug-layout` overlay, and a "Copy diagnostics" menu item
+    (every screen's frame, visibleFrame, safe insets, auxiliary areas, scale; no personal data)
+    with a "Display" field in the bug template; a pre-release before each release.
+12. **VMs** (`tart set --display 1512x982pt`, UTM) for odd sizes and scales and for macOS 15;
+    they never have a notch.
+
+Known values (for the test table; measure the rest with `--print-screen`):
+
+| Model, "Looks like" | Values (pt) | Source |
+|---|---|---|
+| MacBook Air M1 13", 1440×900, macOS 27.3 | no notch; menu bar strip 30 (`thickness` 22); Dock strip 60 (bottom, tilesize 40) | ✓ our M1 |
+| MacBook Air M5 13.6", 1470×956, macOS 27.2 | safe top 32; each auxiliary area 645.5 wide ⇒ notch ≈ 179 | boring.notch#1760 |
+| MacBook Pro 14" M2 Pro | safe top 34, `thickness` 24 (scaling not stated) | Apple forum 779268 |
+| MacBook Pro 16", MacBook Air 15" | not found yet | |
+
 
 ### Development Macs (step 0 results)
 
@@ -151,8 +180,9 @@ Detecting it (verify each on the Mac first, pick the one that works on macOS 15 
 permission):
 - fullscreen: `NSWorkspace.activeSpaceDidChangeNotification`, then whether the frontmost window
   covers the whole screen (`CGWindowListCopyWindowInfo` bounds);
-- menu bar or Dock shown right now: the on-screen bounds of the menu bar window and of the Dock's
-  window in `CGWindowListCopyWindowInfo` (they move off screen when hidden), read every ~250 ms only
+- menu bar or Dock shown right now: the on-screen bounds of the menu bar window and whether the
+  Dock's window is on screen in `CGWindowListCopyWindowInfo` (the Dock's window is full-screen on
+  macOS 27, so its bounds do not move; step 0b rule 5), read every ~250 ms only
   while the bar is set to hide or a fullscreen app is in front; otherwise no polling;
 - settings: `defaults` `com.apple.dock autohide`, `NSGlobalDomain _HIHideMenuBar` (also
   `AppleMenuBarVisibleInFullscreen`), re-read on their change notifications.
@@ -198,7 +228,8 @@ Works like the Windows horizontal taskbar (PROTOCOL §5.4), with the menu bar as
   (plus the walk path while walking). Clicks outside the pet's pixels pass through
   (`ignoresMouseEvents` switched by hit-testing), so app menus underneath still work.
 - **Status items' left edge**: `CGWindowListCopyWindowInfo(.optionOnScreenOnly)`, windows at
-  `kCGStatusWindowLevel` (25) on the main display; bounds and owner need no permission. Re-read
+  `kCGStatusWindowLevel` (25) on the main display; bounds and owner need no permission. **Not seen
+  from a terminal on macOS 27.3** (step 0b rule 6): verify from the app first, else work without it. Re-read
   every 2 s and on app activation (`NSWorkspace.didActivateApplicationNotification`); menu bar
   managers (Bartender, Ice) move items, and the re-read follows them.
 - **App menus' right edge**: with Accessibility permission, the frontmost app's `AXMenuBar`
