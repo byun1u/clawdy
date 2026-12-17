@@ -3,11 +3,11 @@
 **A tiny pixel pet that lives on your Windows 11 taskbar and shows what Claude is doing.**
 It types while Claude works, waves when Claude has answered, gets its hand slapped when Claude needs your approval, throws confetti when a long task is done, and falls asleep when nothing happens. It fits any taskbar, and it even gets knocked aside when a new app's icon lands on its spot.
 
-[Українською](README.uk.md) · [How it works](docs/PROTOCOL.md) · [Windows](docs/windows.md)
+[Website](https://byun1u.github.io/clawdy/) · [Українською](README.uk.md) · [How it works](docs/PROTOCOL.md) · [Windows](docs/windows.md)
 
 [![Windows build](../../actions/workflows/windows.yml/badge.svg)](../../actions/workflows/windows.yml)
 
-> **Status:** Windows 11 works; the first release is on its way (until then, [build it from source](#build-from-source)). macOS: coming soon. Unofficial fan project, not affiliated with or endorsed by Anthropic. "Claude" is a trademark of Anthropic.
+> **Status:** Windows 11: [download the latest release](../../releases/latest). macOS: coming soon. Unofficial fan project, not affiliated with or endorsed by Anthropic. "Claude" is a trademark of Anthropic.
 
 <p align="center"><img src="docs/media/hero.gif" width="510" alt="Clawdy types on a laptop, puts it away, waves with a 'Waiting for you · 2 chats' bubble and walks along the taskbar"></p>
 
@@ -125,7 +125,7 @@ On a side taskbar, when Claude needs your approval, the second Clawdy comes out 
 ### Windows 11
 **You need:** Windows 11 and Claude (Claude Code in a terminal or VS Code, and/or Claude Desktop). Nothing else: no runtimes, no Python.
 
-1. Download `Clawdy-Setup-x.y.z.exe` from [Releases](../../releases) (the first release is coming soon; until then, [build it from source](#build-from-source)).
+1. Download `Clawdy-Setup-x.y.z.exe` from the [latest release](../../releases/latest). The installer is not code-signed yet, so Windows may say it protected your PC: click **More info**, then **Run anyway**.
 2. Run it. No admin rights needed (it installs for your user into `%LOCALAPPDATA%\Programs\Clawdy`).
    Until the builds are code-signed, Windows SmartScreen may say "Windows protected your PC": click **More info → Run anyway**.
 3. Clawdy appears on your taskbar. Start a Claude session and watch it get to work.

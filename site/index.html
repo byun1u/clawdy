@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Clawdy, the taskbar pet for Claude (Windows 11)</title>
+<meta name="description" content="Clawdy is a free, open-source pixel pet for the Windows 11 taskbar. It types while Claude Code works, waves when Claude has answered and tells you when Claude needs your approval.">
+<link rel="canonical" href="https://byun1u.github.io/clawdy/">
+<meta name="theme-color" content="#f7f1e8">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Clawdy">
+<meta property="og:title" content="Clawdy, the taskbar pet for Claude">
+<meta property="og:description" content="A tiny pixel pet on your Windows 11 taskbar that shows what Claude is doing.">
+<meta property="og:url" content="https://byun1u.github.io/clawdy/">
+<meta property="og:image" content="https://byun1u.github.io/clawdy/media/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="Clawdy, a pixel pet typing on a laptop on the Windows taskbar">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="media/favicon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="site.css">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "Clawdy",
+  "alternateName": "Clawdy Taskbar Pet",
+  "description": "A tiny pixel pet on the Windows 11 taskbar that shows what Claude Code is doing: typing, waiting for you, needing your approval, done.",
+  "applicationCategory": "DeveloperApplication",
+  "operatingSystem": "Windows 11",
+  "softwareVersion": "0.1.0",
+  "license": "https://opensource.org/licenses/MIT",
+  "url": "https://byun1u.github.io/clawdy/",
+  "downloadUrl": "https://github.com/byun1u/clawdy/releases/latest",
+  "codeRepository": "https://github.com/byun1u/clawdy",
+  "image": "https://byun1u.github.io/clawdy/media/social-preview.png",
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+}
+</script>
+</head>
+<body>
+<header class="nav">
+  <div class="container nav__row">
+    <a class="wordmark" href="./">Clawdy</a>
+    <a class="btn btn--quiet" href="https://github.com/byun1u/clawdy">Source on GitHub</a>
+  </div>
+</header>
+
+<main>
+  <section class="hero">
+    <div class="container hero__grid">
+      <div class="hero__text">
+        <h1>Claude’s status, on your taskbar.</h1>
+        <p class="lead">A tiny pixel pet that types, waves and waits with you.</p>
+        <div class="actions">
+          <a class="btn btn--primary" href="https://github.com/byun1u/clawdy/releases/latest">Download for Windows 11</a>
+        </div>
+        <p class="note">Free and open source. No admin rights, nothing else to install.</p>
+      </div>
+      <figure class="screen screen--hero">
+        <img src="media/hero.gif" width="510" height="246" alt="Clawdy types on a laptop on the Windows taskbar, puts it away, waves with a 'Waiting for you, 2 chats' bubble and walks along the taskbar" fetchpriority="high">
+      </figure>
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="q-what">
+    <div class="container">
+      <div class="head">
+        <h2 id="q-what">What does it do?</h2>
+        <p class="lead">It reacts to every Claude Code session you have open.</p>
+      </div>
+      <div class="switch" data-switch>
+        <div class="tabs" role="tablist" aria-label="What Clawdy does" hidden>
+          <button role="tab" id="t-work" aria-controls="p-work" aria-selected="true">Claude works</button>
+          <button role="tab" id="t-wait" aria-controls="p-wait" aria-selected="false" tabindex="-1">Claude answered</button>
+          <button role="tab" id="t-ask" aria-controls="p-ask" aria-selected="false" tabindex="-1">Needs approval</button>
+          <button role="tab" id="t-done" aria-controls="p-done" aria-selected="false" tabindex="-1">Done</button>
+          <button role="tab" id="t-err" aria-controls="p-err" aria-selected="false" tabindex="-1">Error</button>
+          <button role="tab" id="t-zz" aria-controls="p-zz" aria-selected="false" tabindex="-1">Quiet</button>
+        </div>
+        <div class="panel" role="tabpanel" id="p-work" aria-labelledby="t-work">
+          <figure class="screen"><img src="media/working.gif" width="510" height="246" alt="Clawdy pulls out a laptop and types" loading="lazy"></figure>
+          <div class="panel__text"><h3>Claude works</h3><p>It pulls out a laptop and types. The more sessions run, the faster it types.</p></div>
+        </div>
+        <div class="panel" role="tabpanel" id="p-wait" aria-labelledby="t-wait">
+          <figure class="screen"><img src="media/waiting.gif" width="510" height="246" alt="Clawdy waves with a 'Waiting for you' bubble and strolls along the taskbar" loading="lazy"></figure>
+          <div class="panel__text"><h3>Claude answered</h3><p>It waves with a bubble, then strolls along the taskbar. Gentle reminders, never a sound.</p></div>
+        </div>
+        <div class="panel" role="tabpanel" id="p-ask" aria-labelledby="t-ask">
+          <figure class="screen"><img src="media/attention.gif" width="510" height="246" alt="A second Clawdy runs in and slaps the first one's hand" loading="lazy"></figure>
+          <div class="panel__text"><h3>Needs your approval</h3><p>A second Clawdy runs in and slaps its hand. Not without your OK.</p></div>
+        </div>
+        <div class="panel" role="tabpanel" id="p-done" aria-labelledby="t-done">
+          <figure class="screen"><img src="media/done.gif" width="510" height="246" alt="Clawdy jumps in a burst of confetti" loading="lazy"></figure>
+          <div class="panel__text"><h3>Done</h3><p>A long task finished: it jumps in a burst of confetti.</p></div>
+        </div>
+        <div class="panel" role="tabpanel" id="p-err" aria-labelledby="t-err">
+          <figure class="screen"><img src="media/error.gif" width="510" height="246" alt="Clawdy looks around, confused, with an 'Error' bubble" loading="lazy"></figure>
+          <div class="panel__text"><h3>Error</h3><p>A session failed: it looks around, confused.</p></div>
+        </div>
+        <div class="panel" role="tabpanel" id="p-zz" aria-labelledby="t-zz">
+          <figure class="screen"><img src="media/sleeping.gif" width="510" height="246" alt="Clawdy lies down and sleeps" loading="lazy"></figure>
+          <div class="panel__text"><h3>Quiet</h3><p>Nothing happening: it lies down and sleeps until Claude starts again.</p></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="q-fit">
+    <div class="container">
+      <div class="head">
+        <h2 id="q-fit">Will it fit my taskbar?</h2>
+      </div>
+      <div class="bento">
+        <figure class="tile tile--tall">
+          <div class="screen screen--side"><img src="media/side.gif" width="684" height="930" alt="On a side taskbar a second Clawdy hops down the icons and lands on the first one's head" loading="lazy"></div>
+          <figcaption><b>Side taskbar.</b> It hops up and down, and its friend climbs down your icons.</figcaption>
+        </figure>
+        <figure class="tile">
+          <div class="screen"><img src="media/small.gif" width="510" height="198" alt="A three-quarter size Clawdy types and walks on a small taskbar" loading="lazy"></div>
+          <figcaption><b>Small taskbar.</b> The same pet at three-quarter size.</figcaption>
+        </figure>
+        <figure class="tile">
+          <div class="screen"><img src="media/knocked.gif" width="750" height="246" alt="A new app icon appears where Clawdy types and knocks it aside" loading="lazy"></div>
+          <figcaption><b>A new app?</b> Its icon knocks the pet over. It gets up and carries on.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="q-winter">
+    <div class="container split">
+      <div class="split__text">
+        <h2 id="q-winter">Is it snowing?</h2>
+        <p class="lead">15 December to 15 January: a beanie, a scarf and snow.</p>
+      </div>
+      <figure class="screen"><img src="media/newyear.gif" width="510" height="246" alt="Clawdy in a knitted beanie and a striped scarf types while snow falls" loading="lazy"></figure>
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="q-safe">
+    <div class="container rows">
+      <h2 id="q-safe">What does it change?</h2>
+      <dl>
+        <div class="row"><dt>Does it slow Claude down?</dt><dd>No. Its hook finishes in about 10 ms.</dd></div>
+        <div class="row"><dt>What does it touch?</dt><dd>Only its own hooks in <code>~/.claude/settings.json</code>, with a backup.</dd></div>
+        <div class="row"><dt>Does it send anything?</dt><dd>Nothing about you. It only checks GitHub for updates.</dd></div>
+        <div class="row"><dt>Do I need anything else?</dt><dd>No. No runtimes, no admin rights.</dd></div>
+      </dl>
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="q-where">
+    <div class="container">
+      <div class="head">
+        <h2 id="q-where">Where does it work?</h2>
+      </div>
+      <table class="table">
+        <thead><tr><th scope="col">Where Claude runs</th><th scope="col">What Clawdy shows</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Claude Code in a terminal</th><td>Everything</td></tr>
+          <tr><th scope="row">Claude Code in VS Code</th><td>Everything</td></tr>
+          <tr><th scope="row">Claude Desktop, Code tab</th><td>Everything</td></tr>
+          <tr><th scope="row">Claude Desktop chats</th><td>Answered and waiting for you</td></tr>
+          <tr><th scope="row">macOS</th><td>Coming soon</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="section section--close" aria-labelledby="q-get">
+    <div class="container split">
+      <div class="split__text">
+        <h2 id="q-get">Ready to meet it?</h2>
+        <p class="lead">Install it, start a Claude session and watch it get to work.</p>
+        <div class="actions">
+          <a class="btn btn--primary" href="https://github.com/byun1u/clawdy/releases/latest">Download for Windows 11</a>
+        </div>
+      </div>
+      <figure class="screen"><img src="media/multi.gif" width="510" height="246" alt="Clawdy types faster with several sessions running" loading="lazy"></figure>
+    </div>
+  </section>
+</main>
+
+<footer class="footer">
+  <div class="container footer__grid">
+    <p class="footer__sign">Made by <a href="https://github.com/byun1u">byun1u</a>, December 2026.</p>
+    <nav aria-label="Project">
+      <ul class="footer__links">
+        <li><a href="https://github.com/byun1u/clawdy">Source</a></li>
+        <li><a href="https://github.com/byun1u/clawdy/releases">Releases</a></li>
+        <li><a href="https://github.com/byun1u/clawdy/issues">Report a problem</a></li>
+        <li><a href="https://github.com/byun1u/clawdy#code-signing-policy">Code signing policy</a></li>
+      </ul>
+    </nav>
+    <p class="footer__legal">Unofficial fan project, not affiliated with or endorsed by Anthropic. Claude is a trademark of Anthropic. MIT License.</p>
+  </div>
+</footer>
+
+<script>
+// Tabs appear only with script; without it every panel shows in order.
+document.querySelectorAll('[data-switch]').forEach((sw) => {
+  const list = sw.querySelector('[role="tablist"]');
+  const tabs = [...list.querySelectorAll('[role="tab"]')];
+  const show = (t) => tabs.forEach((x) => {
+    const on = x === t;
+    x.setAttribute('aria-selected', String(on));
+    x.tabIndex = on ? 0 : -1;
+    document.getElementById(x.getAttribute('aria-controls')).hidden = !on;
+  });
+  tabs.forEach((t, i) => {
+    t.addEventListener('click', () => show(t));
+    t.addEventListener('keydown', (e) => {
+      const d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+      if (!d) return;
+      const n = tabs[(i + d + tabs.length) % tabs.length];
+      show(n); n.focus();
+    });
+  });
+  list.hidden = false;
+  sw.classList.add('is-tabbed');
+  show(tabs[0]);
+});
+</script>
+</body>
+</html>

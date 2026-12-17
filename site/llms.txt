@@ -1,0 +1,21 @@
+# Clawdy
+
+> Clawdy is a free, open-source (MIT) desktop pet for the Windows 11 taskbar that shows the state of your Claude sessions. It is an unofficial fan project, not made by or affiliated with Anthropic. macOS version: coming soon.
+
+Clawdy is a small pixel-art character that lives in the free space of the Windows 11 taskbar, next to the app icons. It reacts to every Claude Code session (in a terminal, in VS Code or in the Claude Desktop Code tab) and to Claude Desktop chats:
+
+- Claude is working: the pet pulls out a laptop and types, faster with more sessions.
+- Claude has answered and is waiting for you: it waves with a "Waiting for you" bubble, then strolls along the taskbar; reminders after 5, 10, 20 and 35 minutes, then it falls asleep. No sounds.
+- Claude needs your approval (a permission prompt): a second pet runs in and slaps its hand.
+- A long task is done: it jumps in confetti. A session failed: it looks around, confused.
+- Click the pet to see the list of waiting sessions; click a row to bring that session's existing window or terminal tab to the front.
+- Works on bottom, small and left/right (vertical) taskbars. A New Year theme (beanie, scarf, snow) runs from 15 December to 15 January.
+
+How it works: the installer merges small hooks into `~/.claude/settings.json` (keeping a backup; uninstalling removes only Clawdy's hooks). The hook helper finishes in about 10 ms and never blocks Claude. Clawdy does not read prompts, files or answers and sends nothing about you anywhere; its only network access is a daily update check against GitHub Releases. It needs only Windows 11 and Claude: no runtimes and no admin rights. Written in Rust, native Win32, very light on CPU and memory.
+
+## Links
+
+- [Download (latest release)](https://github.com/byun1u/clawdy/releases/latest): per-user installer, `Clawdy-Setup-X.Y.Z.exe`
+- [Source code and README](https://github.com/byun1u/clawdy)
+- [How the hooks and states work (PROTOCOL.md)](https://github.com/byun1u/clawdy/blob/main/docs/PROTOCOL.md)
+- [Report a problem](https://github.com/byun1u/clawdy/issues)

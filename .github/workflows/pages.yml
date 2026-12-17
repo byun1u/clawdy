@@ -1,0 +1,41 @@
+name: website
+
+# Publishes site/ to GitHub Pages (https://byun1u.github.io/clawdy/). The GIFs and the social
+# preview come from docs/media, the same files the README shows.
+on:
+  push:
+    branches: [main]
+    paths: ["site/**", "docs/media/**", ".github/workflows/pages.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Assemble the site
+        run: |
+          mkdir -p _site/media
+          cp -r site/. _site/
+          cp docs/media/*.gif docs/media/social-preview.png _site/media/
+          for f in $(grep -o 'media/[a-zA-Z0-9_.-]*' site/index.html | sort -u); do
+            test -f "_site/$f" || { echo "missing $f"; exit 1; }
+          done
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
