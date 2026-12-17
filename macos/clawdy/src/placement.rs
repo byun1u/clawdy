@@ -120,9 +120,9 @@ impl Screen {
         }
     }
 
-    /// The pet in the menu bar (§1 size rule, at most 1 pt per cell).
+    /// The pet in the menu bar: standing on the icons' line (`menu_ground`).
     pub fn top_bar_pet(&self) -> Pet {
-        Pet::fit(self.menu_bar_h, self.scale, true, 1.0)
+        Pet::menu_bar(self.menu_bar_h, self.scale)
     }
 
     /// The pet beside the Dock (at most 2 pt per cell, §4).
@@ -141,6 +141,23 @@ pub struct DockPrefs {
     pub magnification: bool,
 }
 
+/// The menu bar's ground line above its bottom edge: the status icons and the clock sit centred
+/// in the bar, about 17.5 pt tall, and the pet's feet stand where they end, not on the bar's
+/// edge. Measured on the M1 (macOS 27.3, 30 pt bar): icons and clock from 6.5 to 24 pt below
+/// the top, so their bottom is 6 pt above the bar's bottom edge.
+pub fn menu_ground(bar_h: f64) -> f64 {
+    (bar_h / 2.0 - 9.0).max(0.0).round()
+}
+
+/// Empty art rows under the feet at the bottom of every frame (full and compact atlases).
+fn rows_below_feet(compact: bool) -> i32 {
+    if compact { 1 } else { 2 }
+}
+
+/// Rows above the head that may be cut by the bar's top edge (PROTOCOL §5.4: 3 empty rows;
+/// in the atlases only the peaks of jumps and, New Year, the pompom's top row use them).
+const CUT_ROWS: i32 = 3;
+
 /// The pet's size on a bar: full or compact, pixels per art cell, and its frame in points.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pet {
@@ -148,9 +165,40 @@ pub struct Pet {
     pub px: i32,
     pub w: f64,
     pub h: f64,
+    /// How far the frame reaches under the feet (its empty bottom rows), in points: the frame's
+    /// bottom goes this much below the ground line.
+    pub below: f64,
 }
 
 impl Pet {
+    /// In the menu bar or a notch ear: feet on the icons' line (`menu_ground`), the biggest pet
+    /// whose body fits up to the bar's top (up to `CUT_ROWS` cut), at most 1 pt per cell.
+    pub fn menu_bar(bar_h: f64, scale: f64) -> Pet {
+        let band = ((bar_h - menu_ground(bar_h)) * scale).round() as i32;
+        let cap = scale.round().max(1.0) as i32;
+        for px in (1..=cap).rev() {
+            for compact in [false, true] {
+                let (cw, ch) = if compact { COMPACT } else { FULL };
+                let need = (ch - CUT_ROWS - rows_below_feet(compact)) * px;
+                if need <= band {
+                    return Pet {
+                        compact,
+                        px,
+                        w: (cw * px) as f64 / scale,
+                        h: (ch * px) as f64 / scale,
+                        below: (rows_below_feet(compact) * px) as f64 / scale,
+                    };
+                }
+            }
+        }
+        Pet::fit(bar_h, scale, true, 1.0)
+    }
+
+    /// The frame's bottom in a bar `bar_h` high, from the bar's bottom edge.
+    pub fn bottom_in(&self, bar_h: f64) -> f64 {
+        menu_ground(bar_h) - self.below
+    }
+
     /// PROTOCOL §5.4 counted in pixels: the biggest pet for a bar `thickness` points thick, at
     /// most `max_pt` points per art cell.
     pub fn fit(thickness: f64, scale: f64, horizontal: bool, max_pt: f64) -> Pet {
@@ -162,6 +210,7 @@ impl Pet {
             px,
             w: (cw * px) as f64 / scale,
             h: (ch * px) as f64 / scale,
+            below: 0.0,
         }
     }
 }
@@ -292,18 +341,15 @@ pub fn layout(r: &Readings, c: Choice) -> Layout {
 
 /// A status item on `screen`, with a reason.
 fn status_item(r: &Readings, screen: usize, why: Why) -> Layout {
-    let pet = r
-        .screens
-        .get(screen)
-        .map_or(Pet::fit(24.0, 2.0, true, 1.0), |s| {
-            // as high as the bar; with no reading, 24 pt as macOS 15 draws it
-            let bar = if s.menu_bar_h > 0.0 && s.menu_bar_h <= MAX_BAR {
-                s.menu_bar_h
-            } else {
-                24.0
-            };
-            Pet::fit(bar, s.scale.max(1.0), true, 1.0)
-        });
+    let pet = r.screens.get(screen).map_or(Pet::menu_bar(24.0, 2.0), |s| {
+        // as high as the bar; with no reading, 24 pt as macOS 15 draws it
+        let bar = if s.menu_bar_h > 0.0 && s.menu_bar_h <= MAX_BAR {
+            s.menu_bar_h
+        } else {
+            24.0
+        };
+        Pet::menu_bar(bar, s.scale.max(1.0))
+    });
     Layout {
         place: Placed::StatusItem,
         screen,
@@ -359,20 +405,10 @@ fn top_bar(r: &Readings, screen: usize) -> Layout {
         place: Placed::TopBar,
         screen,
         zone: strip,
-        home: (right - pet.w, centred(strip, pet.h)),
+        home: (right - pet.w, strip.y + pet.bottom_in(strip.h)),
         vertical: false,
         pet,
         fallback: None,
-    }
-}
-
-/// The pet's bottom in a horizontal strip: centred, or standing on the bottom edge when the pet
-/// is taller than the strip (as `pet_top` does on Windows).
-fn centred(strip: Rect, h: f64) -> f64 {
-    if strip.h >= h {
-        strip.y + (strip.h - h) / 2.0
-    } else {
-        strip.y
     }
 }
 
@@ -399,7 +435,7 @@ fn notch(r: &Readings, side: Side) -> Result<Layout, Option<Why>> {
     if odd_screen(s).is_some() || n.w <= 0.0 || n.w > s.frame.w / 2.0 || n.h > MAX_BAR {
         return Err(Some(Why::Odd("notch size")));
     }
-    let pet = Pet::fit(n.h, s.scale, true, 1.0);
+    let pet = Pet::menu_bar(n.h, s.scale);
     let ear_w = pet.w + GAP;
     let ear = |side: Side| match side {
         Side::Right => Rect {
@@ -445,7 +481,7 @@ fn notch(r: &Readings, side: Side) -> Result<Layout, Option<Why>> {
         place: Placed::Notch { side, panel },
         screen: i,
         zone: e,
-        home: (home_x, centred(e, pet.h)),
+        home: (home_x, e.y + pet.bottom_in(e.h)),
         vertical: false,
         pet,
         fallback: None,
@@ -702,10 +738,16 @@ mod tests {
 
     #[test]
     fn pet_sizes_on_known_bars() {
-        // M1, macOS 27: 30 pt = 60 px → compact at 2 px (1 pt) per cell
+        // M1, macOS 27: 30 pt bar, feet on the icons' line 6 pt up → 24 pt = 48 px above it;
+        // compact at 2 px needs (28 - 3 cut - 1 under the feet) × 2 = 48 → compact at 1 pt/cell
+        assert_eq!(menu_ground(30.0), 6.0);
         let p = m1().screen().top_bar_pet();
-        assert_eq!((p.compact, p.px, p.w, p.h), (true, 2, 39.0, 28.0));
-        // a 24 pt bar (macOS 15 look) = 48 px → full pet at 1 px per cell
+        assert_eq!(
+            (p.compact, p.px, p.w, p.h, p.below),
+            (true, 2, 39.0, 28.0, 1.0)
+        );
+        assert_eq!(p.bottom_in(30.0), 5.0);
+        // a 24 pt bar (macOS 15 look): ground 3, 21 pt = 42 px → full at 1 px per cell
         let p = mac(1440.0, 900.0, 24.0).screen().top_bar_pet();
         assert_eq!((p.compact, p.px, p.w, p.h), (false, 1, 26.0, 19.0));
         // Dock strip 60 pt = 120 px, at most 2 pt per cell → compact at 4 px
@@ -724,7 +766,7 @@ mod tests {
         assert_eq!(l.fallback, None);
         // no Accessibility: the right half, up to the status items
         assert_eq!(l.zone, rect(720.0, 870.0, 376.0, 30.0));
-        assert_eq!(l.home, (1096.0 - 39.0, 871.0));
+        assert_eq!(l.home, (1096.0 - 39.0, 875.0));
         // with Accessibility the zone starts after the app menus
         let r = Readings {
             menus_right: Some(400.0),
@@ -776,7 +818,7 @@ mod tests {
         let l = layout(&r, choice(PlaceKind::Notch));
         let n = r.screens[0].notch.unwrap();
         assert_eq!(n, rect(645.5, 924.0, 179.0, 32.0));
-        // 32 pt = 64 px → compact at 2 px; ear = pet + 4 pt
+        // 32 pt, ground 7 → 25 pt = 50 px → compact at 2 px; ear = pet + 4 pt
         assert_eq!((l.pet.compact, l.pet.px, l.pet.w), (true, 2, 39.0));
         let Placed::Notch { side, panel } = l.place else {
             panic!("{l:?}")
@@ -784,7 +826,7 @@ mod tests {
         assert_eq!(side, Side::Right);
         assert_eq!(panel, rect(645.5, 924.0, 179.0 + 43.0, 32.0));
         assert_eq!(l.zone, rect(824.5, 924.0, 43.0, 32.0));
-        assert_eq!(l.home, (826.5, 926.0));
+        assert_eq!(l.home, (826.5, 930.0));
     }
 
     #[test]
@@ -919,7 +961,11 @@ mod tests {
             // the panel starts at the notch, the ear right after it, all in the top strip
             assert_eq!(panel.x, (w - nw) / 2.0, "{w}x{h}");
             assert_eq!(l.zone.x, (w + nw) / 2.0, "{w}x{h}");
-            assert!(l.pet.h <= top, "{w}x{h}: pet {} tall", l.pet.h);
+            assert!(
+                l.pet.h - l.pet.below <= top + 3.0,
+                "{w}x{h}: pet {} tall",
+                l.pet.h
+            );
             assert!(l.home.1 >= h - top, "{w}x{h}: below the menu bar");
         }
     }

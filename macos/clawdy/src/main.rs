@@ -8,7 +8,9 @@
 //!      `Clawdy --debug-layout`   outline it on every display (Ctrl+C quits)
 //!      `Clawdy --version`
 
+mod ax;
 mod demo;
+mod menubar;
 mod overlay;
 mod pet;
 mod placement;

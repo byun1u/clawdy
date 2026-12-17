@@ -215,22 +215,30 @@ reads, AX reads, file and network work go to a background queue; the main thread
 
 ## 2. Top bar (menu bar)
 
-**As built (step 4, 2026-12-17): the pet lives in our own `NSStatusItem`.** On macOS 27 other
-apps' status items are not in the window list (step 0b rule 6), so the free-space panel below
-cannot know where they start. Our own item's window is always readable (probe on the M1: a new
-item lands at the left end of the status items, 46×30 pt at x 839). So the pet is drawn inside
-the item's button (`macos/clawdy/src/topbar.rs`, a `CALayer` with the pet layer):
-- macOS keeps its room next to the status icons; app menus and new icons never cover it, so the
-  knocks below do not happen in this place;
-- it hides with the menu bar by itself (auto-hide, fullscreen, §1.1) and Ice/Bartender can move
-  or hide it like any item;
-- walking widens the item to the left (up to 3 pet lengths, never past the screen centre without
-  the app menus' edge) and narrows it when the pet is home;
-- colours follow the button's own appearance (the see-through bar follows the wallpaper on
-  macOS 26+), not the system theme;
-- measured, release build, M1: 11 MB, CPU 0.03 % asleep, 0.4 % typing or walking, app 1 MB.
-The panel design below stays for reference (and for the notch ear's checks, which can use our
-item's x as the status items' edge).
+**As built (step 4, 2026-12-17), two modes** (`macos/clawdy/src/topbar.rs`):
+- **With Accessibility** (asked once, §1.2): a click-through panel over the whole free space,
+  from the frontmost app's menus to the status items. Both edges come from AX (`ax.rs`,
+  `menubar.rs`): `AXMenuBar` of the frontmost app, `AXExtrasMenuBar` of every app (on macOS 27
+  other apps' status items are not in the window list, step 0b rule 6). The pet walks the whole
+  space; a new status icon knocks it to the left, longer app menus to the right (`knock_dir`,
+  checked on the M1 with a test item). Reading is event-driven on a background thread: app
+  launched, quit or activated → read after 250 ms (a launched app again at 1 s and 5 s); apps
+  with items every 30 s; a full scan of every app (~3 s, mostly waiting) every 5 min. The panel
+  is not over fullscreen apps (no `.fullScreenAuxiliary`).
+- **Without Accessibility, or a menu bar that hides itself**: the pet inside our own
+  `NSStatusItem` button: macOS keeps its room next to the icons and hides it with the bar;
+  walking widens the item to the left; no knocks (nothing can cover it). The app starts this
+  way and moves into the panel once AX gives both edges (then reads again: our item's removal
+  moves the other items).
+- **Height and size**: the feet stand on the icons' line, `menu_ground` = bar/2 − 9 pt (M1,
+  30 pt bar: icons and clock end 6 pt above the bar's bottom, measured on screenshots), not on
+  the bar's edge. The pet is the biggest whose body fits from there to the bar's top with up to
+  3 rows cut (PROTOCOL §5.4): 30 pt bar → compact at 2 px (1 pt) per cell, its body as tall as
+  the icons; only the peaks of jumps and, New Year, the pompom's top row reach past the top.
+  Lying down (sleep) is one art row lower than standing, as drawn in the atlas.
+- **Colours** follow the bar's own appearance (the see-through bar follows the wallpaper).
+- **Measured**, release build, M1: panel 11–12 MB, CPU 0.07 % asleep, 0.4 % typing; status item
+  11 MB, 0.03 % asleep. App 1 MB.
 
 
 Works like the Windows horizontal taskbar (PROTOCOL §5.4), with the menu bar as the bar:
@@ -269,10 +277,7 @@ Works like the Windows horizontal taskbar (PROTOCOL §5.4), with the menu bar as
   items' bounds as the icons).
 - **Size**: read the menu bar's height at run time, never assume it. On the M1 with macOS 27,
   `NSStatusBar.system.thickness` = 22 pt but the strip above `visibleFrame` = 30 pt (step 0
-  results). The §1 size rule then gives, measured with `--print-screen`: 30 pt × 2 = 60 px →
-  **compact pet at 2 px (1 pt) per cell** (39×28 pt, nearly the bar's full height; the full pet at 2 px needs 70 px), which is
-  bigger than the full pet at 1 px (26×19 pt). A 24 pt bar (48 px) would give the full pet at
-  1 px. On a non-Retina external display (24–30 px) compact at 1 px per cell is the closest;
+  results). Size and height as built: see "As built" above (feet on the icons' line). On a non-Retina external display (24–30 px) compact at 1 px per cell is the closest;
   check it with the user.
 - **Hidden menu bar, fullscreen**: §1.1.
 
@@ -479,10 +484,11 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
    real Dock (running apps that are not kept, separators): step 5 must count those or use AX
    before the pet stands next to the Dock. Status items unknown → the top bar uses the status
    item until step 4 reads their edge.
-4. ✅ `TopBarHost` on the M1 (`topbar.rs`): the pet in our own status item (§2 "As built"),
-   walking widens the item, colours from the bar's appearance; plays every state in turn until
-   the hooks (step 8). To check by hand: menu bar auto-hide and a fullscreen app hide the pet
-   with the bar; a light wallpaper gives the light-bar colours; Ice/Bartender.
+4. ✅ `TopBarHost` on the M1 (`topbar.rs`, §2 "As built"): panel over the whole free space
+   with AX (walks it, knocked from both sides), status item without; feet on the icons' line;
+   plays every state in turn until the hooks (step 8). `CLAWDY_LOG=1` prints the free space.
+   To check by hand: fullscreen app and menu bar auto-hide; a light wallpaper; Ice/Bartender;
+   the first-run Accessibility prompt from the bundle (`open macos/build/Clawdy.app`).
 5. `DockHost` on the M1: bottom and side Dock, both sides, walking and hopping, knock by a new Dock
    icon, auto-hide.
 6. Places in Settings: offered places per Mac, default, fallback and return (scaling, displays
