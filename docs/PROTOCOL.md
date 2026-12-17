@@ -197,6 +197,10 @@ whatever was playing, the laptop is gone, and the pet then carries on with its s
 taskbar it tumbles in place. A scene in progress stops when the taskbar turns horizontal or the
 pet's size changes.
 
+**macOS** uses the same rules where its bar behaves like the taskbar: the Dock is the taskbar and its
+icons are the taskbar icons (walking or hopping, knocked away, the needs-permission scene); the top
+bar's status items act as icons. Places, sizes and the notch: docs/macos.md §1–4.
+
 ### 5.5 Pet themes
 Setting: **Default**, **New Year** or **Automatic** (New Year from 15 December to 15 January).
 New Year uses its own atlas with the same clips, each dressed in a knitted beanie and a red-green
