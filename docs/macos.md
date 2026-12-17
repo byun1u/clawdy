@@ -489,8 +489,19 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
    plays every state in turn until the hooks (step 8). `CLAWDY_LOG=1` prints the free space.
    To check by hand: fullscreen app and menu bar auto-hide; a light wallpaper; Ice/Bartender;
    the first-run Accessibility prompt from the bundle (`open macos/build/Clawdy.app`).
-5. `DockHost` on the M1: bottom and side Dock, both sides, walking and hopping, knock by a new Dock
-   icon, auto-hide.
+5. ✅ `DockHost` on the M1 (`dock.rs`, run with `--place dock [--side left|right]`): a click-through
+   panel beside the icons at level 21, feet on the icons' line (`dock_ground`: strip/2 + 2 −
+   0.41 × tilesize, measured 15.5 pt on the M1), sized above it (compact at 1.5 pt per cell for a
+   60 pt strip, at most 2 pt). The icons' length is `dock_length` (tiles × (tilesize + 2) +
+   separators × 0.4725 × tilesize + 5.1, exact against AX on the M1: 1032 pt) centred on the
+   display, from tile and separator counts: AX counts them in the Dock's `AXList` (counts are
+   not changed by magnification or the grow animation, frames are), else the Dock preferences
+   plus running apps that are not kept (Finder too) plus recent apps do. A launched app's icon
+   knocks the pet away about 1 s after the launch (read every 0.5 s for 6 s after launches and
+   quits, else every 30 s). Found: a launched app that is not kept also adds a recent-apps
+   separator. Release, M1: 10–12 MB, CPU 0.1 % asleep, 0.6 % walking.
+   Not done yet: a side Dock was not tried on the Mac (it needs the user's Dock moved), and an
+   auto-hiding Dock does not hide the pet yet (§1.1).
 6. Places in Settings: offered places per Mac, default, fallback and return (scaling, displays
    added or removed).
 7. `NotchHost` on the M4: ear beside the notch, both sides, walking ear, lid closed → back.

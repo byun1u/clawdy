@@ -3,6 +3,7 @@
 //! (real states come with the hooks, step 8).
 //!
 //! Run: `Clawdy [--state <name>] [--new-year]`   the pet in the top bar
+//!      `Clawdy --place dock [--side left|right] [--state <name>] [--new-year]`   beside the Dock
 //!      `Clawdy --test-window [--state <name>] [--new-year] [--light] [--compact] [--zoom <n>]`
 //!      `Clawdy --print-screen`   what the system says about each display, then exit
 //!      `Clawdy --debug-layout`   outline it on every display (Ctrl+C quits)
@@ -10,6 +11,7 @@
 
 mod ax;
 mod demo;
+mod dock;
 mod l10n;
 mod menubar;
 mod overlay;
@@ -41,9 +43,15 @@ fn main() {
     let _overlay = if flag("--debug-layout") {
         overlay::show(mtm)
     } else {
+        let place = args
+            .iter()
+            .position(|a| a == "--place")
+            .and_then(|i| args.get(i + 1))
+            .map(String::as_str);
         if flag("--test-window") {
             demo::run(mtm, &args);
-        } else {
+        } else if place != Some("dock") || !dock::run(mtm, &args) {
+            // the top bar is the default, and where an unavailable Dock place falls back to
             topbar::run(mtm, &args);
         }
         Vec::new()

@@ -5,7 +5,7 @@
 
 use objc2::MainThreadMarker;
 use objc2::runtime::AnyObject;
-use objc2_app_kit::NSScreen;
+use objc2_app_kit::{NSApplicationActivationPolicy, NSScreen, NSWorkspace};
 use objc2_core_foundation::{CFArray, CFString};
 use objc2_core_graphics::{
     CGDisplayIsBuiltin, CGWindowListCopyWindowInfo, CGWindowListOption, kCGNullWindowID,
@@ -79,34 +79,81 @@ pub fn dock_prefs() -> DockPrefs {
 /// Everything `placement::layout` needs, read now. Status items, app menus and Dock icons come
 /// in steps 4–5 (window list, Accessibility); until then they are unknown.
 pub fn readings(mtm: MainThreadMarker) -> Readings {
-    let wins = system_windows(mtm);
-    let status_left = wins
+    let status_left = system_windows(mtm)
         .iter()
         .filter(|w| w.layer == 25)
         .map(|w| w.bounds.x)
         .reduce(f64::min);
+    Readings {
+        status_left,
+        ..dock_readings(mtm)
+    }
+}
+
+/// The readings the Dock place needs: no window list (status items do not matter there).
+pub fn dock_readings(mtm: MainThreadMarker) -> Readings {
+    let status_left = None;
+    let (dock_tiles, dock_separators) = dock_tiles();
     Readings {
         screens: screens(mtm),
         dock: dock_prefs(),
         status_left,
         menus_right: None,
         dock_icons: None,
-        dock_items: dock_items(),
+        dock_tiles,
+        dock_separators,
     }
 }
 
-/// Items kept in the Dock plus the Trash (running apps not kept there come with AX, step 5).
-fn dock_items() -> usize {
+/// The Dock's tiles and separators, without AX (placement::dock_length): kept apps, running
+/// apps that are not kept (Finder among them), recent apps when shown, folders and files, the
+/// Trash; one separator before the folders, one more before a recent apps section.
+/// Matches AX exactly on the M1 (24 tiles, 1 separator, 1032 pt).
+fn dock_tiles() -> (usize, usize) {
     let defaults = NSUserDefaults::standardUserDefaults();
     let Some(d) = defaults.persistentDomainForName(&NSString::from_str("com.apple.dock")) else {
-        return 0;
+        return (0, 0);
     };
-    let count = |k: &str| {
+    let list = |k: &str| {
         d.objectForKey(&NSString::from_str(k))
             .and_then(|v| v.downcast::<NSArray>().ok())
-            .map_or(0, |a| a.count())
     };
-    count("persistent-apps") + count("persistent-others") + 1
+    let bundle_id = |item: &AnyObject| -> Option<String> {
+        let item = item.downcast_ref::<NSDictionary>()?;
+        let tile = item.objectForKey(&NSString::from_str("tile-data"))?;
+        let tile = tile.downcast_ref::<NSDictionary>()?;
+        let id = tile.objectForKey(&NSString::from_str("bundle-identifier"))?;
+        Some(id.downcast_ref::<NSString>()?.to_string())
+    };
+    let ids = |k: &str| -> Vec<String> {
+        list(k).map_or(Vec::new(), |a| {
+            a.iter().filter_map(|i| bundle_id(&i)).collect()
+        })
+    };
+    let kept = ids("persistent-apps");
+    let others = list("persistent-others").map_or(0, |a| a.count());
+    let running: Vec<String> = NSWorkspace::sharedWorkspace()
+        .runningApplications()
+        .iter()
+        .filter(|a| a.activationPolicy() == NSApplicationActivationPolicy::Regular)
+        .filter_map(|a| a.bundleIdentifier().map(|b| b.to_string()))
+        .filter(|b| !kept.contains(b))
+        .collect();
+    let show_recents = d
+        .objectForKey(&NSString::from_str("show-recents"))
+        .and_then(|v| v.downcast::<NSNumber>().ok())
+        .is_none_or(|n| n.boolValue());
+    let recents = if show_recents {
+        ids("recent-apps")
+            .iter()
+            .filter(|b| !kept.contains(b) && !running.contains(b))
+            .count()
+    } else {
+        0
+    };
+    let tiles = kept.len() + running.len() + recents + others + 1;
+    let separators = 1 + usize::from(recents > 0);
+    (tiles, separators)
 }
 
 /// A window of the WindowServer's list, bounds in AppKit global points.
@@ -209,7 +256,7 @@ pub fn report(mtm: MainThreadMarker) -> String {
             kind(p.compact),
             p.px
         );
-        match (sc.dock, sc.dock_pet()) {
+        match (sc.dock, sc.dock_pet(dock_prefs().tile_size)) {
             (Some((edge, t)), Some(p)) => {
                 let _ = writeln!(
                     s,

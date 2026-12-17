@@ -1,5 +1,6 @@
 //! The menu bar's free space, kept up to date on a background thread with Accessibility
-//! (`ax.rs`): the right edge of the frontmost app's menus and the left edge of the status items.
+//! (`ax.rs`): the right edge of the frontmost app's menus, the left edge of the status items and
+//! the Dock's tile counts.
 //! The main thread only reads the latest values (`Bar::get`); nothing here blocks it.
 //!
 //! Event-driven, to stay near 0 % CPU: an app launched, quit or came to the front (workspace
@@ -19,16 +20,22 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{
-    NSWorkspace, NSWorkspaceDidActivateApplicationNotification,
+    NSRunningApplication, NSWorkspace, NSWorkspaceDidActivateApplicationNotification,
     NSWorkspaceDidLaunchApplicationNotification, NSWorkspaceDidTerminateApplicationNotification,
 };
-use objc2_foundation::{NSNotification, NSObjectProtocol};
+use objc2_foundation::{NSNotification, NSObjectProtocol, NSString};
 
 use crate::ax;
 
 const EVERY: Duration = Duration::from_secs(30);
 const FULL_SCAN: Duration = Duration::from_secs(300);
-const LATE_ITEMS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(5)];
+/// A launched app is read again after these (status items and Dock icons often come late).
+const LATE_ITEMS: [Duration; 4] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(3),
+    Duration::from_secs(5),
+];
 /// After an event, wait this long for the menu bar to lay out before reading.
 const SETTLE: Duration = Duration::from_millis(250);
 
@@ -38,6 +45,8 @@ pub struct Edges {
     pub menus_right: Option<f64>,
     /// Left edge of the leftmost status item (other apps' only).
     pub status_left: Option<f64>,
+    /// The Dock's tiles and separators (counts survive magnification, §4).
+    pub dock: Option<(usize, usize)>,
 }
 
 #[derive(Clone)]
@@ -163,10 +172,12 @@ fn run(edges: Arc<Mutex<Edges>>, rx: Receiver<()>) {
             .find(|a| a.1)
             .and_then(|&(pid, _)| ax::menus_right(pid));
         let status_left = items.values().flatten().map(|i| i.0).reduce(f64::min);
+        let dock = dock_pid().and_then(ax::dock_counts);
         if let Ok(mut e) = edges.lock() {
             *e = Edges {
                 menus_right,
                 status_left,
+                dock,
             };
         }
         // sleep until poked, a late read is due, or the regular re-read
@@ -185,6 +196,14 @@ fn run(edges: Arc<Mutex<Edges>>, rx: Receiver<()>) {
             Err(RecvTimeoutError::Disconnected) => return,
         }
     }
+}
+
+fn dock_pid() -> Option<i32> {
+    NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(
+        "com.apple.dock",
+    ))
+    .firstObject()
+    .map(|a| a.processIdentifier())
 }
 
 fn put(items: &mut HashMap<i32, Vec<(f64, f64)>>, pid: i32, found: Vec<(f64, f64)>) {

@@ -28,6 +28,9 @@ pub struct PetLayer {
     cell: f64,
     cache: HashMap<ImageKey, CFRetained<CGImage>>,
     last: Option<(ImageKey, i32)>,
+    /// A vertical zone (side Dock) this many points high: positions run down from its top, the
+    /// frame's top along y (as on the Windows vertical taskbar).
+    vertical: Option<f64>,
 }
 
 impl PetLayer {
@@ -45,7 +48,14 @@ impl PetLayer {
             cell,
             cache: HashMap::new(),
             last: None,
+            vertical: None,
         }
+    }
+
+    /// Positions along a vertical zone `zone_h` points high (side Dock), or along x (None).
+    pub fn set_vertical(&mut self, zone_h: Option<f64>) {
+        self.vertical = zone_h;
+        self.last = None;
     }
 
     /// Shows the player's frame at its position when either changed; returns true when it did.
@@ -83,11 +93,19 @@ impl PetLayer {
             unsafe { self.layer.setContents(Some(contents)) };
         }
         let c = self.cell;
-        self.layer.setFrame(CGRect::new(
-            CGPoint::new(
+        let origin = match self.vertical {
+            // the frame's top `pos` cells down from the zone's top
+            Some(zone_h) => CGPoint::new(
+                self.origin.x - anchor as f64 * c,
+                self.origin.y + zone_h - (pos + clip.h as i32) as f64 * c,
+            ),
+            None => CGPoint::new(
                 self.origin.x + (pos - anchor) as f64 * c,
                 self.origin.y + (atlas.fh - clip.h as i32) as f64 * c,
             ),
+        };
+        self.layer.setFrame(CGRect::new(
+            origin,
             CGSize::new(clip.w as f64 * c, clip.h as f64 * c),
         ));
         CATransaction::commit();

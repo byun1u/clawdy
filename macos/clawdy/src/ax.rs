@@ -16,7 +16,7 @@ use objc2_application_services::{
     kAXTrustedCheckOptionPrompt,
 };
 use objc2_core_foundation::{
-    CFArray, CFBoolean, CFDictionary, CFRetained, CFString, CFType, CGPoint, CGSize,
+    CFArray, CFBoolean, CFDictionary, CFRetained, CFString, CFType, CGPoint, CGSize, Type,
 };
 
 /// How long one AX call may wait for an app that does not answer.
@@ -96,4 +96,32 @@ pub fn menus_right(pid: i32) -> Option<f64> {
 /// An app's status items as (left edge, width).
 pub fn status_items(pid: i32) -> Vec<(f64, f64)> {
     bar_items(pid, "AXExtrasMenuBar")
+}
+
+/// The Dock's tiles and separators, counted from its `AXList` (the Dock process). Counts, not
+/// frames: magnification and the Dock's grow animation change the frames, never the counts;
+/// `placement::dock_length` turns them into the length (exact on the M1).
+pub fn dock_counts(pid: i32) -> Option<(usize, usize)> {
+    let app = unsafe { AXUIElement::new_application(pid) };
+    unsafe { app.set_messaging_timeout(TIMEOUT_S) };
+    let kids = attr(&app, "AXChildren")?;
+    let kids = kids.downcast_ref::<CFArray>()?;
+    let element = |a: &CFArray, i: usize| -> Option<CFRetained<AXUIElement>> {
+        let item = unsafe { a.value_at_index(i as _) }.cast::<CFType>();
+        let item: &AXUIElement = unsafe { item.as_ref()? }.downcast_ref()?;
+        Some(item.retain())
+    };
+    let text = |e: &AXUIElement, a: &str| -> Option<String> {
+        Some(attr(e, a)?.downcast_ref::<CFString>()?.to_string())
+    };
+    let list = (0..kids.len())
+        .filter_map(|i| element(kids, i))
+        .find(|e| text(e, "AXRole").as_deref() == Some("AXList"))?;
+    let items = attr(&list, "AXChildren")?;
+    let items = items.downcast_ref::<CFArray>()?;
+    let separators = (0..items.len())
+        .filter_map(|i| element(items, i))
+        .filter(|e| text(e, "AXSubrole").as_deref() == Some("AXSeparatorDockItem"))
+        .count();
+    Some((items.len() - separators, separators))
 }

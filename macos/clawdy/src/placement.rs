@@ -14,6 +14,11 @@ const MAX_BAR: f64 = 60.0;
 /// A Dock's thickness when only its preferences are known (auto-hidden): icons plus padding.
 /// An estimate, to check against the visible frame on the Mac.
 const DOCK_PADDING: f64 = 16.0;
+/// Dock icons along the Dock (measured with AX on the M1, tilesize 40): each tile takes
+/// tilesize + 2, a separator 0.4725 × tilesize, and the list has 2.55 pt at each end.
+const DOCK_TILE_GAP: f64 = 2.0;
+const DOCK_SEPARATOR: f64 = 0.4725;
+const DOCK_ENDS: f64 = 5.1;
 
 /// A rectangle in AppKit global points.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -125,10 +130,14 @@ impl Screen {
         Pet::menu_bar(self.menu_bar_h, self.scale)
     }
 
-    /// The pet beside the Dock (at most 2 pt per cell, §4).
-    pub fn dock_pet(&self) -> Option<Pet> {
+    /// The pet beside the Dock (§4): on a bottom Dock feet on the icons' line, at most 2 pt
+    /// per cell; on a side Dock the whole frame across the strip.
+    pub fn dock_pet(&self, tile: f64) -> Option<Pet> {
         let (edge, t) = self.dock?;
-        Some(Pet::fit(t, self.scale, edge == DockEdge::Bottom, 2.0))
+        Some(match edge {
+            DockEdge::Bottom => Pet::on_ground(t - dock_ground(t, tile), self.scale, 2.0),
+            _ => Pet::fit(t, self.scale, false, 2.0),
+        })
     }
 }
 
@@ -139,6 +148,18 @@ pub struct DockPrefs {
     pub tile_size: f64,
     pub autohide: bool,
     pub magnification: bool,
+}
+
+/// The Dock icons' length along the Dock, from what the preferences and running apps say.
+pub fn dock_length(tile: f64, tiles: usize, separators: usize) -> f64 {
+    tiles as f64 * (tile + DOCK_TILE_GAP) + separators as f64 * DOCK_SEPARATOR * tile + DOCK_ENDS
+}
+
+/// The Dock icons' bottom above the screen's bottom edge in a bottom Dock strip `strip` high:
+/// the icons sit centred on the Dock (2 pt above the strip's middle) and their art ends at about
+/// 0.41 × tilesize below the centre (M1, tilesize 40: icons end 15.5 pt above the edge).
+pub fn dock_ground(strip: f64, tile: f64) -> f64 {
+    (strip / 2.0 + 2.0 - 0.41 * tile).max(0.0).round()
 }
 
 /// The menu bar's ground line above its bottom edge: the status icons and the clock sit centred
@@ -174,8 +195,15 @@ impl Pet {
     /// In the menu bar or a notch ear: feet on the icons' line (`menu_ground`), the biggest pet
     /// whose body fits up to the bar's top (up to `CUT_ROWS` cut), at most 1 pt per cell.
     pub fn menu_bar(bar_h: f64, scale: f64) -> Pet {
-        let band = ((bar_h - menu_ground(bar_h)) * scale).round() as i32;
-        let cap = scale.round().max(1.0) as i32;
+        Pet::on_ground(bar_h - menu_ground(bar_h), scale, 1.0)
+    }
+
+    /// Feet on a ground line with `band` points above it: the biggest pet whose body fits (up
+    /// to `CUT_ROWS` cut above the head), at most `max_pt` points per cell.
+    pub fn on_ground(band: f64, scale: f64, max_pt: f64) -> Pet {
+        let band_pt = band;
+        let band = (band * scale).round() as i32;
+        let cap = (max_pt * scale).round().max(1.0) as i32;
         for px in (1..=cap).rev() {
             for compact in [false, true] {
                 let (cw, ch) = if compact { COMPACT } else { FULL };
@@ -191,7 +219,7 @@ impl Pet {
                 }
             }
         }
-        Pet::fit(bar_h, scale, true, 1.0)
+        Pet::fit(band_pt, scale, true, max_pt)
     }
 
     /// The frame's bottom in a bar `bar_h` high, from the bar's bottom edge.
@@ -249,8 +277,10 @@ pub struct Readings {
     pub menus_right: Option<f64>,
     /// The Dock icons' extent along the Dock (x on a bottom Dock, y on a side one), from AX.
     pub dock_icons: Option<(f64, f64)>,
-    /// Items in the Dock (kept apps, running apps, separators, Trash) for an estimate without AX.
-    pub dock_items: usize,
+    /// Tiles in the Dock (kept apps, running apps that are not kept, folders, Trash) and its
+    /// separators, for an estimate without AX.
+    pub dock_tiles: usize,
+    pub dock_separators: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -525,16 +555,21 @@ fn dock(r: &Readings, side: Side) -> Result<Layout, Option<Why>> {
     let (lo, hi) = match r.dock_icons {
         Some(e) => e,
         None => {
-            if r.dock_items == 0 || r.dock.tile_size <= 0.0 {
+            if r.dock_tiles == 0 || r.dock.tile_size <= 0.0 {
                 return Err(Some(Why::Odd("Dock size unknown")));
             }
-            let len = r.dock_items as f64 * r.dock.tile_size + DOCK_PADDING;
+            let len = dock_length(r.dock.tile_size, r.dock_tiles, r.dock_separators);
             let (start, size) = if vertical { (f.y, f.h) } else { (f.x, f.w) };
             let mid = start + size / 2.0;
             (mid - len / 2.0, mid + len / 2.0)
         }
     };
-    let pet = Pet::fit(thickness, s.scale, !vertical, 2.0);
+    let ground = dock_ground(thickness, r.dock.tile_size);
+    let pet = if vertical {
+        Pet::fit(thickness, s.scale, false, 2.0)
+    } else {
+        Pet::on_ground(thickness - ground, s.scale, 2.0)
+    };
     let pet_len = if vertical { pet.h } else { pet.w };
     // the free range along the Dock; a side Dock stops below the menu bar
     let (start, end) = if vertical {
@@ -571,8 +606,8 @@ fn dock(r: &Readings, side: Side) -> Result<Layout, Option<Why>> {
                 w: b - a,
                 h: thickness,
             },
-            // standing on the screen's bottom edge (§4)
-            (home_along, f.y),
+            // feet on the icons' line, like in the menu bar
+            (home_along, f.y + ground - pet.below),
         ),
         DockEdge::Left | DockEdge::Right => {
             let x = if edge == DockEdge::Left {
@@ -709,7 +744,8 @@ mod tests {
             status_left: Some(1100.0),
             menus_right: None,
             dock_icons: Some((500.0, 940.0)),
-            dock_items: 11,
+            dock_tiles: 11,
+            dock_separators: 1,
         }
     }
 
@@ -750,9 +786,13 @@ mod tests {
         // a 24 pt bar (macOS 15 look): ground 3, 21 pt = 42 px → full at 1 px per cell
         let p = mac(1440.0, 900.0, 24.0).screen().top_bar_pet();
         assert_eq!((p.compact, p.px, p.w, p.h), (false, 1, 26.0, 19.0));
-        // Dock strip 60 pt = 120 px, at most 2 pt per cell → compact at 4 px
-        let p = m1().screen().dock_pet().unwrap();
-        assert_eq!((p.compact, p.px), (true, 4));
+        // Dock strip 60 pt, tilesize 40: icons end 16 pt up, 44 pt = 88 px above → compact at
+        // 3 px (1.5 pt) per cell (at 4 px it needs 96)
+        assert_eq!(dock_ground(60.0, 40.0), 16.0);
+        let p = m1().screen().dock_pet(40.0).unwrap();
+        assert_eq!((p.compact, p.px, p.w, p.below), (true, 3, 58.5, 1.5));
+        // the M1's Dock measured with AX: 22 apps + Downloads + Trash, 1 separator = 1032 pt
+        assert!((dock_length(40.0, 24, 1) - 1032.0).abs() < 0.1);
         // non-Retina external display, 24 px bar: the smallest pet, never nothing
         let p = external().screen().top_bar_pet();
         assert_eq!((p.compact, p.px), (true, 1));
@@ -982,7 +1022,7 @@ mod tests {
             }
         );
         assert_eq!(l.zone, rect(944.0, 0.0, 496.0, 60.0));
-        assert_eq!(l.home, (944.0, 0.0)); // next to the icons, on the bottom edge
+        assert_eq!(l.home, (944.0, 14.5)); // next to the icons, feet on their line
         let left = Choice {
             dock_side: Side::Left,
             ..choice(PlaceKind::Dock)
@@ -1046,13 +1086,13 @@ mod tests {
 
     #[test]
     fn dock_estimates_without_accessibility_or_when_hidden() {
-        // no AX: 11 items × 40 pt + 16, centred on 1440
         let r = Readings {
             dock_icons: None,
             ..readings(vec![m1().screen()])
         };
         let l = layout(&r, choice(PlaceKind::Dock));
-        assert_eq!(l.zone.x, 720.0 + 228.0 + GAP);
+        // no AX: 11 tiles × 42 + one separator + ends = 486 pt, centred on 1440
+        assert_eq!(l.zone.x, 720.0 + 243.0 + GAP);
         // auto-hidden Dock: no strip in the visible frame, size from tilesize
         let hidden = Mac { dock: None, ..m1() };
         let mut r = Readings {
