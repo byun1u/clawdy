@@ -112,7 +112,11 @@ impl Settings {
             let _ = std::fs::create_dir_all(dir);
         }
         if let Ok(text) = serde_json::to_string_pretty(&self.to_json()) {
-            let _ = std::fs::write(p, text + "\n");
+            // write a copy, then swap it in: a crash mid-write never leaves a cut-off file
+            let tmp = p.with_extension("json.tmp");
+            if std::fs::write(&tmp, text + "\n").is_ok() && std::fs::rename(&tmp, &p).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
         }
     }
 }

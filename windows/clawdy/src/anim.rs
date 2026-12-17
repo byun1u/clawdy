@@ -197,7 +197,6 @@ impl Atlas {
         self.clips.contains_key(name)
     }
 
-    /// Draws one frame into a top-down 32-bit buffer; `x` is where the pet's own 52-px frame goes.
     /// Draws on a light (`true`) or a dark taskbar. On a light one the white, the pale grey and
     /// the yellow would vanish: they get darker stand-ins, and the white (the beanie's pompom
     /// and cuff) a thin outline where it meets the background.
@@ -213,6 +212,7 @@ impl Atlas {
         }
     }
 
+    /// Draws one frame into a top-down 32-bit buffer; `x` is where the pet's own 52-px frame goes.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &self,
@@ -661,7 +661,8 @@ impl Player {
         // The first tick, or resumed after a pause: start counting from now. Never fast-forward
         // through missed frames: this runs on the UI thread of a window inside Explorer's
         // taskbar, and a long catch-up loop freezes the taskbar with it.
-        if self.last_tick == 0 || now.saturating_sub(self.last_tick) > 2_000 {
+        // (also when the clock went back: an NTP fix or a manual change would freeze the frames)
+        if self.last_tick == 0 || now < self.last_tick || now - self.last_tick > 2_000 {
             self.frame_start = now;
         }
         self.last_tick = now;
@@ -1077,6 +1078,30 @@ mod tests {
             assert!(started.elapsed() < std::time::Duration::from_millis(50));
             assert!(p.frame_start >= now, "frame_start {} < now", p.frame_start);
         }
+    }
+
+    #[test]
+    fn a_clock_that_goes_back_does_not_freeze_the_frames() {
+        let a = Atlas::load(false, false);
+        let mut p = Player::new(false);
+        p.x = 300;
+        let t = 1_797_000_000_000;
+        run(&mut p, &a, Base::Working { sessions: 1 }, t, 2_000);
+        let back = t - 10 * 60_000; // the clock jumped 10 min back
+        let mut frames = std::collections::BTreeSet::new();
+        for step in 0..100 {
+            p.tick(
+                back + step * 10,
+                Base::Working { sessions: 1 },
+                &a,
+                &bounds(),
+            );
+            frames.insert(p.frame);
+        }
+        assert!(
+            frames.len() > 1,
+            "frames still move after the clock went back: {frames:?}"
+        );
     }
 
     #[test]

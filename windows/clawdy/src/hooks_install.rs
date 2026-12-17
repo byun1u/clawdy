@@ -56,7 +56,6 @@ pub fn default_settings_path() -> Option<PathBuf> {
         .map(|home| Path::new(&home).join(".claude").join("settings.json"))
 }
 
-/// The hook command: the helper's absolute path, forward slashes, quoted (works in cmd and bash).
 /// The helper's path as the hook command: forward slashes, in double quotes, with `$` and the
 /// backtick escaped (Claude Code runs hooks through a POSIX shell on Windows too).
 pub fn hook_command(helper: &Path) -> String {

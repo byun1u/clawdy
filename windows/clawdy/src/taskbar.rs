@@ -142,7 +142,7 @@ pub fn icons_centered() -> bool {
 pub struct Probe {
     uia: IUIAutomation,
     cache: IUIAutomationCacheRequest,
-    all: IUIAutomationCondition,
+    buttons: IUIAutomationCondition,
 }
 
 impl Probe {
@@ -158,8 +158,16 @@ impl Probe {
             ] {
                 cache.AddProperty(property)?;
             }
-            let all = uia.CreateTrueCondition()?;
-            Ok(Self { uia, cache, all })
+            // buttons only: every element the zones need is one, and Explorer serves less
+            let buttons = uia.CreatePropertyCondition(
+                UIA_ControlTypePropertyId,
+                &windows::Win32::System::Variant::VARIANT::from(UIA_ButtonControlTypeId.0),
+            )?;
+            Ok(Self {
+                uia,
+                cache,
+                buttons,
+            })
         }
     }
 
@@ -181,7 +189,8 @@ impl Probe {
 
         unsafe {
             let root = self.uia.ElementFromHandle(HWND(tray as *mut _))?;
-            let found = root.FindAllBuildCache(TreeScope_Descendants, &self.all, &self.cache)?;
+            let found =
+                root.FindAllBuildCache(TreeScope_Descendants, &self.buttons, &self.cache)?;
             for i in 0..found.Length()? {
                 let element = found.GetElement(i)?;
                 if element.CachedControlType()? != UIA_ButtonControlTypeId {

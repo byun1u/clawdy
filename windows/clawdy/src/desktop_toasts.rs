@@ -265,8 +265,8 @@ pub fn watch(target: usize, msg: u32) {
             };
             let boxed = Box::into_raw(Box::new(event));
             if unsafe { PostMessageW(target as HWND, msg, 0, boxed as LPARAM) } == 0 {
+                // a full queue loses this one toast; watching goes on
                 drop(unsafe { Box::from_raw(boxed) });
-                return;
             }
         }
     }

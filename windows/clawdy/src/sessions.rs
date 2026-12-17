@@ -36,9 +36,17 @@ impl Event {
                 .get("claude_pid")
                 .and_then(Value::as_u64)
                 .map(|p| p as u32),
-            ts: v.get("ts").and_then(Value::as_u64)?,
+            // a time from the future would make every real event after it look old
+            ts: v.get("ts").and_then(Value::as_u64)?.min(future_limit()),
         })
     }
+}
+
+/// The latest event time accepted: now plus a little clock skew.
+fn future_limit() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(u64::MAX, |d| d.as_millis() as u64 + 5_000)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -238,7 +246,6 @@ impl Store {
         self.sessions.retain(|_, s| s.host != host);
     }
 
-    /// Drops sessions whose Claude Code process is gone.
     /// Drops sessions whose Claude process is gone. `taken` is when the process list was read:
     /// a session heard from since then may belong to a process that list does not show yet.
     pub fn retain_alive(&mut self, alive: impl Fn(u32) -> bool, taken: u64) {

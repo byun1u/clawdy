@@ -371,6 +371,7 @@ enum UpdateNews {
         manual: bool,
         result: Result<Option<update::Release>, String>,
     },
+    /// The installer was downloaded, checked and started (or not).
     Downloaded {
         manual: bool,
         result: Result<PathBuf, String>,
@@ -571,7 +572,7 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             with_app(|app| {
                 if snap.claude_running && !app.claude_running {
                     app.last_activity = now_ms(); // Claude was just started: wake up
-                    ensure_hooks();
+                    std::thread::spawn(ensure_hooks); // file I/O: never on the UI thread
                 }
                 app.claude_running = snap.claude_running;
                 app.refresh_theme(); // "Automatic" switches on 15 December and 16 January
@@ -660,6 +661,9 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                     app.atlas.set_light(app.light_bar);
                     if let Some(pet) = app.pet.as_mut() {
                         pet.last = None;
+                    }
+                    if let Some(g) = app.guest.as_mut() {
+                        g.last = None; // the second pet too
                     }
                     if let Some(b) = app.bubble.as_mut() {
                         b.hide();
@@ -810,6 +814,9 @@ impl App {
                 edge: layout.edge,
                 last: None,
             });
+            if self.pet.is_none() {
+                LAYOUT_WANTED.store(true, Ordering::SeqCst); // try again with the next layout
+            }
         }
         // the biggest pet that fits the taskbar's thickness
         let horizontal = layout.edge.horizontal();
@@ -900,10 +907,13 @@ impl App {
         self.update.busy = true;
         let controller = CONTROLLER.load(Ordering::SeqCst);
         std::thread::spawn(move || {
-            let news = UpdateNews::Downloaded {
-                manual,
-                result: update::download(&release),
-            };
+            // Download, check and start the installer here: CreateProcess can take seconds while
+            // antivirus scans a fresh file, and the UI thread must never stall (the pet lives in
+            // Explorer's taskbar).
+            let result = update::download(&release).and_then(|file| {
+                update::install(&file, settings::autostart_enabled()).map(|()| file)
+            });
+            let news = UpdateNews::Downloaded { manual, result };
             if !post_boxed(controller, WM_APP_UPDATE, news) {
                 UPDATE_LOST.store(true, Ordering::SeqCst);
             }
@@ -943,9 +953,7 @@ impl App {
                 }
             },
             UpdateNews::Downloaded { manual, result } => {
-                match result.and_then(|file| {
-                    update::install(&file, settings::autostart_enabled()).map(|()| file)
-                }) {
+                match result {
                     Ok(file) => {
                         // the installer stops this app and starts the new version
                         eprintln!("update: running {}", file.display());
@@ -1018,13 +1026,16 @@ impl App {
         })
     }
 
-    /// Moves the snowflakes (New Year, idle and sleeping); returns true when the frame changed.
+    /// Moves the snowflakes (New Year, whatever the pet does); returns true when the frame changed.
     fn step_snow(&mut self, now: u64, snowing: bool) -> bool {
         if !snowing {
             let had = !self.snow.is_empty();
             self.snow.clear();
             self.snow_at = 0;
             return had;
+        }
+        if now < self.snow_at {
+            self.snow_at = now; // the clock went back: go on from here
         }
         if now < self.snow_at + 60 {
             return false;
@@ -1499,6 +1510,7 @@ fn darker(c: u32) -> Option<u32> {
         0xD87850 => Some(0xFFB0_6040),
         0xD63B3B => Some(0xFFA8_2A2A),
         0xF2F2F2 => Some(0xFFE6_E6E6),
+        0xDCE2E8 => Some(0xFFC4_CCD5), // the pompom's white on a light taskbar
         _ => None,
     }
 }

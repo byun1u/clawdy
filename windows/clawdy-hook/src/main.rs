@@ -31,7 +31,9 @@ use windows_sys::Win32::System::Threading::{
 };
 
 const MAX_STDIN: u64 = 1 << 20;
-const PIPE_WAIT_MS: u32 = 200;
+/// How long a hook waits for a busy pipe, per attempt: the hook must stay well under 20 ms even
+/// when the pipe is busy (four attempts at most), so a busy moment may lose one event.
+const PIPE_WAIT_MS: u32 = 4;
 const MAX_DEPTH: usize = 16;
 
 fn main() {
@@ -65,12 +67,30 @@ fn run() -> Option<()> {
 }
 
 fn pipe_name() -> Vec<u16> {
-    let user: String = std::env::var("USERNAME")
-        .unwrap_or_default()
+    wide(&format!(
+        r"\\.\pipe\clawdy-{}",
+        pipe_user(&std::env::var("USERNAME").unwrap_or_default())
+    ))
+}
+
+/// The username part of the pipe name (PROTOCOL §3; the app has the same function): its ASCII letters, digits, `-` and `_`,
+/// plus a hash of the whole name when anything else was dropped, so users whose names are not
+/// ASCII (Cyrillic, say) never share one pipe.
+fn pipe_user(name: &str) -> String {
+    let kept: String = name
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
         .collect();
-    wide(&format!(r"\\.\pipe\clawdy-{user}"))
+    if kept.chars().count() == name.chars().count() {
+        return kept;
+    }
+    let mut hash: u32 = 0x811C_9DC5; // FNV-1a over the UTF-16 units
+    for unit in name.encode_utf16() {
+        for byte in unit.to_le_bytes() {
+            hash = (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193);
+        }
+    }
+    format!("{kept}-{hash:08x}")
 }
 
 fn send(name: &[u16], data: &[u8]) -> Option<()> {

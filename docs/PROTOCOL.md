@@ -87,7 +87,7 @@ transcript path and tool names are not sent: the app does not need them).
 
 | Platform | Endpoint |
 |---|---|
-| Windows | named pipe `\\.\pipe\clawdy-<USERNAME>` (byte mode; the app is the server) |
+| Windows | named pipe `\\.\pipe\clawdy-<USERNAME>` (byte mode; the app is the server). `<USERNAME>` keeps only `A-Z a-z 0-9 - _`; when any other character was dropped (a Cyrillic name, say), `-<8 hex digits>` follows: the 32-bit FNV-1a hash of the UTF-16 username, so two such users never share a name |
 | macOS | Unix domain socket `/tmp/clawdy-<uid>.sock` (stream) |
 
 Only the user's own processes may use the endpoint:
