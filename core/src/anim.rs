@@ -19,6 +19,9 @@ const ATLAS_NEW_YEAR_COMPACT: &str =
 /// sits inside them).
 pub const FULL: (i32, i32) = (52, 38);
 pub const COMPACT: (i32, i32) = (39, 28);
+/// The widest clip in art cells, full and compact (the attention scene): a place must have at
+/// least this much room for every animation (a test checks it against the atlases).
+pub const WIDEST: (i32, i32) = (112, 84);
 /// Typing frame time factor for 1, 2, 3, 4, 5+ working sessions (PROTOCOL §5.1).
 const TYPING_SPEED: [f32; 5] = [1.0, 0.8, 0.65, 0.55, 0.48];
 /// Walking moves this many art pixels per walk frame (100 ms).
@@ -861,6 +864,15 @@ mod tests {
                 }
                 assert_eq!(key(&fine), key(&lazy), "{base:?} at {t} ms");
             }
+        }
+    }
+
+    #[test]
+    fn widest_matches_the_atlases() {
+        for (new_year, compact) in [(false, false), (false, true), (true, false), (true, true)] {
+            let a = Atlas::load(new_year, compact);
+            let widest = a.clips.values().map(|c| c.w as i32).max().unwrap();
+            assert_eq!(widest, if compact { WIDEST.1 } else { WIDEST.0 });
         }
     }
 

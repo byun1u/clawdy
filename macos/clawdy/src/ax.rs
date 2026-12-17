@@ -52,11 +52,16 @@ fn value<T: Default>(v: &CFType, kind: AXValueType) -> Option<T> {
     ok.then_some(out)
 }
 
-/// An element's left edge and width.
-fn span(e: &AXUIElement) -> Option<(f64, f64)> {
+/// An element's frame: x, y (from the top of the main display), width, height.
+fn frame(e: &AXUIElement) -> Option<(f64, f64, f64, f64)> {
     let pos: CGPoint = value(&*attr(e, "AXPosition")?, AXValueType::CGPoint)?;
     let size: CGSize = value(&*attr(e, "AXSize")?, AXValueType::CGSize)?;
-    Some((pos.x, size.width))
+    Some((pos.x, pos.y, size.width, size.height))
+}
+
+/// An element's left edge and width.
+fn span(e: &AXUIElement) -> Option<(f64, f64)> {
+    frame(e).map(|f| (f.0, f.2))
 }
 
 /// The children of an app's menu bar (`AXMenuBar` or `AXExtrasMenuBar`).
@@ -98,25 +103,32 @@ pub fn status_items(pid: i32) -> Vec<(f64, f64)> {
     bar_items(pid, "AXExtrasMenuBar")
 }
 
-/// The Dock's tiles and separators, counted from its `AXList` (the Dock process). Counts, not
-/// frames: magnification and the Dock's grow animation change the frames, never the counts;
-/// `placement::dock_length` turns them into the length (exact on the M1).
-pub fn dock_counts(pid: i32) -> Option<(usize, usize)> {
+fn element(a: &CFArray, i: usize) -> Option<CFRetained<AXUIElement>> {
+    let item = unsafe { a.value_at_index(i as _) }.cast::<CFType>();
+    let item: &AXUIElement = unsafe { item.as_ref()? }.downcast_ref()?;
+    Some(item.retain())
+}
+
+fn text(e: &AXUIElement, a: &str) -> Option<String> {
+    Some(attr(e, a)?.downcast_ref::<CFString>()?.to_string())
+}
+
+/// The Dock process's `AXList`: every icon, the separators and the Trash.
+fn dock_list(pid: i32) -> Option<CFRetained<AXUIElement>> {
     let app = unsafe { AXUIElement::new_application(pid) };
     unsafe { app.set_messaging_timeout(TIMEOUT_S) };
     let kids = attr(&app, "AXChildren")?;
     let kids = kids.downcast_ref::<CFArray>()?;
-    let element = |a: &CFArray, i: usize| -> Option<CFRetained<AXUIElement>> {
-        let item = unsafe { a.value_at_index(i as _) }.cast::<CFType>();
-        let item: &AXUIElement = unsafe { item.as_ref()? }.downcast_ref()?;
-        Some(item.retain())
-    };
-    let text = |e: &AXUIElement, a: &str| -> Option<String> {
-        Some(attr(e, a)?.downcast_ref::<CFString>()?.to_string())
-    };
-    let list = (0..kids.len())
+    (0..kids.len())
         .filter_map(|i| element(kids, i))
-        .find(|e| text(e, "AXRole").as_deref() == Some("AXList"))?;
+        .find(|e| text(e, "AXRole").as_deref() == Some("AXList"))
+}
+
+/// The Dock's tiles and separators. Counts, not frames: magnification and the Dock's grow
+/// animation change the frames, never the counts; `placement::dock_length` turns them into the
+/// length at rest (exact on the M1).
+pub fn dock_counts(pid: i32) -> Option<(usize, usize)> {
+    let list = dock_list(pid)?;
     let items = attr(&list, "AXChildren")?;
     let items = items.downcast_ref::<CFArray>()?;
     let separators = (0..items.len())
@@ -124,4 +136,23 @@ pub fn dock_counts(pid: i32) -> Option<(usize, usize)> {
         .filter(|e| text(e, "AXSubrole").as_deref() == Some("AXSeparatorDockItem"))
         .count();
     Some((items.len() - separators, separators))
+}
+
+/// The Dock's icon list frame now (x, y from the top of the main display, width, height): grows
+/// while the mouse magnifies it. Under 1 ms on the M1.
+pub fn dock_frame(pid: i32) -> Option<(f64, f64, f64, f64)> {
+    frame(&*dock_list(pid)?)
+}
+
+/// The Dock at rest: its list frame and one app tile's width and height (icon + 2 pt along the
+/// Dock: macOS shrinks the icons when the Dock would not fit the display, so the tile size setting
+/// is not enough).
+#[allow(clippy::type_complexity)]
+pub fn dock_rest(pid: i32) -> Option<((f64, f64, f64, f64), (f64, f64))> {
+    let list = dock_list(pid)?;
+    let items = attr(&list, "AXChildren")?;
+    let items = items.downcast_ref::<CFArray>()?;
+    let first = element(items, 0)?;
+    let tile = frame(&first)?;
+    Some((frame(&list)?, (tile.2, tile.3)))
 }

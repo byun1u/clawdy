@@ -15,8 +15,8 @@ use objc2_core_graphics::{
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSRect, NSString, NSUserDefaults};
 
 use crate::placement::{
-    Choice, DockPrefs, Geometry, PlaceKind, Readings, Rect, Screen, Side, default_place, layout,
-    offered,
+    Choice, DockPrefs, Geometry, PlaceKind, Readings, Rect, Screen, Side, default_place,
+    dock_sides, layout, offered,
 };
 
 pub fn screens(mtm: MainThreadMarker) -> Vec<Screen> {
@@ -100,6 +100,7 @@ pub fn dock_readings(mtm: MainThreadMarker) -> Readings {
         status_left,
         menus_right: None,
         dock_icons: None,
+        dock_icon: None,
         dock_tiles,
         dock_separators,
     }
@@ -280,6 +281,11 @@ pub fn report(mtm: MainThreadMarker) -> String {
         "places offered: {} (default {:?})",
         names.join(", "),
         default_place(&r.screens)
+    );
+    let _ = writeln!(
+        s,
+        "dock sides with room for every animation: {:?}",
+        dock_sides(&r)
     );
     for place in [PlaceKind::Notch, PlaceKind::TopBar, PlaceKind::Dock] {
         let c = Choice {

@@ -198,7 +198,7 @@ fn run(edges: Arc<Mutex<Edges>>, rx: Receiver<()>) {
     }
 }
 
-fn dock_pid() -> Option<i32> {
+pub fn dock_pid() -> Option<i32> {
     NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(
         "com.apple.dock",
     ))

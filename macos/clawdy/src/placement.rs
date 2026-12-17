@@ -4,7 +4,7 @@
 //!
 //! Coordinates are AppKit global points: origin at the bottom left of the main display, y up.
 
-use clawdy_core::anim::{COMPACT, FULL};
+use clawdy_core::anim::{COMPACT, FULL, WIDEST};
 use clawdy_core::fit::pet_size;
 
 /// Space kept between the pet and the status items, app menus or Dock icons.
@@ -19,6 +19,10 @@ const DOCK_PADDING: f64 = 16.0;
 const DOCK_TILE_GAP: f64 = 2.0;
 const DOCK_SEPARATOR: f64 = 0.4725;
 const DOCK_ENDS: f64 = 5.1;
+/// A bottom Dock's strip is its icons + this (tilesize 16, 28, 40 on the M1: 36, 48, 60 pt).
+const DOCK_STRIP_EXTRA: f64 = 20.0;
+/// A Dock too long for the display stops this far from each edge (M1: tilesize 64+ → 41..1399).
+const DOCK_MARGIN: f64 = 41.0;
 
 /// A rectangle in AppKit global points.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -189,6 +193,8 @@ pub struct Pet {
     /// How far the frame reaches under the feet (its empty bottom rows), in points: the frame's
     /// bottom goes this much below the ground line.
     pub below: f64,
+    /// The room every animation needs along the bar (the widest clip), in points.
+    pub room: f64,
 }
 
 impl Pet {
@@ -215,6 +221,7 @@ impl Pet {
                         w: (cw * px) as f64 / scale,
                         h: (ch * px) as f64 / scale,
                         below: (rows_below_feet(compact) * px) as f64 / scale,
+                        room: widest(compact, px, scale),
                     };
                 }
             }
@@ -239,8 +246,14 @@ impl Pet {
             w: (cw * px) as f64 / scale,
             h: (ch * px) as f64 / scale,
             below: 0.0,
+            room: widest(compact, px, scale),
         }
     }
+}
+
+/// The widest clip in points for a pet of this size (`core::anim::WIDEST`).
+fn widest(compact: bool, px: i32, scale: f64) -> f64 {
+    ((if compact { WIDEST.1 } else { WIDEST.0 }) * px) as f64 / scale
 }
 
 /// Which way from the notch or the Dock icons. On a side Dock: Left = above the icons, Right =
@@ -277,6 +290,9 @@ pub struct Readings {
     pub menus_right: Option<f64>,
     /// The Dock icons' extent along the Dock (x on a bottom Dock, y on a side one), from AX.
     pub dock_icons: Option<(f64, f64)>,
+    /// The icons' real size from AX (a tile's width − 2): smaller than the setting when macOS
+    /// shrinks a Dock that would not fit the display.
+    pub dock_icon: Option<f64>,
     /// Tiles in the Dock (kept apps, running apps that are not kept, folders, Trash) and its
     /// separators, for an estimate without AX.
     pub dock_tiles: usize,
@@ -340,6 +356,17 @@ pub fn offered(screens: &[Screen]) -> Vec<PlaceKind> {
     }
     out.extend([PlaceKind::TopBar, PlaceKind::Dock]);
     out
+}
+
+/// The Dock's sides Settings may offer now: those with room for every animation (a side without
+/// it is not offered, and a chosen one falls back).
+pub fn dock_sides(r: &Readings) -> Vec<Side> {
+    [Side::Left, Side::Right]
+        .into_iter()
+        .filter(|&side| {
+            matches!(dock(r, side), Ok(Layout { place: Placed::Dock { side: s, .. }, .. }) if s == side)
+        })
+        .collect()
 }
 
 /// First run: next to the notch on a Mac with a notch, else the top bar.
@@ -551,25 +578,35 @@ fn dock(r: &Readings, side: Side) -> Result<Layout, Option<Why>> {
     if thickness <= 0.0 || thickness > across / 3.0 {
         return Err(Some(Why::Odd("Dock thickness")));
     }
+    // The icons' real size: from AX, else the setting, never more than the strip allows (the
+    // strip is the icons + 20 pt up to tilesize 40, measured on the M1).
+    let tile = r
+        .dock_icon
+        .unwrap_or_else(|| r.dock.tile_size.min(thickness - DOCK_STRIP_EXTRA));
     // the icons along the Dock: AX frames, else an estimate centred on the display
     let (lo, hi) = match r.dock_icons {
         Some(e) => e,
         None => {
-            if r.dock_tiles == 0 || r.dock.tile_size <= 0.0 {
+            if r.dock_tiles == 0 || tile <= 0.0 {
                 return Err(Some(Why::Odd("Dock size unknown")));
             }
-            let len = dock_length(r.dock.tile_size, r.dock_tiles, r.dock_separators);
             let (start, size) = if vertical { (f.y, f.h) } else { (f.x, f.w) };
+            // macOS keeps a full Dock DOCK_MARGIN from each display edge, shrinking its icons
+            let len =
+                dock_length(tile, r.dock_tiles, r.dock_separators).min(size - 2.0 * DOCK_MARGIN);
             let mid = start + size / 2.0;
             (mid - len / 2.0, mid + len / 2.0)
         }
     };
-    let ground = dock_ground(thickness, r.dock.tile_size);
+    let ground = dock_ground(thickness, tile);
     let pet = if vertical {
         Pet::fit(thickness, s.scale, false, 2.0)
     } else {
         Pet::on_ground(thickness - ground, s.scale, 2.0)
     };
+    // every animation must fit beside the icons: the widest clip along a bottom Dock, two pets
+    // (a hop) along a side one; else the side is not offered (`dock_sides`)
+    let need = if vertical { 2.0 * pet.h } else { pet.room };
     let pet_len = if vertical { pet.h } else { pet.w };
     // the free range along the Dock; a side Dock stops below the menu bar
     let (start, end) = if vertical {
@@ -588,7 +625,7 @@ fn dock(r: &Readings, side: Side) -> Result<Layout, Option<Why>> {
     };
     let Some(side) = [side, other(side)]
         .into_iter()
-        .find(|&sd| range(sd).1 - range(sd).0 >= pet_len)
+        .find(|&sd| range(sd).1 - range(sd).0 >= need)
     else {
         return Err(Some(Why::NoRoom));
     };
@@ -746,6 +783,7 @@ mod tests {
             dock_icons: Some((500.0, 940.0)),
             dock_tiles: 11,
             dock_separators: 1,
+            dock_icon: None,
         }
     }
 
@@ -1082,6 +1120,36 @@ mod tests {
         let l = layout(&r, choice(PlaceKind::Dock));
         assert_eq!(l.zone, rect(0.0, 0.0, 60.0, 196.0));
         assert_eq!(l.home.1, 196.0 - l.pet.h);
+    }
+
+    #[test]
+    fn a_dock_too_long_for_the_display_is_kept_off_its_edges() {
+        // tilesize 64 with 24 tiles would be 1600 pt: macOS shrinks it to 41..1399 (M1); the
+        // strip was 77 pt there
+        let m = Mac {
+            dock: Some((DockEdge::Bottom, 77.0)),
+            ..m1()
+        };
+        let mut r = Readings {
+            dock_icons: None,
+            dock_tiles: 24,
+            ..readings(vec![m.screen()])
+        };
+        r.dock.tile_size = 64.0;
+        // 41 pt left on each side: no room for the animations, so no Dock place at all
+        assert!(dock_sides(&r).is_empty());
+        let l = layout(&r, choice(PlaceKind::Dock));
+        assert_eq!((l.place, l.fallback), (Placed::TopBar, Some(Why::NoRoom)));
+        // with 20 tiles it is not shrunk (1212 pt), but 110 pt a side is less than the widest
+        // clip (84 cells at 2 pt = 168): still no room
+        r.dock_tiles = 20;
+        assert!(dock_sides(&r).is_empty());
+        // with 15 tiles (917 pt) both sides fit
+        r.dock_tiles = 15;
+        assert_eq!(dock_sides(&r), vec![Side::Left, Side::Right]);
+        let l = layout(&r, choice(PlaceKind::Dock));
+        assert_eq!(l.pet.room, 168.0);
+        assert!((l.zone.x - (720.0 + 458.5 + GAP)).abs() < 0.5, "{}", l.zone);
     }
 
     #[test]

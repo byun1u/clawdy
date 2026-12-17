@@ -490,18 +490,29 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
    To check by hand: fullscreen app and menu bar auto-hide; a light wallpaper; Ice/Bartender;
    the first-run Accessibility prompt from the bundle (`open macos/build/Clawdy.app`).
 5. ✅ `DockHost` on the M1 (`dock.rs`, run with `--place dock [--side left|right]`): a click-through
-   panel beside the icons at level 21, feet on the icons' line (`dock_ground`: strip/2 + 2 −
-   0.41 × tilesize, measured 15.5 pt on the M1), sized above it (compact at 1.5 pt per cell for a
-   60 pt strip, at most 2 pt). The icons' length is `dock_length` (tiles × (tilesize + 2) +
-   separators × 0.4725 × tilesize + 5.1, exact against AX on the M1: 1032 pt) centred on the
-   display, from tile and separator counts: AX counts them in the Dock's `AXList` (counts are
-   not changed by magnification or the grow animation, frames are), else the Dock preferences
-   plus running apps that are not kept (Finder too) plus recent apps do. A launched app's icon
-   knocks the pet away about 1 s after the launch (read every 0.5 s for 6 s after launches and
-   quits, else every 30 s). Found: a launched app that is not kept also adds a recent-apps
-   separator. Release, M1: 10–12 MB, CPU 0.1 % asleep, 0.6 % walking.
-   Not done yet: a side Dock was not tried on the Mac (it needs the user's Dock moved), and an
-   auto-hiding Dock does not hide the pet yet (§1.1).
+   panel beside the icons at level 21, feet on the icons' line (`dock_ground`), sized from the
+   Dock **at rest** (compact at 1.5 pt per cell for the 60 pt strip of tilesize 40, at most
+   2 pt). Measured on the M1 (tilesize → strip): 16 → 36, 28 → 48, 40 → 60, 48 → 74, 64+ → 77
+   (a Dock too long for the display is kept 41 pt from each edge and its icons shrink to ~53).
+   - Icons at rest: with AX the `AXList` frame and one tile's size, read in the background only
+     when the mouse is not over the Dock; without AX `dock_length` from counts (prefs, running
+     apps that are not kept, recent apps), capped at the display width − 82 pt, icon size capped
+     at strip − 20.
+   - Resizing the Dock (the visible frame, checked every second) sizes the pet again; launches and
+     quits are read every 0.5 s for 6 s (a new icon knocks the pet ~1 s after the launch).
+   - Magnification (with AX): a listen-only event tap (an AppKit global monitor does not see
+     moves over the Dock) wakes a reader that follows the list's frame every 40 ms while the
+     mouse is over the Dock; magnified icons that reach the pet knock it; the pet's size never
+     follows them.
+   - **Room for every animation**: a side is offered only when the zone fits the widest clip
+     (`core::anim::WIDEST`, the attention scene: 112 or 84 cells; a side Dock: two pets);
+     `dock_sides` lists them for Settings, a chosen side without room falls back (`NoRoom`).
+     With 24 icons the M1's side Dock and a tilesize-64 Dock have none.
+   - Checked on the M1: bottom Dock both sides, knock by a launched app and by magnification,
+     tilesize 16/28/64 on the fly, left Dock above and below the icons (tilesize 16). The user's
+     Dock settings were restored from a backup afterwards.
+   - Release, M1: 11 MB, CPU 0.12 % asleep. Not done: an auto-hiding Dock does not hide the
+     pet yet (§1.1).
 6. Places in Settings: offered places per Mac, default, fallback and return (scaling, displays
    added or removed).
 7. `NotchHost` on the M4: ear beside the notch, both sides, walking ear, lid closed → back.
