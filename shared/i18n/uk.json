@@ -45,5 +45,9 @@
   "menu.update.install": "Оновити до {version}",
   "bubble.update.available": "Доступний Clawdy {version}",
   "bubble.update.latest": "Clawdy оновлений",
-  "bubble.update.failed": "Не вдалося перевірити оновлення"
+  "bubble.update.failed": "Не вдалося перевірити оновлення",
+  "ax.title": "Дозволити Clawdy гуляти по всій панелі меню?",
+  "ax.topbar": "З дозволом Accessibility Clawdy бачить, де меню програм і значки, тож гулятиме по всьому вільному місцю, а нові значки його відштовхуватимуть. Без дозволу Clawdy сидить біля значків. Clawdy читає лише, де ці елементи, і нічого більше.",
+  "ax.open": "Відкрити налаштування",
+  "ax.later": "Не зараз"
 }

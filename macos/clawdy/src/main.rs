@@ -10,6 +10,7 @@
 
 mod ax;
 mod demo;
+mod l10n;
 mod menubar;
 mod overlay;
 mod pet;

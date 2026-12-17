@@ -21,12 +21,14 @@ use block2::RcBlock;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSAppearanceCustomization, NSBackingStoreType, NSColor, NSPanel, NSStatusBar, NSStatusItem,
-    NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSAlert, NSAlertFirstButtonReturn, NSAppearanceCustomization, NSApplication,
+    NSBackingStoreType, NSColor, NSPanel, NSStatusBar, NSStatusItem, NSWindowCollectionBehavior,
+    NSWindowStyleMask, NSWorkspace,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{
-    NSPoint, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer, NSUserDefaults,
+    NSPoint, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer, NSURL,
+    NSUserDefaults,
 };
 use objc2_quartz_core::CALayer;
 
@@ -36,6 +38,7 @@ use clawdy_core::fit::{Span, knock_dir};
 
 use crate::ax;
 use crate::demo::{STATE_MS, STATES};
+use crate::l10n;
 use crate::menubar::{Bar, Watch};
 use crate::pet::PetLayer;
 use crate::placement::{GAP, Pet};
@@ -122,7 +125,7 @@ pub fn run(mtm: MainThreadMarker, args: &[String]) {
         Some(Bar::start())
     } else {
         if menu_h > 0.0 {
-            ask_once();
+            ask_once(mtm);
         }
         None
     };
@@ -155,13 +158,37 @@ pub fn run(mtm: MainThreadMarker, args: &[String]) {
     wake(top, mtm);
 }
 
-fn ask_once() {
+/// Asks for Accessibility once, with our own explanation (§1.2): the system's own prompt
+/// (`AXIsProcessTrustedWithOptions`) did not show on macOS 27.3, so "Open Settings" also opens
+/// Privacy & Security → Accessibility, where Clawdy is now listed. Shown a second after start,
+/// over the pet already in the menu bar; never again after an answer.
+fn ask_once(mtm: MainThreadMarker) {
     let defaults = NSUserDefaults::standardUserDefaults();
     let key = NSString::from_str(ASKED_KEY);
-    if !defaults.boolForKey(&key) {
-        defaults.setBool_forKey(true, &key);
-        ax::ask();
+    if defaults.boolForKey(&key) {
+        return;
     }
+    let block = RcBlock::new(move |_t: NonNull<NSTimer>| {
+        let defaults = NSUserDefaults::standardUserDefaults();
+        defaults.setBool_forKey(true, &NSString::from_str(ASKED_KEY));
+        let t = l10n::load();
+        let alert = NSAlert::new(mtm);
+        alert.setMessageText(&NSString::from_str(&t.t("ax.title")));
+        alert.setInformativeText(&NSString::from_str(&t.t("ax.topbar")));
+        alert.addButtonWithTitle(&NSString::from_str(&t.t("ax.open")));
+        alert.addButtonWithTitle(&NSString::from_str(&t.t("ax.later")));
+        NSApplication::sharedApplication(mtm).activate();
+        if alert.runModal() == NSAlertFirstButtonReturn {
+            ax::ask(); // lists Clawdy in the Accessibility settings
+            let url =
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+            if let Some(url) = NSURL::URLWithString(&NSString::from_str(url)) {
+                NSWorkspace::sharedWorkspace().openURL(&url);
+            }
+        }
+    });
+    let timer = unsafe { NSTimer::timerWithTimeInterval_repeats_block(1.0, false, &block) };
+    unsafe { NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
 }
 
 fn make_item(mtm: MainThreadMarker, len: f64) -> (Host, f64) {

@@ -45,5 +45,9 @@
   "menu.update.install": "Update to {version}",
   "bubble.update.available": "Clawdy {version} is available",
   "bubble.update.latest": "Clawdy is up to date",
-  "bubble.update.failed": "Could not check for updates"
+  "bubble.update.failed": "Could not check for updates",
+  "ax.title": "Let Clawdy walk the whole menu bar?",
+  "ax.topbar": "With Accessibility permission Clawdy sees where the app menus and status icons are, so it can walk across all the free space and get knocked away by new icons. Without it, Clawdy stays next to the status icons. Clawdy reads only where these items are, nothing else.",
+  "ax.open": "Open Settings",
+  "ax.later": "Not now"
 }
