@@ -138,27 +138,27 @@
           <button role="tab" id="t-err" aria-controls="p-err" aria-selected="false" tabindex="-1">Error</button>
           <button role="tab" id="t-zz" aria-controls="p-zz" aria-selected="false" tabindex="-1">Quiet</button>
         </div>
-        <div class="panel" role="tabpanel" id="p-work" aria-labelledby="t-work">
+        <div class="panel" role="tabpanel" id="p-work" data-ms="5350" aria-labelledby="t-work">
           <figure class="screen"><img src="media/working.gif" width="510" height="246" alt="Clawdy pulls out a laptop and types" loading="lazy"></figure>
           <div class="panel__text"><h3>Claude works</h3><p>It pulls out a laptop and types. The more sessions run, the faster it types.</p></div>
         </div>
-        <div class="panel" role="tabpanel" id="p-wait" aria-labelledby="t-wait">
+        <div class="panel" role="tabpanel" id="p-wait" data-ms="25660" aria-labelledby="t-wait">
           <figure class="screen"><img src="media/waiting.gif" width="510" height="246" alt="Clawdy waves with a 'Waiting for you' bubble and strolls along the taskbar" loading="lazy"></figure>
           <div class="panel__text"><h3>Claude answered</h3><p>It waves with a bubble, then strolls along the taskbar. Gentle reminders, never a sound.</p></div>
         </div>
-        <div class="panel" role="tabpanel" id="p-ask" aria-labelledby="t-ask">
+        <div class="panel" role="tabpanel" id="p-ask" data-ms="8490" aria-labelledby="t-ask">
           <figure class="screen"><img src="media/attention.gif" width="510" height="246" alt="A second Clawdy runs in and slaps the first one's hand" loading="lazy"></figure>
           <div class="panel__text"><h3>Needs your approval</h3><p>A second Clawdy runs in and slaps its hand. Not without your OK.</p></div>
         </div>
-        <div class="panel" role="tabpanel" id="p-done" aria-labelledby="t-done">
+        <div class="panel" role="tabpanel" id="p-done" data-ms="3680" aria-labelledby="t-done">
           <figure class="screen"><img src="media/done.gif" width="510" height="246" alt="Clawdy jumps in a burst of confetti" loading="lazy"></figure>
           <div class="panel__text"><h3>Done</h3><p>A long task finished: it jumps in a burst of confetti.</p></div>
         </div>
-        <div class="panel" role="tabpanel" id="p-err" aria-labelledby="t-err">
+        <div class="panel" role="tabpanel" id="p-err" data-ms="3970" aria-labelledby="t-err">
           <figure class="screen"><img src="media/error.gif" width="510" height="246" alt="Clawdy looks around, confused, with an 'Error' bubble" loading="lazy"></figure>
           <div class="panel__text"><h3>Error</h3><p>A session failed: it looks around, confused.</p></div>
         </div>
-        <div class="panel" role="tabpanel" id="p-zz" aria-labelledby="t-zz">
+        <div class="panel" role="tabpanel" id="p-zz" data-ms="18100" aria-labelledby="t-zz">
           <figure class="screen"><img src="media/sleeping.gif" width="510" height="246" alt="Clawdy lies down and sleeps" loading="lazy"></figure>
           <div class="panel__text"><h3>Quiet</h3><p>Nothing happening: it lies down and sleeps until Claude starts again.</p></div>
         </div>
@@ -259,27 +259,59 @@
 
 <script>
 // Tabs appear only with script; without it every panel shows in order.
+// While nobody has picked a tab, the next one opens when the shown GIF has played once
+// (data-ms = its length); the first click or key press stops that for good.
 document.querySelectorAll('[data-switch]').forEach((sw) => {
   const list = sw.querySelector('[role="tablist"]');
   const tabs = [...list.querySelectorAll('[role="tab"]')];
-  const show = (t) => tabs.forEach((x) => {
-    const on = x === t;
-    x.setAttribute('aria-selected', String(on));
-    x.tabIndex = on ? 0 : -1;
-    document.getElementById(x.getAttribute('aria-controls')).hidden = !on;
-  });
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let auto = !still, timer = 0, current = 0, visible = false, runs = 0;
+  const panelOf = (t) => document.getElementById(t.getAttribute('aria-controls'));
+  // A new <img> starts its GIF from the first frame (the same element would go on mid-way).
+  const restart = (panel) => {
+    const img = panel.querySelector('img');
+    if (!img) return;
+    const fresh = img.cloneNode();
+    fresh.loading = 'eager';
+    fresh.src = img.src.split('#')[0] + '#' + (++runs);
+    img.replaceWith(fresh);
+  };
+  const show = (i, fromStart) => {
+    current = (i + tabs.length) % tabs.length;
+    tabs.forEach((x, k) => {
+      const on = k === current;
+      x.setAttribute('aria-selected', String(on));
+      x.tabIndex = on ? 0 : -1;
+      panelOf(x).hidden = !on;
+    });
+    if (fromStart) restart(panelOf(tabs[current]));
+    schedule();
+  };
+  const schedule = () => {
+    clearTimeout(timer);
+    if (!auto || !visible || document.hidden) return;
+    const ms = Number(panelOf(tabs[current]).dataset.ms) || 6000;
+    timer = setTimeout(() => show(current + 1, true), ms);
+  };
+  const pick = (i) => { auto = false; clearTimeout(timer); show(i, true); };
   tabs.forEach((t, i) => {
-    t.addEventListener('click', () => show(t));
+    t.addEventListener('click', () => pick(i));
     t.addEventListener('keydown', (e) => {
       const d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
       if (!d) return;
-      const n = tabs[(i + d + tabs.length) % tabs.length];
-      show(n); n.focus();
+      pick(i + d); tabs[current].focus();
     });
   });
+  // Play only while the section is on screen and the page is in front.
+  new IntersectionObserver((es) => {
+    const was = visible;
+    visible = es.some((e) => e.isIntersecting);
+    if (visible && !was && auto) show(current, true); else if (!visible) clearTimeout(timer);
+  }, { threshold: 0.4 }).observe(sw);
+  document.addEventListener('visibilitychange', () => (document.hidden ? clearTimeout(timer) : schedule()));
   list.hidden = false;
   sw.classList.add('is-tabbed');
-  show(tabs[0]);
+  show(0, false);
 });
 </script>
 </body>
