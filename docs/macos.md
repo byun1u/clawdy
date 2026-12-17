@@ -445,6 +445,34 @@ API to read other apps' notifications.
 
 Ask for the Accessibility permission as in §1.2, when this feature is first used.
 
+**Experiment results (step 12, 2026-12-18, M1, macOS 27.3, Claude Desktop 19.x):**
+- Setting `AXManualAccessibility` = true works (`AXEnhancedUserInterface` is refused, -25208).
+  Before it the window has 10 groups and 3 buttons; 2 s after it, the whole web content: one
+  `AXWebArea`, ~316 nodes (groups, static texts, links, buttons, headings, lists).
+- Stable markers: buttons and headings carry English `AXDescription` labels ("Hide sidebar",
+  "Search", "Recents", "Pinned", "Use incognito", "Dictate", "Use voice mode", "Model: …",
+  "Permission mode: …"); the Claude/Code switch is an `AXRadioGroup` ("Claude", "Code"). DOM ids
+  (`_r_8_`) and class lists (`cds-btn…`) are generated and change between builds: do not use them.
+- Every chat in the sidebar is an `AXLink` whose `AXURL` is `https://claude.ai/chat/<uuid>`
+  (projects `…/project/<uuid>`), its text is the chat title: the list can open the exact chat
+  with `claude://claude.ai/chat/<uuid>` (§7).
+- Not seen yet: the markers of a reply in progress (expected: a "Stop response" button in the
+  composer) and of a finished or waiting chat in the sidebar. Seeing them needs a chat that is
+  streaming while the tree is read; sending a message from the user's account was not done in
+  an unattended run. Next: with the user, read the tree every 2 s during a reply and note what
+  appears and disappears (labels and roles only).
+- Cost to keep in mind: with the attribute on, Chromium keeps the accessibility tree of the
+  renderer up to date for the life of the app (some CPU in Claude Desktop while it renders).
+  Read only while Claude Desktop runs, at most every 2 s, and only when the user turns the
+  feature on.
+- Notification Center's store (`~/Library/Group Containers/group.com.apple.usernoted/db2/db`,
+  SQLite: `app`, `record`, `delivered`…) was readable from a terminal that has Full Disk Access;
+  whether Clawdy can read it without that permission is not known, and it is undocumented.
+  Claude Desktop's bundle id is `com.anthropic.claudefordesktop`.
+- Decision for now: no Claude Desktop chat detection on macOS until the streaming markers are
+  confirmed (an open question for the user); privacy rule if it ships: titles stay in memory,
+  nothing about chats is written to disk or logs.
+
 ## 7. Focusing the existing window
 
 | Host | How |
@@ -645,7 +673,8 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
       it still takes 16 pt and shifts the icons. The Dock follows the system theme. Checked:
       dark theme + Big Sur (dark bar), dark + Silver (light bar), light + Silver, back.
     - Checked on the M1: the menu on Liquid Glass, the New Year pet in the menu bar.
-12. Claude Desktop AX experiment (§6).
+12. ✅ (partly) Claude Desktop AX experiment (§6): the tree opens with `AXManualAccessibility`,
+    chat links give the chat id; the reply-in-progress markers still need a live check with the user.
 13. Sign, notarize, DMG, README/site GIFs and screenshots for macOS (README.md and README.uk.md
     together; the site's macOS "coming soon" becomes a download).
 
