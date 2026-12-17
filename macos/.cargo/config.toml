@@ -1,0 +1,6 @@
+# Apple silicon only, macOS 15 Sequoia and newer (docs/macos.md §0.1).
+[build]
+target = "aarch64-apple-darwin"
+
+[env]
+MACOSX_DEPLOYMENT_TARGET = "15.0"

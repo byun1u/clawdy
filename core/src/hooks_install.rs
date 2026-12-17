@@ -52,8 +52,8 @@ impl From<std::io::Error> for InstallError {
 }
 
 pub fn default_settings_path() -> Option<PathBuf> {
-    std::env::var_os("USERPROFILE")
-        .map(|home| Path::new(&home).join(".claude").join("settings.json"))
+    let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(home).map(|home| Path::new(&home).join(".claude").join("settings.json"))
 }
 
 /// The helper's path as the hook command: forward slashes, in double quotes, with `$` and the

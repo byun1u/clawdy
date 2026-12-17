@@ -1,31 +1,34 @@
 //! UI strings from `shared/i18n/*.json`: the Language setting, or (Automatic) Ukrainian if the
-//! Windows UI language is Ukrainian, English otherwise. `CLAWDY_LANG=uk|en` overrides (for testing).
+//! system UI language is Ukrainian, English otherwise. `CLAWDY_LANG=uk|en` overrides (for testing).
+//! Each app reads its own system language and passes it in.
 
 use std::collections::HashMap;
 
-use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
+/// The Language setting.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Language {
+    Auto,
+    Uk,
+    En,
+}
 
-use crate::settings::Language;
-
-const EN: &str = include_str!("../../../shared/i18n/en.json");
-const UK: &str = include_str!("../../../shared/i18n/uk.json");
-const LANG_UKRAINIAN: u16 = 0x22;
+const EN: &str = include_str!("../../shared/i18n/en.json");
+const UK: &str = include_str!("../../shared/i18n/uk.json");
 
 pub struct I18n {
     strings: HashMap<String, String>,
 }
 
 impl I18n {
-    /// `CLAWDY_LANG=uk|en` overrides the setting (for testing).
-    pub fn load(language: Language) -> I18n {
+    /// `CLAWDY_LANG=uk|en` overrides the setting (for testing). `system_is_ukrainian` is asked
+    /// only for `Language::Auto`.
+    pub fn load(language: Language, system_is_ukrainian: impl FnOnce() -> bool) -> I18n {
         let ukrainian = match (std::env::var("CLAWDY_LANG").ok().as_deref(), language) {
             (Some("uk"), _) => true,
             (Some("en"), _) => false,
             (_, Language::Uk) => true,
             (_, Language::En) => false,
-            (_, Language::Auto) => {
-                (unsafe { GetUserDefaultUILanguage() } & 0x3FF) == LANG_UKRAINIAN
-            }
+            (_, Language::Auto) => system_is_ukrainian(),
         };
         let mut strings: HashMap<String, String> = serde_json::from_str(EN).unwrap_or_default();
         if ukrainian {

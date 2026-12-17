@@ -30,6 +30,10 @@ jobs:
         working-directory: windows
         run: cargo fmt --check
 
+      - name: Format shared logic (core/)
+        working-directory: core
+        run: cargo fmt --check
+
       - name: Lint
         working-directory: windows
         run: cargo clippy --all-targets --locked -- -D warnings
@@ -37,6 +41,10 @@ jobs:
       - name: Test
         working-directory: windows
         run: cargo test --locked
+
+      - name: Test shared logic (core/)
+        working-directory: windows
+        run: cargo test --locked -p clawdy-core
 
       - name: Tag matches the version
         if: startsWith(github.ref, 'refs/tags/v')

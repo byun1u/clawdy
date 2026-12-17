@@ -41,6 +41,11 @@ Settings: `%APPDATA%\Clawdy\settings.json` (`side`, `language`, `theme`); autost
 
 ## Architecture
 
+`anim`, `scenes`, `behavior`, `sessions`, `hooks_install` and the string tables of `i18n` live in
+the shared crate `core/` (`clawdy-core`, also used by the macOS app); the rest is in `windows/clawdy`.
+Check from a Mac: `cargo check --target x86_64-pc-windows-msvc --all-targets` in `windows/`
+(resources are embedded only when building on Windows).
+
 | Module | Responsibility |
 |---|---|
 | `main` | Windows, message loop, the pet window (a child of `Shell_TrayWnd`, fallback: top-most popup; per-pixel alpha via `UpdateLayeredWindow`), layout and size choice, menu commands, the second pet's window |
@@ -55,7 +60,7 @@ Settings: `%APPDATA%\Clawdy\settings.json` (`side`, `language`, `theme`); autost
 | `bubble`, `popup`, `menu` | The speech bubble, the waiting list and the right-click menu (own windows, system light/dark theme) |
 | `focus` | Bring a session's existing window or terminal tab to the front |
 | `gfx` | GDI helpers: DIB surfaces, rounded shapes, text |
-| `settings`, `i18n` | Saved settings and autostart; UI strings |
+| `settings`, `i18n` | Saved settings and autostart; UI strings (system language read in `main`) |
 | `hooks_install` | Merge/remove our hooks in `~/.claude/settings.json` |
 | `update` | Updates from GitHub Releases (PROTOCOL §7) |
 | `clawdy-hook` (crate) | The hook helper: reads the hook JSON, sends one line to the pipe, always exits 0 |

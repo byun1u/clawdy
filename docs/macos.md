@@ -17,6 +17,13 @@ Needed: Xcode with the current SDK (SDK, `codesign`, `notarytool`; run `sudo xco
 once), Rust via `rustup` (target `aarch64-apple-darwin`). The app is Rust + `objc2`, not Swift
 (ANALYSIS §4.1), so no Xcode project is needed.
 
+Build and run (bundle id `io.github.byun1u.clawdy`, ad-hoc signed until Developer ID exists):
+```bash
+macos/bundle.sh && open macos/build/Clawdy.app     # release build → macos/build/Clawdy.app
+(cd core && cargo test)                            # shared logic tests
+(cd macos && cargo clippy --all-targets -- -D warnings)
+```
+
 Development machines (both on macOS 27). Work **starts on the M1** (no notch); the notch steps wait
 for the M4. The models below are what the user remembers: **verify them first** (step 0).
 
@@ -314,7 +321,7 @@ Xcode project. Code layout:
 ```
 core/                 clawdy-core: platform-free logic for both apps, unit-tested on both
                       (moved from windows/clawdy/src: anim, scenes, behavior, sessions,
-                      hooks_install, i18n, update logic; Win32 calls stay in windows/)
+                      hooks_install, i18n; Win32 calls stay in windows/)
 macos/                Cargo workspace
 ├─ clawdy/            the app (objc2), depends on ../core
 ├─ clawdy-hook/       hook helper (std only + serde_json; Unix socket)
@@ -337,7 +344,7 @@ Clawdy.app
 | `HookInstaller` | Merge our entries into `~/.claude/settings.json` (rules in PROTOCOL §1); watch for `~/.claude` to appear | `JSONSerialization` (keep key order: use an ordered parse or edit text carefully), `DispatchSource.makeFileSystemObjectSource` |
 | `SessionStore` | Session model and aggregate mascot state, `claude_pid` liveness check every 10 s | `kill(pid, 0)` |
 | `ProcessWatcher` | Is Claude running (CLI `claude` processes, Claude Desktop app) | `NSWorkspace.shared.runningApplications` (check Claude Desktop's bundle id), `proc_listallpids` + `proc_name` for the CLI |
-| `Atlas` / `MascotView` | Sprites from `shared/sprites` atlases, frame timing like `windows/clawdy/src/anim.rs` (first-tick reset, catch-up cap) | `CALayer` with `contents` = `CGImage` frame, `magnificationFilter = .nearest`; redraw only on frame change, stop when hidden |
+| `Atlas` / `MascotView` | Sprites from `shared/sprites` atlases, frame timing from `core/src/anim.rs` (first-tick reset, catch-up cap) | `CALayer` with `contents` = `CGImage` frame, `magnificationFilter = .nearest`; redraw only on frame change, stop when hidden |
 | `Placement` | Offered places, default, fallback, side, zone and icons (§1–4) from screens, status items, app menus and the Dock | `NSScreen`, `CGWindowListCopyWindowInfo`, `AXUIElement` (optional), Dock defaults |
 | `TopBarHost` | Free-space panel in the menu bar, plus the `NSStatusItem` fallback | §2 |
 | `NotchHost` | Black ear panel beside the notch | §3 |
@@ -401,7 +408,7 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
 
 ## 10. Order of work (each step ends with something you can run)
 0. Identify the Macs and screens (§0 step 0); research and rules for untested Macs (§0 step 0b).
-1. `core/` crate: move the platform-free modules out of `windows/clawdy` (Windows still builds and
+1. ✅ `core/` crate: move the platform-free modules out of `windows/clawdy` (Windows still builds and
    its tests pass); `macos/` Cargo workspace with `clawdy` + `clawdy-hook`; `bundle.sh` makes a
    runnable `Clawdy.app` (LSUIElement) with both binaries in `Contents/MacOS`.
 2. `Atlas` + `MascotView`: the default pet animating in a plain test window; `--print-screen`,

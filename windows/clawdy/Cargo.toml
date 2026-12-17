@@ -40,6 +40,7 @@ windows = { version = "0.101", features = [
   "Win32_UI_Accessibility",
 ] }
 
+clawdy-core = { path = "../../core" }
 serde_json = { version = "1", features = ["preserve_order"] }
 
 [build-dependencies]

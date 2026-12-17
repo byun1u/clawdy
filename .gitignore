@@ -1,5 +1,7 @@
 # Rust
 /windows/target/
+/core/target/
+/macos/target/
 
 # Local-only reference material (screen recordings of third-party apps are never committed)
 /*.mp4
@@ -9,11 +11,9 @@
 # Installer output
 /windows/installer/Output/
 
-# macOS / Xcode
+# macOS
 .DS_Store
-/macos/.build/
-/macos/**/xcuserdata/
-/macos/**/DerivedData/
+/macos/build/
 
 # Editors
 .vscode/

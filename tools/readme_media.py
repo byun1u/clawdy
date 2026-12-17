@@ -327,7 +327,7 @@ def side(clips, pal, lang):
 
 class SideScene:
     """A left taskbar: icons from the top, the pet at the bottom of its zone, the tray below.
-    Mirrors windows/clawdy/src/scenes.rs (visit) at 100 %."""
+    Mirrors core/src/scenes.rs (visit) at 100 %."""
     BAR_W, DESK_W, PITCH, GLYPH = 48, 180, 44, 24
 
     def __init__(self, clips, pal, lang):

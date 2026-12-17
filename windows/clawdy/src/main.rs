@@ -7,20 +7,17 @@
 //! (release builds have no console).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod anim;
-mod behavior;
+// Platform-free logic shared with the macOS app (../core).
+use clawdy_core::{anim, behavior, hooks_install, i18n, scenes, sessions};
+
 mod bubble;
 mod desktop_toasts;
 mod focus;
 mod gfx;
-mod hooks_install;
-mod i18n;
 mod ipc;
 mod menu;
 mod popup;
 mod procs;
-mod scenes;
-mod sessions;
 mod settings;
 mod taskbar;
 mod update;
@@ -267,7 +264,7 @@ fn main() {
             layout: None,
             store: Store::default(),
             claude_running: procs::snapshot().claude_running,
-            i18n: Rc::new(I18n::load(settings.language)),
+            i18n: Rc::new(I18n::load(settings.language, system_is_ukrainian)),
             bubble: Bubble::new(),
             atlas: Atlas::load_for(settings.theme.is_new_year(), false, gfx::light_mode()),
             player: Player::new(side == Side::Left),
@@ -1888,10 +1885,17 @@ fn handle_menu(controller: HWND, cmd: usize) {
                 _ => Language::Auto,
             };
             app.settings.save();
-            app.i18n = Rc::new(I18n::load(app.settings.language));
+            app.i18n = Rc::new(I18n::load(app.settings.language, system_is_ukrainian));
         }),
         _ => {}
     }
+}
+
+/// Whether the Windows UI language is Ukrainian (for the Automatic language setting).
+fn system_is_ukrainian() -> bool {
+    const LANG_UKRAINIAN: u16 = 0x22;
+    (unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() } & 0x3FF)
+        == LANG_UKRAINIAN
 }
 
 #[cfg(test)]

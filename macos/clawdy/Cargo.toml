@@ -1,0 +1,16 @@
+[package]
+name = "clawdy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "A tiny pixel pet in the macOS menu bar, beside the notch or the Dock that shows what Claude is doing"
+
+[[bin]]
+name = "Clawdy"
+path = "src/main.rs"
+
+[dependencies]
+clawdy-core = { path = "../../core" }
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = "0.3"

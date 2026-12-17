@@ -10,11 +10,11 @@ use serde_json::Value;
 use crate::behavior::{Base, Phase};
 use crate::scenes::{self, Beat, Guest};
 
-const ATLAS: &str = include_str!("../../../shared/sprites/clawdy.json");
-const ATLAS_NEW_YEAR: &str = include_str!("../../../shared/sprites/clawdy-newyear.json");
-const ATLAS_COMPACT: &str = include_str!("../../../shared/sprites/clawdy-compact.json");
+const ATLAS: &str = include_str!("../../shared/sprites/clawdy.json");
+const ATLAS_NEW_YEAR: &str = include_str!("../../shared/sprites/clawdy-newyear.json");
+const ATLAS_COMPACT: &str = include_str!("../../shared/sprites/clawdy-compact.json");
 const ATLAS_NEW_YEAR_COMPACT: &str =
-    include_str!("../../../shared/sprites/clawdy-newyear-compact.json");
+    include_str!("../../shared/sprites/clawdy-newyear-compact.json");
 /// The pet's own frame, full size and compact (wide clips have an `anchor` for where this frame
 /// sits inside them).
 pub const FULL: (i32, i32) = (52, 38);

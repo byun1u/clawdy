@@ -19,12 +19,7 @@ pub enum Side {
     Right,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Language {
-    Auto,
-    Uk,
-    En,
-}
+pub use clawdy_core::i18n::Language;
 
 /// The pet's look. `Auto` = New Year from 15 December to 15 January, Default otherwise.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

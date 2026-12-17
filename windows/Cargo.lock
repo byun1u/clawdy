@@ -6,11 +6,19 @@ version = 4
 name = "clawdy"
 version = "0.1.6"
 dependencies = [
+ "clawdy-core",
  "embed-manifest",
  "serde_json",
  "windows",
  "windows-sys",
  "winresource",
+]
+
+[[package]]
+name = "clawdy-core"
+version = "0.1.6"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

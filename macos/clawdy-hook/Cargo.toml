@@ -1,0 +1,8 @@
+[package]
+name = "clawdy-hook"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Claude Code hook helper for Clawdy: forwards one event line to the running app"
+
+[dependencies]
