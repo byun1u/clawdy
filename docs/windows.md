@@ -39,6 +39,38 @@ taskbar icons, so opening a new app shows the knock (PROTOCOL §5.4) live.
 Settings: `%APPDATA%\Clawdy\settings.json` (`side`, `language`, `theme`); autostart is the `Clawdy` value in
 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
 
+## To check on the Windows PC (changes made on the Mac, 2026-12-17)
+
+The macOS work moved shared code into `core/` and changed it. These were checked on the Mac only
+(`cargo check`/`clippy --target x86_64-pc-windows-msvc`, `core` tests); nothing has run on Windows
+yet. Before the next Windows release, on the PC:
+
+- [ ] `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` in `windows/`,
+      and `cargo test -p clawdy-core` (the moved modules' tests); CI runs the same (new `core/` steps
+      in `.github/workflows/windows.yml`).
+- [ ] Release build still embeds the icon, version info and manifest: `build.rs` now embeds them
+      only when the host is Windows (`cfg!(windows)`). Check Explorer → Properties → Details of
+      `clawdy.exe` and `clawdy-hook.exe`, and that the pet still sits in the taskbar (manifest).
+- [ ] Language "Automatic" still picks Ukrainian on a Ukrainian Windows (the system call moved to
+      `system_is_ukrainian` in `main.rs`; `Language` now lives in `core::i18n`, re-exported by
+      `settings`). Settings save and load as before.
+- [ ] Hooks: `--install-hooks` / `--uninstall-hooks` and the installer still merge and remove ours
+      in `%USERPROFILE%\.claude\settings.json` (`hooks_install` moved to `core`; the settings path now
+      picks `USERPROFILE` on Windows and `HOME` elsewhere).
+- [ ] Knock and size unchanged: `pet_size`, `pet_top`, `knock_dir` and `Span` moved to
+      `core/src/fit.rs` as they were. A new taskbar icon still knocks the pet; small and side
+      taskbars still get the compact pet.
+- [ ] **Changed behaviour in `core::anim`**: a pause is now "the current frame is more than 2 s
+      overdue", not "more than 2 s since the last tick". Lock the screen or sleep the PC for a
+      minute: the animation must resume without freezing or fast-forwarding.
+- [ ] **Improvement to try**: `Player::next_due(&atlas)` says when the frame changes next. On the
+      Mac, sleeping until then (one-shot timer) instead of ticking every 25 ms cut CPU from 0.57 % to
+      0.03 % asleep and from 1.1 % to 0.4 % typing (with cached frame images). On Windows: replace
+      the 25 ms `SetTimer` with a timer to `next_due`, tick at once on every event (hook message,
+      state or bounds change, click, bubble); compare CPU in Task Manager before and after.
+- [ ] The same idea for drawing: cache frame bitmaps per (clip, frame, mirrored) and only move the
+      window while walking, instead of redrawing the surface on every step.
+
 ## Architecture
 
 `anim`, `scenes`, `behavior`, `sessions`, `hooks_install` and the string tables of `i18n` live in
