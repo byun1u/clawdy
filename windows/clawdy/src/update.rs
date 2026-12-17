@@ -15,78 +15,17 @@ use windows_sys::Win32::Security::Cryptography::{
 
 use crate::taskbar::wide;
 
-const API_HOST: &str = "api.github.com";
-const LATEST: &str = "/repos/byun1u/clawdy/releases/latest";
-/// Installers are only taken from this project's own releases.
-const DOWNLOADS: &str = "https://github.com/byun1u/clawdy/releases/download/";
+pub use clawdy_core::release::Release;
+use clawdy_core::release::{API_HOST, LATEST, from_json};
 /// This app's version (the release tag without the `v`; CI keeps them equal).
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 /// Largest response read: the release JSON, or the installer.
 const MAX_JSON: usize = 1 << 20;
 const MAX_INSTALLER: usize = 64 << 20;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Release {
-    pub version: String,
-    url: String,
-    size: u64,
-    sha256: [u8; 32],
-}
-
-/// `1.2.3` or `v1.2.3`; anything else (pre-release suffixes too) is not a version.
-pub fn parse_version(s: &str) -> Option<(u32, u32, u32)> {
-    let mut parts = s.trim().trim_start_matches('v').split('.');
-    let mut next = || parts.next()?.parse::<u32>().ok();
-    let v = (next()?, next()?, next()?);
-    parts.next().is_none().then_some(v)
-}
-
-fn newer(latest: &str, current: &str) -> bool {
-    match (parse_version(latest), parse_version(current)) {
-        (Some(l), Some(c)) => l > c,
-        _ => false,
-    }
-}
-
-fn hex32(s: &str) -> Option<[u8; 32]> {
-    if s.len() != 64 {
-        return None;
-    }
-    let mut out = [0u8; 32];
-    for (i, b) in out.iter_mut().enumerate() {
-        *b = u8::from_str_radix(s.get(i * 2..i * 2 + 2)?, 16).ok()?;
-    }
-    Some(out)
-}
-
-/// The release in GitHub's JSON, if it is newer than `current` and has this platform's installer.
-fn from_json(v: &Value, current: &str) -> Option<Release> {
-    let tag = v.get("tag_name")?.as_str()?;
-    if !newer(tag, current) || v.get("draft").and_then(Value::as_bool) == Some(true) {
-        return None;
-    }
-    let version = tag.trim_start_matches('v').to_string();
-    let name = format!("Clawdy-Setup-{version}.exe");
-    let asset = v
-        .get("assets")?
-        .as_array()?
-        .iter()
-        .find(|a| a.get("name").and_then(Value::as_str) == Some(name.as_str()))?;
-    let url = asset.get("browser_download_url")?.as_str()?;
-    if !url.starts_with(DOWNLOADS) {
-        return None; // not from this project's releases
-    }
-    Some(Release {
-        url: url.to_string(),
-        size: asset.get("size")?.as_u64()?,
-        // GitHub publishes the SHA-256 of every release asset: without it, no update
-        sha256: asset
-            .get("digest")
-            .and_then(Value::as_str)
-            .and_then(|d| d.strip_prefix("sha256:"))
-            .and_then(hex32)?,
-        version,
-    })
+/// This platform's asset in a release.
+fn installer_name(version: &str) -> String {
+    format!("Clawdy-Setup-{version}.exe")
 }
 
 /// The latest release if it is newer than this app; Ok(None) when there is none (also when the
@@ -98,7 +37,7 @@ pub fn check() -> Result<Option<Release>, String> {
         Err(e) => return Err(e),
     };
     let v: Value = serde_json::from_slice(&body).map_err(|e| format!("release JSON: {e}"))?;
-    Ok(from_json(&v, CURRENT))
+    Ok(from_json(&v, CURRENT, installer_name))
 }
 
 /// Downloads the release's installer to the temp folder and checks it.
@@ -296,68 +235,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn versions_compare_by_number() {
-        assert_eq!(parse_version("v1.2.3"), Some((1, 2, 3)));
-        assert_eq!(parse_version("0.10.0"), Some((0, 10, 0)));
-        assert_eq!(parse_version("v1.2"), None);
-        assert_eq!(parse_version("v1.2.3-rc1"), None);
-        assert!(newer("v0.10.0", "0.9.9"));
-        assert!(!newer("v0.1.0", "0.1.0"));
-        assert!(!newer("v0.0.9", "0.1.0"));
-        assert!(!newer("nightly", "0.1.0"));
-    }
-
-    fn release_json(tag: &str, asset: &str) -> Value {
-        serde_json::json!({
-            "tag_name": tag,
-            "draft": false,
-            "assets": [
-                {"name": "something-else.zip", "size": 1, "browser_download_url": "https://x/y"},
-                {
-                    "name": asset,
-                    "size": 2335843,
-                    "browser_download_url":
-                        format!("https://github.com/byun1u/clawdy/releases/download/{tag}/{asset}"),
-                    "digest": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
-                }
-            ]
-        })
-    }
-
-    #[test]
-    fn a_newer_release_with_the_installer_is_offered() {
-        let r = from_json(&release_json("v0.2.0", "Clawdy-Setup-0.2.0.exe"), "0.1.0").unwrap();
-        assert_eq!(r.version, "0.2.0");
-        assert_eq!(r.size, 2335843);
-        assert!(r.url.ends_with("/v0.2.0/Clawdy-Setup-0.2.0.exe"));
-        assert_eq!(r.sha256[0], 0x9f);
-    }
-
-    #[test]
-    fn the_same_or_older_release_or_one_without_the_installer_is_not() {
-        let same = release_json("v0.1.0", "Clawdy-Setup-0.1.0.exe");
-        assert_eq!(from_json(&same, "0.1.0"), None);
-        let no_installer = release_json("v0.2.0", "clawdy.zip");
-        assert_eq!(from_json(&no_installer, "0.1.0"), None);
-    }
-
-    #[test]
-    fn an_installer_from_elsewhere_or_without_a_hash_is_not_offered() {
-        let mut v = release_json("v0.2.0", "Clawdy-Setup-0.2.0.exe");
-        v["assets"][1]["browser_download_url"] =
-            "https://example.com/Clawdy-Setup-0.2.0.exe".into();
-        assert_eq!(from_json(&v, "0.1.0"), None);
-        let mut v = release_json("v0.2.0", "Clawdy-Setup-0.2.0.exe");
-        v["assets"][1].as_object_mut().unwrap().remove("digest");
-        assert_eq!(from_json(&v, "0.1.0"), None);
-    }
-
-    #[test]
     fn sha256_matches_a_known_value() {
         // SHA-256 of "test"
         assert_eq!(
             sha256(b"test"),
-            hex32("9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08")
+            clawdy_core::release::hex32(
+                "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+            )
         );
     }
 

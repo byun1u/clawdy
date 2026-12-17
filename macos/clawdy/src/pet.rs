@@ -64,10 +64,7 @@ impl PetLayer {
     /// Shows the player's frame at its position when either changed; returns true when it did.
     pub fn render(&mut self, atlas: &Atlas, p: &Player) -> bool {
         // The second pet of the vertical scenes (`p.guest`) gets its own window per place (step 9).
-        let shadow = p
-            .guest
-            .filter(|_| p.shadow)
-            .map(|g| (g.clip, g.frame));
+        let shadow = p.guest.filter(|_| p.shadow).map(|g| (g.clip, g.frame));
         let key = (p.clip, p.frame, p.mirrored(), shadow);
         let pos = p.draw_pos(atlas);
         if self.last == Some((key, pos)) {

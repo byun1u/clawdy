@@ -41,6 +41,8 @@ pub enum Action {
     Language(Language),
     Autostart,
     Accessibility,
+    /// Check for updates, or install the one found.
+    Update,
     Quit,
 }
 

@@ -74,6 +74,10 @@ yet. Before the next Windows release, on the PC:
       pet's feet (`contact_shadow`); `main.rs` calls it instead of its own loop. On a side
       taskbar in the needs-permission scene, the shadow on the pet's head under the guest's
       feet must look as before.
+- [ ] **Moved to `core::release`** (2026-12-18): reading the latest release (version compare,
+      the `Clawdy-Setup-X.Y.Z.exe` asset, URL and SHA-256 checks); `update.rs` keeps WinHTTP,
+      BCrypt and the installer. Run `cargo test -- --ignored update_check download` and do one
+      real update from an older installed build.
 - [ ] `core::anim::WIDEST` (widest clip, 112/84 cells) is new, with a test against the atlases.
       On the Mac a place is offered only when its zone fits it (the user's rule: no place without
       room for every animation); consider the same for the Windows taskbar zones.

@@ -1,0 +1,109 @@
+name: macos
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+# Third-party actions are pinned to commit SHAs (a moved tag cannot change what runs here).
+
+jobs:
+  build:
+    runs-on: macos-15 # Apple silicon (arm64), the only architecture Clawdy ships for
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          targets: aarch64-apple-darwin
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: macos
+
+      - name: Format
+        working-directory: macos
+        run: cargo fmt --check
+
+      - name: Lint
+        working-directory: macos
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Test
+        working-directory: macos
+        run: cargo test --locked
+
+      - name: Test shared logic (core/)
+        working-directory: macos
+        run: cargo test --locked -p clawdy-core
+
+      - name: Tag matches the version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          # the app compares its own version with the latest release tag (auto-update): equal
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' macos/Cargo.toml | head -n 1)
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME != v$version in macos/Cargo.toml"; exit 1; }
+
+      # Developer ID signing and notarization (docs/macos.md §8). Off until these secrets exist:
+      # MACOS_CERT_P12 (base64 of the "Developer ID Application" .p12), MACOS_CERT_PASSWORD,
+      # MACOS_SIGN_ID (the identity's name), APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD (an
+      # app-specific password). Without them the app is signed ad hoc and not notarized.
+      - name: Signing identity
+        env:
+          P12: ${{ secrets.MACOS_CERT_P12 }}
+          P12_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          SIGN_ID: ${{ secrets.MACOS_SIGN_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          if [ -z "$P12" ]; then echo "no Developer ID: ad-hoc signature"; exit 0; fi
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          kc_password=$(uuidgen)
+          security create-keychain -p "$kc_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$kc_password" "$keychain"
+          echo "$P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$kc_password" "$keychain"
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          echo "CLAWDY_SIGN_ID=$SIGN_ID" >> "$GITHUB_ENV"
+          if [ -n "$APPLE_ID" ]; then
+            xcrun notarytool store-credentials clawdy --apple-id "$APPLE_ID" \
+              --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --keychain "$keychain"
+            echo "CLAWDY_NOTARY_PROFILE=clawdy" >> "$GITHUB_ENV"
+          fi
+
+      - name: App, update zip and disk image
+        run: macos/release.sh
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: clawdy-macos
+          path: |
+            macos/build/Clawdy-*-macOS.zip
+            macos/build/Clawdy-*.dmg
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: clawdy-macos
+      # adds the files to the tag's release (the Windows workflow may have made it already)
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          files: |
+            Clawdy-*-macOS.zip
+            Clawdy-*.dmg

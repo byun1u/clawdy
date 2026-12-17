@@ -67,6 +67,7 @@ use crate::procs::{self, Snapshot};
 use crate::screens;
 use crate::settings;
 use crate::topbar::{self, TopBar};
+use crate::update;
 use clawdy_core::i18n::Language;
 use objc2_app_kit::NSApplication;
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
@@ -112,7 +113,36 @@ pub struct Overrides {
 enum Msg {
     Event(Event),
     Procs(Snapshot),
+    Update(UpdateNews),
 }
+
+/// What an update worker thread reports (PROTOCOL §7).
+enum UpdateNews {
+    Checked {
+        manual: bool,
+        result: Result<Option<update::Release>, String>,
+    },
+    /// The new app is in place (start it and quit), or it is not.
+    Installed {
+        manual: bool,
+        result: Result<std::path::PathBuf, String>,
+    },
+}
+
+/// Update state (PROTOCOL §7).
+#[derive(Default)]
+struct Updates {
+    /// A check or a download is running.
+    busy: bool,
+    /// A newer release found by the last check.
+    available: Option<update::Release>,
+    /// Unix ms of the next automatic check.
+    next_check: u64,
+}
+
+/// Check for updates this often while running, and again this soon after a failed check.
+const UPDATE_EVERY_MS: u64 = 24 * 60 * 60 * 1000;
+const UPDATE_RETRY_MS: u64 = 15 * 60 * 1000;
 
 thread_local! {
     /// The running app, for wake-ups from the main dispatch queue (main thread only).
@@ -260,6 +290,9 @@ struct App {
     state: usize,
     state_since: u64,
     rx: Receiver<Msg>,
+    /// For the update worker threads.
+    tx: mpsc::Sender<Msg>,
+    update: Updates,
     store: Store,
     brain: Brain,
     claude_running: bool,
@@ -288,6 +321,7 @@ struct App {
 pub fn run(mtm: MainThreadMarker, over: Overrides) -> bool {
     let (tx, rx) = mpsc::channel();
     let events = tx.clone();
+    let updates_tx = tx.clone();
     match hooks::serve(move |e| {
         let _ = events.send(Msg::Event(e));
         poke();
@@ -303,6 +337,8 @@ pub fn run(mtm: MainThreadMarker, over: Overrides) -> bool {
         let _ = tx.send(Msg::Procs(snap));
         poke();
     });
+    // what an earlier update left next to the app (the old app among it)
+    std::thread::spawn(update::remove_old_work);
     let choice = effective(settings::load(|| screens::screens(mtm)), &over);
     let new_year = over.new_year || settings::new_year_now();
     let host = start_host(mtm, want(mtm, choice), new_year);
@@ -312,6 +348,8 @@ pub fn run(mtm: MainThreadMarker, over: Overrides) -> bool {
     let state = over.state.unwrap_or(0);
     let mut app = App {
         rx,
+        tx: updates_tx,
+        update: Updates::default(),
         store: Store::default(),
         brain: Brain::default(),
         claude_running: false,
@@ -477,6 +515,7 @@ impl App {
                         None => {}
                     }
                 }
+                Msg::Update(news) => self.on_update(news),
                 Msg::Procs(snap) => {
                     if snap.claude_running && !self.claude_running {
                         self.last_activity = unix_ms(); // Claude was just started: wake up
@@ -642,10 +681,11 @@ impl App {
             }
         }
         let theme = settings::theme();
+        // the same order as the Windows menu
         let themes = [
-            (settings::Theme::Auto, "settings.theme.auto"),
             (settings::Theme::Default, "settings.theme.default"),
             (settings::Theme::NewYear, "settings.theme.newyear"),
+            (settings::Theme::Auto, "settings.theme.auto"),
         ];
         let lang = settings::language();
         let langs = [
@@ -665,7 +705,11 @@ impl App {
                 value(themes.iter().find(|x| x.0 == theme).map_or("", |x| x.1)),
                 themes
                     .iter()
-                    .map(|&(th, k)| Item::entry(t.t(k), th == theme, Action::Theme(th)))
+                    .flat_map(|&(th, k)| {
+                        let sep = (th == settings::Theme::Auto).then_some(Item::Separator);
+                        sep.into_iter()
+                            .chain([Item::entry(t.t(k), th == theme, Action::Theme(th))])
+                    })
                     .collect(),
             ),
             Item::group(
@@ -673,7 +717,11 @@ impl App {
                 value(langs.iter().find(|x| x.0 == lang).map_or("", |x| x.1)),
                 langs
                     .iter()
-                    .map(|&(l, k)| Item::entry(t.t(k), l == lang, Action::Language(l)))
+                    .flat_map(|&(l, k)| {
+                        let e = Item::entry(t.t(k), l == lang, Action::Language(l));
+                        let sep = (l == Language::Auto).then_some(Item::Separator);
+                        [e].into_iter().chain(sep)
+                    })
                     .collect(),
             ),
             Item::Separator,
@@ -691,6 +739,19 @@ impl App {
                 Action::Accessibility,
             ));
         }
+        let mut upd = match (&self.update.available, self.update.busy) {
+            (_, true) => Item::entry(t.t("menu.update.checking"), false, Action::Update),
+            (Some(r), _) => Item::entry(
+                t.f("menu.update.install", &[("version", r.version.clone())]),
+                false,
+                Action::Update,
+            ),
+            (None, _) => Item::entry(t.t("menu.update.check"), false, Action::Update),
+        };
+        if let Item::Entry { enabled, .. } = &mut upd {
+            *enabled = !self.update.busy;
+        }
+        items.push(upd);
         items.push(Item::Separator);
         items.push(Item::entry(t.t("menu.quit"), false, Action::Quit));
         items
@@ -750,12 +811,105 @@ impl App {
             Action::Accessibility => {
                 std::thread::spawn(ax::open_settings);
             }
+            Action::Update => match self.update.available.clone() {
+                Some(r) => self.install_update(r, true),
+                None => self.check_updates(true),
+            },
             Action::Quit => {
                 hooks::close();
                 NSApplication::sharedApplication(mtm).terminate(None);
             }
         }
         poke();
+    }
+
+    /// Asks GitHub for a newer release on a worker thread (PROTOCOL §7).
+    fn check_updates(&mut self, manual: bool) {
+        if self.update.busy {
+            return;
+        }
+        self.update.busy = true;
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let result = update::check();
+            let _ = tx.send(Msg::Update(UpdateNews::Checked { manual, result }));
+            poke();
+        });
+    }
+
+    /// Downloads, checks and puts the new app in place (only for an installed copy).
+    fn install_update(&mut self, release: update::Release, manual: bool) {
+        if self.update.busy {
+            return;
+        }
+        if !hooks::installed_copy() {
+            log(&format!(
+                "update {}: not installing a development build",
+                release.version
+            ));
+            return;
+        }
+        self.update.busy = true;
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let result = update::install(&release);
+            let _ = tx.send(Msg::Update(UpdateNews::Installed { manual, result }));
+            poke();
+        });
+    }
+
+    fn on_update(&mut self, news: UpdateNews) {
+        self.update.busy = false;
+        let now = unix_ms();
+        match news {
+            UpdateNews::Checked { manual, result } => match result {
+                Ok(Some(release)) => {
+                    log(&format!("update: {} is available", release.version));
+                    self.update.available = Some(release.clone());
+                    if manual {
+                        let text = self
+                            .i18n
+                            .f("bubble.update.available", &[("version", release.version)]);
+                        self.say(text);
+                    } else {
+                        self.install_update(release, false);
+                    }
+                }
+                Ok(None) => {
+                    self.update.available = None;
+                    if manual {
+                        let text = self.i18n.t("bubble.update.latest");
+                        self.say(text);
+                    }
+                }
+                Err(e) => {
+                    log(&format!("update check failed: {e}"));
+                    if manual {
+                        let text = self.i18n.t("bubble.update.failed");
+                        self.say(text);
+                    } else {
+                        self.update.next_check = self.update.next_check.min(now + UPDATE_RETRY_MS);
+                    }
+                }
+            },
+            UpdateNews::Installed { manual, result } => match result {
+                Ok(app) => {
+                    log(&format!("update: installed, starting {}", app.display()));
+                    update::relaunch(&app);
+                    hooks::close();
+                    if let Some(mtm) = MainThreadMarker::new() {
+                        NSApplication::sharedApplication(mtm).terminate(None);
+                    }
+                }
+                Err(e) => {
+                    log(&format!("update failed: {e}"));
+                    if manual {
+                        let text = self.i18n.t("bubble.update.failed");
+                        self.say(text);
+                    }
+                }
+            },
+        }
     }
 
     /// Keeps the click target over the pet.
@@ -898,6 +1052,14 @@ fn tick(a: &mut App, mtm: MainThreadMarker) -> u64 {
         if new_year != a.new_year {
             a.new_year = new_year;
             a.restart.set(true);
+        }
+    }
+    // updates: right after the start, then every 24 h (installed copies only, PROTOCOL §7)
+    let unix = unix_ms();
+    if unix >= a.update.next_check {
+        a.update.next_check = unix + UPDATE_EVERY_MS;
+        if hooks::installed_copy() && !a.demo() {
+            a.check_updates(false);
         }
     }
     let restart = a.restart.replace(false);

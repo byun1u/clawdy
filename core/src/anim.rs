@@ -57,15 +57,7 @@ pub fn darker(c: u32) -> Option<u32> {
 /// The contact shadow on the pet's head under the second pet's feet (vertical scenes, when
 /// `Player.shadow`): the top `2 × scale` drawn rows of the columns from one pixel left of the
 /// guest's feet to one right, darkened. `x` is where the pet's own frame starts in `buf`.
-#[allow(clippy::too_many_arguments)]
-pub fn contact_shadow(
-    buf: &mut [u32],
-    buf_w: i32,
-    atlas: &Atlas,
-    p: &Player,
-    x: i32,
-    scale: i32,
-) {
+pub fn contact_shadow(buf: &mut [u32], buf_w: i32, atlas: &Atlas, p: &Player, x: i32, scale: i32) {
     let Some(g) = p.guest else { return };
     if !p.shadow {
         return;

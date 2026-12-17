@@ -21,8 +21,10 @@ elif security find-certificate -c "Clawdy Dev" >/dev/null 2>&1; then
 else
     sign_id=-
 fi
+# A secure timestamp only for a Developer ID (notarization needs it; it needs the network).
+if [ -n "${CLAWDY_SIGN_ID:-}" ]; then stamp=--timestamp; else stamp=--timestamp=none; fi
 # The helper first, then the app (signing the app seals what is inside it).
-codesign --force --options runtime --timestamp=none -s "$sign_id" "$app/Contents/MacOS/clawdy-hook"
-codesign --force --options runtime --timestamp=none --entitlements Clawdy.entitlements \
+codesign --force --options runtime $stamp -s "$sign_id" "$app/Contents/MacOS/clawdy-hook"
+codesign --force --options runtime $stamp --entitlements Clawdy.entitlements \
     -s "$sign_id" "$app"
 echo "$app ($version, signed: $sign_id)"

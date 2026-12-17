@@ -268,9 +268,18 @@ pre-releases). Only installed copies update; a development build never does.
 - **Version:** the release tag `vX.Y.Z` is the app's version (CI refuses a tag that differs from
   the version in the source). Newer = higher X.Y.Z.
 - **Download:** the release asset named like the platform's installer (Windows:
-  `Clawdy-Setup-X.Y.Z.exe`) into the temp folder; its size, and its SHA-256 when GitHub publishes
-  one, must match, else nothing is installed.
+  `Clawdy-Setup-X.Y.Z.exe` into the temp folder; macOS: `Clawdy-X.Y.Z-macOS.zip`, a `ditto` zip
+  of `Clawdy.app`, into a new folder next to the app); its size and its SHA-256 (GitHub
+  publishes one for every asset; without it no update) must match, else nothing is installed.
+  The shared part (version, asset, URL check) is `core::release`.
 - **Install (Windows):** the installer runs silently, stops the app, keeps the user's autostart
   choice, merges the hooks and starts the app again.
+- **Install (macOS):** the zip is unpacked with `ditto`; the new `Clawdy.app` must pass
+  `codesign --verify --deep --strict`, and when the running app has a team identifier
+  (Developer ID) the new one must have the same. The running app is renamed into that folder,
+  the new one takes its place (same volume: two renames, undone if the second fails), it is
+  started with `open` and the old one quits; the next start deletes the folder. Login item,
+  hooks (same helper path) and, with a Developer ID, the Accessibility permission stay. The
+  manual download is `Clawdy-X.Y.Z.dmg` (the app and a link to Applications).
 - **Network:** one HTTPS request to `api.github.com` per check (no data about the user or Claude
   is sent); failures are silent apart from the bubble after a manual check.

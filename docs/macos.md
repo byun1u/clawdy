@@ -677,6 +677,17 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
     chat links give the chat id; the reply-in-progress markers still need a live check with the user.
 13. Sign, notarize, DMG, README/site GIFs and screenshots for macOS (README.md and README.uk.md
     together; the site's macOS "coming soon" becomes a download).
+    - Done (2026-12-18): self-update (PROTOCOL §7, `update.rs`, shared `core::release`; menu
+      "Check for updates" like Windows; checked: GitHub check, download through curl, the
+      in-place swap on a copy of the bundle, a broken zip changes nothing); `release.sh` makes
+      `Clawdy-X.Y.Z-macOS.zip` and `Clawdy-X.Y.Z.dmg` (577 KB and 983 KB for 0.1.6), with
+      Developer ID signing and notarization when `CLAWDY_SIGN_ID` / `CLAWDY_NOTARY_PROFILE` are
+      set; `.github/workflows/macos.yml` (fmt, clippy, tests; on a tag the zip and the DMG go to
+      the release; signing steps wait for the secrets listed in it).
+    - Waiting for the user: an Apple Developer Program membership (Developer ID certificate and
+      notarization; without it macOS asks before the first start and the Accessibility
+      permission is lost on every update, because an ad-hoc signature changes with each build).
+    - Not done yet: README/site for macOS (needs the first real release and its media).
 
 ## 11. Acceptance checklist
 - [ ] Mac with a notch: 3 places offered, notch by default; Mac without a notch: 2 places, top bar

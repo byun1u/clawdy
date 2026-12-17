@@ -30,6 +30,7 @@ mod procs;
 mod screens;
 mod settings;
 mod topbar;
+mod update;
 
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
