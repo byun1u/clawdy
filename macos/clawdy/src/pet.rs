@@ -316,8 +316,9 @@ impl StepSnow {
         };
         CATransaction::begin();
         CATransaction::setDisableActions(true);
-        for (i, (_, _, _, l)) in self.flakes.iter().enumerate() {
-            let c = colors[i % colors.len()];
+        for (_, _, v, l) in &self.flakes {
+            // as on Windows: the faster flakes are the nearer, darker ones
+            let c = colors[usize::from(*v >= 5.0) % colors.len()];
             let f = |b: u32| ((c >> b) & 0xFF) as f64 / 255.0;
             let color =
                 objc2_app_kit::NSColor::colorWithSRGBRed_green_blue_alpha(f(16), f(8), f(0), 1.0);
@@ -365,6 +366,7 @@ impl StepSnow {
         };
         self.at = now;
         let (w, h, cell) = (self.w, self.h, self.cell);
+        let mut respawned = false;
         for i in 0..self.flakes.len() {
             let (r1, r2, r3) = (self.rnd(), self.rnd(), self.rnd());
             let f = &mut self.flakes[i];
@@ -374,7 +376,11 @@ impl StepSnow {
             }
             if f.1 >= h {
                 *f = (r2 * w, 0.0, 3.0 + r3 * 4.0, f.3.clone());
+                respawned = true;
             }
+        }
+        if respawned && self.light {
+            self.recolor(true); // a new speed may change a flake's shade
         }
         self.place();
         60
