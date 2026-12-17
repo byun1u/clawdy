@@ -1,13 +1,146 @@
 //! Claude Code hook helper (docs/PROTOCOL.md §2–3), macOS.
 //!
-//! Step 1: a stub that reads the event and exits. Forwarding over the Unix socket comes in
-//! docs/macos.md step 8. Rules: never print anything, always exit 0, finish in < 20 ms.
+//! Claude Code runs this for every registered hook event with the event JSON on stdin. It
+//! forwards one line to the running Clawdy app over its Unix socket.
+//! Rules: never print anything, always exit 0, finish fast (< 20 ms), send no prompt or tool
+//! content.
 
-use std::io::Read;
+use std::ffi::{CStr, c_char, c_int};
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde_json::{Value, json};
 
 const MAX_STDIN: u64 = 1 << 20;
+const MAX_DEPTH: usize = 16;
+/// PROTOCOL §3: give up writing after this long.
+const SEND_TIMEOUT: Duration = Duration::from_millis(200);
 
 fn main() {
-    let mut input = Vec::new();
-    let _ = std::io::stdin().take(MAX_STDIN).read_to_end(&mut input);
+    // Any failure: exit silently with 0.
+    let _ = run();
+}
+
+fn run() -> Option<()> {
+    let mut input = String::new();
+    std::io::stdin()
+        .take(MAX_STDIN)
+        .read_to_string(&mut input)
+        .ok()?;
+    let hook: Value = serde_json::from_str(&input).ok()?;
+
+    let (claude_pid, host) = ancestry();
+    let env = |k: &str| std::env::var(k).ok();
+    let message = json!({
+        "v": 1,
+        "event": hook.get("hook_event_name").and_then(Value::as_str)?,
+        "session_id": hook.get("session_id").and_then(Value::as_str)?,
+        "cwd": hook.get("cwd"),
+        "notification_type": hook.get("notification_type"),
+        "host": host,
+        "claude_pid": claude_pid,
+        "term": {
+            "term_program": env("TERM_PROGRAM"),
+            "term_session_id": env("TERM_SESSION_ID"),
+            "iterm_session_id": env("ITERM_SESSION_ID"),
+            "tmux_pane": env("TMUX_PANE"),
+            "tty": claude_pid.and_then(tty),
+        },
+        "ts": SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_millis() as u64,
+    });
+    let mut line = serde_json::to_vec(&message).ok()?;
+    line.push(b'\n');
+    let mut stream = UnixStream::connect(socket_path()?).ok()?;
+    stream.set_write_timeout(Some(SEND_TIMEOUT)).ok()?;
+    stream.write_all(&line).ok()
+}
+
+/// The app's socket (PROTOCOL §3; the app has the same function): `clawdy.sock` in the user's
+/// own temporary folder, read from the system (a host may not pass `TMPDIR` on).
+fn socket_path() -> Option<PathBuf> {
+    let mut buf = [0 as c_char; 1024];
+    let n = unsafe { libc::confstr(libc::_CS_DARWIN_USER_TEMP_DIR, buf.as_mut_ptr(), buf.len()) };
+    if n == 0 || n > buf.len() {
+        return None;
+    }
+    let dir = unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().ok()?;
+    Some(PathBuf::from(dir).join("clawdy.sock"))
+}
+
+/// A process's BSD info (parent, name, controlling terminal).
+fn bsd_info(pid: i32) -> Option<libc::proc_bsdinfo> {
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as c_int;
+    let n = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&mut info as *mut libc::proc_bsdinfo).cast(),
+            size,
+        )
+    };
+    (n == size).then_some(info)
+}
+
+fn path(pid: i32) -> String {
+    let mut buf = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    if n <= 0 {
+        return String::new();
+    }
+    String::from_utf8_lossy(&buf[..n as usize]).into_owned()
+}
+
+/// Walks up the process tree: the nearest `claude` is the Claude Code process; `host` says
+/// where it runs (an ancestor inside Claude.app → `desktop-code`, inside VS Code → `vscode`).
+fn ancestry() -> (Option<u32>, &'static str) {
+    let mut pid = unsafe { libc::getppid() };
+    let mut claude_pid = None;
+    let mut host = "cli";
+    for _ in 0..MAX_DEPTH {
+        if pid <= 1 {
+            break;
+        }
+        let Some(info) = bsd_info(pid) else {
+            break;
+        };
+        let p = path(pid);
+        if claude_pid.is_none() && is_claude_code(&p) {
+            claude_pid = Some(pid as u32);
+        }
+        if p.contains("/Claude.app/") {
+            host = "desktop-code";
+            break;
+        }
+        if p.contains("/Visual Studio Code") || p.contains("/Code Helper") {
+            host = "vscode";
+            break;
+        }
+        pid = info.pbi_ppid as i32;
+    }
+    (claude_pid, host)
+}
+
+/// A Claude Code executable: `…/claude`, or the versioned binary the installer runs
+/// (`~/.local/share/claude/versions/2.1.352`, whose process name is its version).
+fn is_claude_code(path: &str) -> bool {
+    path.rsplit('/').next() == Some("claude") || path.contains("/claude/versions/")
+}
+
+/// The controlling terminal of a process, as `/dev/ttys003`.
+fn tty(pid: u32) -> Option<String> {
+    let info = bsd_info(pid as i32)?;
+    // NODEV (all ones): no controlling terminal
+    if info.e_tdev == u32::MAX || info.e_tdev == 0 {
+        return None;
+    }
+    let name = unsafe { libc::devname(info.e_tdev as libc::dev_t, libc::S_IFCHR) };
+    if name.is_null() {
+        return None;
+    }
+    let name = unsafe { CStr::from_ptr(name) }.to_str().ok()?;
+    Some(format!("/dev/{name}"))
 }

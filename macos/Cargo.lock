@@ -24,6 +24,7 @@ dependencies = [
  "block2",
  "clawdy-core",
  "dispatch2",
+ "libc",
  "objc2",
  "objc2-app-kit",
  "objc2-application-services",
@@ -43,6 +44,10 @@ dependencies = [
 [[package]]
 name = "clawdy-hook"
 version = "0.1.6"
+dependencies = [
+ "libc",
+ "serde_json",
+]
 
 [[package]]
 name = "dispatch2"

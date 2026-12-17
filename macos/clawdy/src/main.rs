@@ -1,9 +1,11 @@
 //! Clawdy for macOS: a pixel pet beside the notch, in the menu bar or beside the Dock that shows
-//! Claude's state (docs/macos.md). Step 6: the pet in its place (settings, fallback and return), playing every state in turn
+//! Claude's state (docs/macos.md). Step 8: the pet in its place, in the states of the user's Claude Code sessions (hooks)
 //! (real states come with the hooks, step 8).
 //!
 //! Run: `Clawdy [--place topbar|dock|notch] [--side left|right] [--state <name>] [--new-year]`
-//!      (the place and side come from the settings; the flags override them, unsaved)
+//!      (the place and side come from the settings; the flags override them, unsaved;
+//!      `--demo` plays every state in turn instead of the real ones from the hooks)
+//!      `Clawdy --install-hooks | --uninstall-hooks [--settings <path>]`
 //!      `Clawdy --test-window [--state <name>] [--new-year] [--light] [--compact] [--zoom <n>]`
 //!      `Clawdy --print-screen`   what the system says about each display, then exit
 //!      `Clawdy --debug-layout`   outline it on every display (Ctrl+C quits)
@@ -13,11 +15,13 @@ mod app;
 mod ax;
 mod demo;
 mod dock;
+mod hooks;
 mod l10n;
 mod menubar;
 mod overlay;
 mod pet;
 mod placement;
+mod procs;
 mod screens;
 mod settings;
 mod topbar;
@@ -38,6 +42,17 @@ fn main() {
     let app = NSApplication::sharedApplication(mtm);
     // LSUIElement in Info.plist does the same for the bundle; this covers running the bare binary.
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    let settings_arg = args
+        .iter()
+        .position(|a| a == "--settings")
+        .and_then(|i| args.get(i + 1))
+        .map(std::path::PathBuf::from);
+    if flag("--install-hooks") || flag("--uninstall-hooks") {
+        std::process::exit(hooks::command(
+            flag("--install-hooks"),
+            settings_arg.as_deref(),
+        ));
+    }
     if flag("--print-screen") {
         print!("{}", screens::report(mtm));
         return;
@@ -54,7 +69,7 @@ fn main() {
         if flag("--test-window") {
             demo::run(mtm, &args);
         } else {
-            app::run(
+            let started = app::run(
                 mtm,
                 app::Overrides {
                     place: value("--place").and_then(settings::parse_place),
@@ -62,10 +77,15 @@ fn main() {
                     state: value("--state")
                         .and_then(|s| demo::STATES.iter().position(|(n, ..)| *n == s)),
                     new_year: flag("--new-year"),
+                    demo: flag("--demo"),
                 },
             );
+            if !started {
+                return; // another Clawdy is running
+            }
         }
         Vec::new()
     };
     app.run();
+    hooks::close();
 }

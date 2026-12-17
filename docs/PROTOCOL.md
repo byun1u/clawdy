@@ -67,7 +67,7 @@ One UTF-8 JSON object per line, terminated by `\n`. Unknown fields must be ignor
   "notification_type": null,
   "host": "cli",
   "claude_pid": 12345,
-  "term": { "wt_session": "…", "term_program": null, "term_session_id": null, "tmux_pane": null },
+  "term": { "wt_session": "…", "term_program": null, "term_session_id": null, "iterm_session_id": null, "tmux_pane": null, "tty": null },
   "ts": 1765843200000
 }
 ```
@@ -77,7 +77,7 @@ One UTF-8 JSON object per line, terminated by `\n`. Unknown fields must be ignor
 | `event`, `session_id`, `cwd`, `notification_type` | copied from the hook stdin JSON (`hook_event_name` → `event`) |
 | `host` | from the ancestor processes of the helper: Claude Desktop → `desktop-code`; VS Code → `vscode`; otherwise `cli` |
 | `claude_pid` | the nearest ancestor `claude` process: used to drop the session when the process dies and to find its terminal window |
-| `term` | env vars that identify the terminal tab: Windows `WT_SESSION`; macOS `TERM_PROGRAM`, `TERM_SESSION_ID`, `ITERM_SESSION_ID`; any `TMUX_PANE` |
+| `term` | env vars that identify the terminal tab: Windows `WT_SESSION`; macOS `TERM_PROGRAM`, `TERM_SESSION_ID`, `ITERM_SESSION_ID`; any `TMUX_PANE`. macOS also `tty`: the controlling terminal of `claude_pid` (`/dev/ttys003`), which Terminal.app and iTerm2 can find a tab by |
 | `ts` | Unix time, milliseconds |
 
 Never forward prompt text, tool input or tool output. Privacy: only the fields above (the
@@ -88,14 +88,14 @@ transcript path and tool names are not sent: the app does not need them).
 | Platform | Endpoint |
 |---|---|
 | Windows | named pipe `\\.\pipe\clawdy-<USERNAME>` (byte mode; the app is the server). `<USERNAME>` keeps only `A-Z a-z 0-9 - _`; when any other character was dropped (a Cyrillic name, say), `-<8 hex digits>` follows: the 32-bit FNV-1a hash of the UTF-16 username, so two such users never share a name |
-| macOS | Unix domain socket `/tmp/clawdy-<uid>.sock` (stream) |
+| macOS | Unix domain socket `clawdy.sock` (stream) in the user's own temporary folder, `confstr(_CS_DARWIN_USER_TEMP_DIR)` (`/var/folders/…/T/`, mode 0700, per user; both sides read it from the system, not from `TMPDIR`, which a host may not pass on) |
 
 Only the user's own processes may use the endpoint:
 - Windows: the pipe's DACL grants access to the current user and SYSTEM only; the app creates the
   first instance with `FILE_FLAG_FIRST_PIPE_INSTANCE` (a name already taken by someone else is
   refused, never joined); local clients only. The helper sends only if the pipe's server process
   runs as the same user, and connects with identification-level impersonation.
-- macOS: socket mode 0600 in a per-user directory.
+- macOS: socket mode 0600 in that per-user folder; the app reads only clients whose `getpeereid` uid is its own. A second Clawdy finds the socket answering and does not start; a socket file nobody answers on is stale and replaced.
 - At most 16 clients are read at once and 64 KB per client; the app keeps at most 256 sessions.
 
 Helper rules — **the helper must never slow Claude Code down or change its behaviour**:

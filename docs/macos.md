@@ -537,7 +537,25 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
      with the menu, step 11.
 7. `NotchHost` on the M4: ear beside the notch, both sides, walking ear, lid closed → back.
    (If the M4 is not at hand yet, do steps 8–13 first and come back.)
-8. `HookServer` + `clawdy-hook` + `HookInstaller` → states from real Claude Code sessions.
+8. ✅ `HookServer` + `clawdy-hook` + `HookInstaller` (`hooks.rs`, `procs.rs`, `clawdy-hook`):
+   - Socket `clawdy.sock` in the user's temp folder (`confstr(_CS_DARWIN_USER_TEMP_DIR)`, 0700),
+     0600, peers checked with `getpeereid`; a socket that answers = another Clawdy, which keeps
+     running alone (PROTOCOL §3 updated first). Events wake the main thread at once (main
+     dispatch queue); `Store` + `Brain` give the base state and reminders (bubbles: step 9).
+   - Helper: parent chain with `proc_pidinfo`; Claude Code is found by its path (`…/claude` or
+     `~/.local/share/claude/versions/2.1.352`, whose process name is the version, not
+     `claude`); host from an ancestor in `Claude.app` (desktop-code) or VS Code; `tty` of the
+     Claude process (`/dev/ttys000`) for focusing (step 10). Median 3.9 ms, p95 4.9 ms, exit 0,
+     no output, no prompt or tool content (checked).
+   - Processes every 5 s on a thread (~1 ms): Claude running, sessions whose process died.
+   - Hooks: `--install-hooks` / `--uninstall-hooks [--settings <path>]`; installed copies (in an
+     Applications folder) add them by themselves when Claude starts. Checked on a copy of the
+     user's settings (merge next to the user's own hooks, backup, uninstall restores it exactly),
+     then installed for real: Claude Code picked the hooks up in the running session at once
+     and the pet showed `Working` from this very session.
+   - `--demo` / `--state <name>` still play the test states.
+   - dotclaude keeps `hooks` per OS (`osSpecificSettingsKeys`), so the Mac's hook path does not
+     reach the Windows PC.
 9. `SessionStore`, reminder ladder, bubbles, needs-permission scenes for all three places.
 10. `ListPanel` + `Focuser`.
 11. Themes (New Year, snow), light/dark bars, L10n, autostart, menu, updates, "Copy diagnostics".

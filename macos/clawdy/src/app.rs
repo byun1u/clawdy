@@ -11,11 +11,16 @@
 //!   restarts the place for the new geometry), when an app launches or quits (the Dock's room),
 //!   and every 30 s.
 //! - The notch place comes with step 7 (on the M4); until then a chosen notch uses the top bar.
-//! - States: every state in turn (or `--state`) until the hooks (step 8).
+//! - States (step 8): hook events from the socket (`hooks.rs`) and the process watcher
+//!   (`procs.rs`) feed `core::sessions::Store`; `core::behavior::Brain` turns that into the base
+//!   state and reminders (PROTOCOL §5). Both arrive on background threads and wake the main
+//!   thread through the main dispatch queue at once. `--demo` (or `--state <name>`) plays the
+//!   test states instead.
 
 use std::cell::{Cell, RefCell};
 use std::ptr::NonNull;
 use std::rc::Rc;
+use std::sync::mpsc::{self, Receiver};
 use std::time::Instant;
 
 use block2::RcBlock;
@@ -31,9 +36,17 @@ use objc2_foundation::{
     NSTimer,
 };
 
+use clawdy_core::anim::Shot;
+use clawdy_core::behavior::{Base, Brain, Reminder, World};
+use clawdy_core::sessions::{Event, OneShot, Store};
+use dispatch2::DispatchQueue;
+use objc2_core_graphics::{CGEventSource, CGEventSourceStateID, CGEventType};
+
 use crate::demo::{STATE_MS, STATES};
 use crate::dock::{self, DockPet};
+use crate::hooks;
 use crate::placement::{self, Choice, PlaceKind, Placed, Side};
+use crate::procs::{self, Snapshot};
 use crate::screens;
 use crate::settings;
 use crate::topbar::{self, TopBar};
@@ -71,6 +84,46 @@ pub struct Overrides {
     pub side: Option<Side>,
     pub state: Option<usize>,
     pub new_year: bool,
+    /// Play every test state in turn instead of the real ones.
+    pub demo: bool,
+}
+
+/// From the background threads to the main thread.
+enum Msg {
+    Event(Event),
+    Procs(Snapshot),
+}
+
+thread_local! {
+    /// The running app, for wake-ups from the main dispatch queue (main thread only).
+    static APP: RefCell<Option<Rc<RefCell<App>>>> = const { RefCell::new(None) };
+    /// The current timer chain: a wake-up starts a new one, older timers do nothing.
+    static GEN: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Wakes the main thread now (from any thread).
+fn poke() {
+    DispatchQueue::main().exec_async(|| {
+        if let (Some(mtm), Some(app)) = (MainThreadMarker::new(), APP.with(|a| a.borrow().clone()))
+        {
+            wake(app, mtm);
+        }
+    });
+}
+
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Time since the last keyboard or mouse input (no permission needed).
+fn user_idle_ms() -> u64 {
+    let s = CGEventSource::seconds_since_last_event_type(
+        CGEventSourceStateID::CombinedSessionState,
+        CGEventType(u32::MAX), // kCGAnyInputEventType
+    );
+    (s.max(0.0) * 1000.0) as u64
 }
 
 struct App {
@@ -86,9 +139,34 @@ struct App {
     start: Instant,
     state: usize,
     state_since: u64,
+    rx: Receiver<Msg>,
+    store: Store,
+    brain: Brain,
+    claude_running: bool,
+    /// Last "activity" (Claude was started), Unix ms.
+    last_activity: u64,
+    last_base: Option<Base>,
 }
 
-pub fn run(mtm: MainThreadMarker, over: Overrides) {
+/// Starts the app; false when another Clawdy already runs (the caller quits).
+pub fn run(mtm: MainThreadMarker, over: Overrides) -> bool {
+    let (tx, rx) = mpsc::channel();
+    let events = tx.clone();
+    match hooks::serve(move |e| {
+        let _ = events.send(Msg::Event(e));
+        poke();
+    }) {
+        Ok(()) => {}
+        Err(hooks::ServeError::AlreadyRunning) => {
+            log("another Clawdy is running");
+            return false;
+        }
+        Err(e) => log(&format!("no hook socket: {e:?}")), // the pet still runs, without states
+    }
+    procs::watch(move |snap| {
+        let _ = tx.send(Msg::Procs(snap));
+        poke();
+    });
     let choice = effective(settings::load(|| screens::screens(mtm)), &over);
     let host = start_host(mtm, want(mtm, choice), over.new_year);
     let dirty = Rc::new(Cell::new(false));
@@ -96,6 +174,12 @@ pub fn run(mtm: MainThreadMarker, over: Overrides) {
     let observers = observe(dirty.clone(), restart.clone());
     let state = over.state.unwrap_or(0);
     let mut app = App {
+        rx,
+        store: Store::default(),
+        brain: Brain::default(),
+        claude_running: false,
+        last_activity: unix_ms(),
+        last_base: None,
         host,
         choice,
         over,
@@ -108,8 +192,13 @@ pub fn run(mtm: MainThreadMarker, over: Overrides) {
         state,
         state_since: 0,
     };
-    app.enter_state();
-    wake(Rc::new(RefCell::new(app)), mtm);
+    if app.demo() {
+        app.enter_state();
+    }
+    let app = Rc::new(RefCell::new(app));
+    APP.with(|a| *a.borrow_mut() = Some(app.clone()));
+    wake(app, mtm);
+    true
 }
 
 /// Diagnostics to stderr when `CLAWDY_LOG` is set.
@@ -189,6 +278,72 @@ impl App {
         self.start.elapsed().as_millis() as u64
     }
 
+    fn demo(&self) -> bool {
+        self.over.demo || self.over.state.is_some()
+    }
+
+    fn request(&mut self, shot: Shot) {
+        match &mut self.host {
+            Host::TopBar(t) => t.request(shot),
+            Host::Dock(d) => d.request(shot),
+        }
+    }
+
+    /// Hook events and process snapshots from the background threads.
+    fn drain(&mut self) {
+        while let Ok(msg) = self.rx.try_recv() {
+            match msg {
+                Msg::Event(e) => {
+                    log(&format!(
+                        "event {} from {} ({})",
+                        e.event, e.host, e.session_id
+                    ));
+                    match self.store.apply(&e) {
+                        Some(OneShot::Done) => self.request(Shot::Done),
+                        Some(OneShot::Error) => self.request(Shot::Error),
+                        None => {}
+                    }
+                }
+                Msg::Procs(snap) => {
+                    if snap.claude_running && !self.claude_running {
+                        self.last_activity = unix_ms(); // Claude was just started: wake up
+                        std::thread::spawn(hooks::ensure); // file work: never on the main thread
+                    }
+                    self.claude_running = snap.claude_running;
+                    self.store
+                        .retain_alive(|pid| snap.pids.contains(&pid), snap.taken);
+                }
+            }
+        }
+    }
+
+    /// The base state from the sessions (PROTOCOL §5.1) and the reminder to play (§5.3).
+    fn decide(&mut self) -> Base {
+        let now = unix_ms();
+        let world = World {
+            now,
+            claude_running: self.claude_running,
+            working: self.store.working_count(now),
+            compacting: self.store.all_compacting(now),
+            wait: self.store.wait(),
+            last_activity: self.last_activity.max(self.store.last_event),
+            user_idle_ms: user_idle_ms(),
+            snooze_until: 0, // the list (step 10) snoozes reminders
+        };
+        let (base, remind) = self.brain.decide(&world);
+        if self.last_base != Some(base) {
+            log(&format!("state: {base:?}"));
+            self.last_base = Some(base);
+        }
+        // bubbles come with step 9; the pet already plays its part
+        match remind {
+            Some(Reminder::Wave) | Some(Reminder::Return { .. }) => self.request(Shot::Wave),
+            Some(Reminder::Scene) => self.request(Shot::Scene),
+            Some(Reminder::BubbleOnly) | None => {}
+        }
+        base
+    }
+
     fn enter_state(&mut self) {
         if let Some(shot) = STATES[self.state].2 {
             match &mut self.host {
@@ -217,9 +372,19 @@ impl App {
     }
 }
 
+/// Ticks, then schedules the next tick. A wake-up from an event starts a new timer chain and
+/// the older timer does nothing when it fires.
 fn wake(app: Rc<RefCell<App>>, mtm: MainThreadMarker) {
     let delay_ms = tick(&mut app.borrow_mut(), mtm);
-    let block = RcBlock::new(move |_t: NonNull<NSTimer>| wake(app.clone(), mtm));
+    let generation = GEN.with(|g| {
+        g.set(g.get() + 1);
+        g.get()
+    });
+    let block = RcBlock::new(move |_t: NonNull<NSTimer>| {
+        if GEN.with(Cell::get) == generation {
+            wake(app.clone(), mtm);
+        }
+    });
     let timer = unsafe {
         NSTimer::timerWithTimeInterval_repeats_block(delay_ms as f64 / 1000.0, false, &block)
     };
@@ -229,7 +394,8 @@ fn wake(app: Rc<RefCell<App>>, mtm: MainThreadMarker) {
 
 fn tick(a: &mut App, mtm: MainThreadMarker) -> u64 {
     let now = a.now();
-    if now - a.state_since >= STATE_MS {
+    a.drain();
+    if a.demo() && now - a.state_since >= STATE_MS {
         if a.over.state.is_none() {
             a.state = (a.state + 1) % STATES.len();
         }
@@ -250,12 +416,20 @@ fn tick(a: &mut App, mtm: MainThreadMarker) -> u64 {
         a.checked = now;
         a.check(mtm, restart);
     }
-    let base = STATES[a.state].1;
+    let base = if a.demo() {
+        STATES[a.state].1
+    } else {
+        a.decide()
+    };
     let host_ms = match &mut a.host {
         Host::TopBar(t) => t.tick(mtm, now, base),
         Host::Dock(d) => d.tick(mtm, now, base),
     };
-    let state_ms = (a.state_since + STATE_MS).saturating_sub(now);
+    let state_ms = if a.demo() {
+        (a.state_since + STATE_MS).saturating_sub(now)
+    } else {
+        u64::MAX
+    };
     let settings_ms = (a.settings_read + SETTINGS_MS).saturating_sub(now);
     host_ms.min(state_ms).min(settings_ms).max(1)
 }

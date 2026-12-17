@@ -6,3 +6,5 @@ license.workspace = true
 description = "Claude Code hook helper for Clawdy: forwards one event line to the running app"
 
 [dependencies]
+serde_json = "1"
+libc = "0.2"
