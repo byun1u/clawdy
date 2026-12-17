@@ -215,6 +215,24 @@ reads, AX reads, file and network work go to a background queue; the main thread
 
 ## 2. Top bar (menu bar)
 
+**As built (step 4, 2026-12-17): the pet lives in our own `NSStatusItem`.** On macOS 27 other
+apps' status items are not in the window list (step 0b rule 6), so the free-space panel below
+cannot know where they start. Our own item's window is always readable (probe on the M1: a new
+item lands at the left end of the status items, 46×30 pt at x 839). So the pet is drawn inside
+the item's button (`macos/clawdy/src/topbar.rs`, a `CALayer` with the pet layer):
+- macOS keeps its room next to the status icons; app menus and new icons never cover it, so the
+  knocks below do not happen in this place;
+- it hides with the menu bar by itself (auto-hide, fullscreen, §1.1) and Ice/Bartender can move
+  or hide it like any item;
+- walking widens the item to the left (up to 3 pet lengths, never past the screen centre without
+  the app menus' edge) and narrows it when the pet is home;
+- colours follow the button's own appearance (the see-through bar follows the wallpaper on
+  macOS 26+), not the system theme;
+- measured, release build, M1: 11 MB, CPU 0.03 % asleep, 0.4 % typing or walking, app 1 MB.
+The panel design below stays for reference (and for the notch ear's checks, which can use our
+item's x as the status items' edge).
+
+
 Works like the Windows horizontal taskbar (PROTOCOL §5.4), with the menu bar as the bar:
 
 ```
@@ -461,8 +479,10 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
    real Dock (running apps that are not kept, separators): step 5 must count those or use AX
    before the pet stands next to the Dock. Status items unknown → the top bar uses the status
    item until step 4 reads their edge.
-4. `TopBarHost` on the M1: free-space zone from status items (and app menus with AX), walking,
-   knock, status item fallback, hiding (§1.1).
+4. ✅ `TopBarHost` on the M1 (`topbar.rs`): the pet in our own status item (§2 "As built"),
+   walking widens the item, colours from the bar's appearance; plays every state in turn until
+   the hooks (step 8). To check by hand: menu bar auto-hide and a fullscreen app hide the pet
+   with the bar; a light wallpaper gives the light-bar colours; Ice/Bartender.
 5. `DockHost` on the M1: bottom and side Dock, both sides, walking and hopping, knock by a new Dock
    icon, auto-hide.
 6. Places in Settings: offered places per Mac, default, fallback and return (scaling, displays

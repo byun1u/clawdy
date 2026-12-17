@@ -25,9 +25,9 @@ use crate::pet::PetLayer;
 use crate::screens;
 
 /// The next state after this long (when not pinned).
-const STATE_MS: u64 = 8_000;
+pub const STATE_MS: u64 = 8_000;
 
-const STATES: [(&str, Base, Option<Shot>); 10] = [
+pub const STATES: [(&str, Base, Option<Shot>); 10] = [
     ("sleep", Base::Sleep, None),
     ("idle", Base::Idle, None),
     ("working", Base::Working { sessions: 1 }, None),

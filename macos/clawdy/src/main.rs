@@ -1,8 +1,9 @@
 //! Clawdy for macOS: a pixel pet beside the notch, in the menu bar or beside the Dock that shows
-//! Claude's state (docs/macos.md). Step 2: the pet animating in a test window, plus the
-//! diagnostics flags; the places come in the next steps.
+//! Claude's state (docs/macos.md). Step 4: the pet in the top bar, playing every state in turn
+//! (real states come with the hooks, step 8).
 //!
-//! Run: `Clawdy [--state <name>] [--new-year] [--light] [--compact] [--zoom <n>]` (test window)
+//! Run: `Clawdy [--state <name>] [--new-year]`   the pet in the top bar
+//!      `Clawdy --test-window [--state <name>] [--new-year] [--light] [--compact] [--zoom <n>]`
 //!      `Clawdy --print-screen`   what the system says about each display, then exit
 //!      `Clawdy --debug-layout`   outline it on every display (Ctrl+C quits)
 //!      `Clawdy --version`
@@ -12,6 +13,7 @@ mod overlay;
 mod pet;
 mod placement;
 mod screens;
+mod topbar;
 
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
@@ -36,7 +38,11 @@ fn main() {
     let _overlay = if flag("--debug-layout") {
         overlay::show(mtm)
     } else {
-        demo::run(mtm, &args);
+        if flag("--test-window") {
+            demo::run(mtm, &args);
+        } else {
+            topbar::run(mtm, &args);
+        }
         Vec::new()
     };
     app.run();
