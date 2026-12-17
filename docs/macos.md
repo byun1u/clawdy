@@ -94,7 +94,7 @@ apps, Apple docs and forums; checked on the M1 where marked ✓):
 10. **One pure layout function** (`Placement`): plain values in (frame, visibleFrame, safe top,
     auxiliary areas, scale, Dock prefs, status item and menu rects), frames out; unit-tested with
     the table below and every "Looks like" option.
-11. **Diagnostics**: `--print-screen`, `--debug-layout` overlay, and a "Copy diagnostics" menu item
+11. **Diagnostics**: `--print-screen`, `--debug-layout` overlay (no menu item: the user wants the menu short)
     (every screen's frame, visibleFrame, safe insets, auxiliary areas, scale; no personal data)
     with a "Display" field in the bug template; a pre-release before each release.
 12. **VMs** (`tart set --display 1512x982pt`, UTM) for odd sizes and scales and for macOS 15;
