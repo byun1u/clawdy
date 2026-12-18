@@ -262,8 +262,12 @@ accessibility tree unless a screen reader is on). Sources:
   content joins the accessibility tree when Clawdy sets `AXManualAccessibility` on its app element
   (docs/macos.md §6). Every 2 s, only while Claude Desktop runs, a background thread reads the open
   chat: a reply is in progress while the composer shows the **"Stop response"** button; the title
-  is the label of the "‹title›, rename session" button (English UI labels; another UI language →
-  no chat detection). The open chat only: macOS shows nothing of the others.
+  is the label of the "‹title›, rename session" button. The labels are matched in every language
+  Claude Desktop ships: Clawdy reads them from Claude Desktop's own translations
+  (`Contents/Resources/ion-dist.asar`, `i18n/*.json`, by Claude's message ids) when it starts.
+  Claude Desktop is found by its bundle id, not its folder name. The open chat only: Claude Desktop
+  exposes nothing about the others (checked 2026-12-18: a reply running in a chat that is not open
+  changes nothing in the tree, sidebar included).
   - "Stop response" appears → session `desktop-chat:<title>` → `working` (the pet types).
   - It goes away → `waiting` from now until the chat's next reply, as a console session after
     `Stop` (the user chose this over the Windows rule: a chat waits like a console does, even when

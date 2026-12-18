@@ -2,7 +2,8 @@
 //! web content joins the accessibility tree once `AXManualAccessibility` is set on its app
 //! element. Every 2 s, only while Claude Desktop runs, this thread reads the open chat: a reply is
 //! in progress while the composer shows the "Stop response" button; the title is the label of the
-//! "‹title›, rename session" button. Only changes go to the main thread. Titles stay in memory.
+//! "‹title›, rename session" button, in whatever language Claude Desktop shows: the labels come
+//! from its own translations. Only changes go to the main thread. Titles stay in memory.
 //!
 //! The tree has ~300 nodes: the toolbar with the composer's buttons and the one with the title
 //! are found once by a walk and then read alone (a handful of calls); a walk again when they stop
@@ -21,9 +22,112 @@ const SETTLE: Duration = Duration::from_secs(2);
 /// A walk stops after this many nodes (a page of the size seen has ~300).
 const MAX_NODES: usize = 4000;
 
-const STOP: &str = "Stop response";
-const DICTATE: &str = "Dictate";
-const RENAME: &str = ", rename session";
+/// Claude Desktop's own message ids for the labels read here (its UI is localised: the labels
+/// in every language it ships are read from its bundle, `Labels::load`). Two ids each for the
+/// stop and dictate buttons (two composers in its code).
+const STOP_IDS: [&str; 2] = ["9PawskFnw4", "RANC4/S/j1"];
+const DICTATE_IDS: [&str; 2] = ["WBSQGo9+Wa", "WdjaDoXgUM"];
+/// "{name}, rename session".
+const RENAME_ID: &str = "Z444Es4IIr";
+/// Claude Desktop's bundle id: found by it, not by the app's folder name (a renamed or beta copy).
+const BUNDLE_ID: &str = "com.anthropic.claudefordesktop";
+
+/// The labels in every language Claude Desktop ships (English when its bundle cannot be read).
+struct Labels {
+    stop: Vec<String>,
+    dictate: Vec<String>,
+    /// The rename button's label around the title: (before, after).
+    rename: Vec<(String, String)>,
+}
+
+impl Labels {
+    fn english() -> Labels {
+        Labels {
+            stop: vec!["Stop response".into()],
+            dictate: vec!["Dictate".into()],
+            rename: vec![(String::new(), ", rename session".into())],
+        }
+    }
+
+    /// Reads `Contents/Resources/ion-dist.asar` of the app at `app` (its `i18n/*.json`).
+    fn load(app: &std::path::Path) -> Labels {
+        let mut l = Labels::english();
+        let files = asar_files(&app.join("Contents/Resources/ion-dist.asar"), "i18n");
+        for text in files {
+            let Ok(serde_json::Value::Object(map)) = serde_json::from_str(&text) else {
+                continue;
+            };
+            let get = |id: &str| map.get(id).and_then(|v| v.as_str()).map(str::to_owned);
+            l.stop.extend(STOP_IDS.iter().filter_map(|i| get(i)));
+            l.dictate.extend(DICTATE_IDS.iter().filter_map(|i| get(i)));
+            if let Some((a, b)) = get(RENAME_ID).and_then(|t| {
+                t.split_once("{name}")
+                    .map(|(a, b)| (a.to_owned(), b.to_owned()))
+            }) {
+                l.rename.push((a, b));
+            }
+        }
+        for v in [&mut l.stop, &mut l.dictate] {
+            v.sort();
+            v.dedup();
+        }
+        l.rename.sort();
+        l.rename.dedup();
+        l
+    }
+
+    /// "‹title›, rename session" (in any language) → the title.
+    fn title_of(&self, label: &str) -> Option<String> {
+        self.rename.iter().find_map(|(a, b)| {
+            label
+                .strip_prefix(a.as_str())?
+                .strip_suffix(b.as_str())
+                .filter(|t| !t.trim().is_empty())
+                .map(str::to_owned)
+        })
+    }
+}
+
+/// The text files of one folder in an Electron archive (`.asar`: a JSON index after a 16-byte
+/// header, then the files; nothing is extracted to disk).
+fn asar_files(path: &std::path::Path, folder: &str) -> Vec<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let read = || -> Option<Vec<String>> {
+        let mut f = std::fs::File::open(path).ok()?;
+        let mut head = [0u8; 16];
+        f.read_exact(&mut head).ok()?;
+        let u32_at =
+            |i: usize| u32::from_le_bytes([head[i], head[i + 1], head[i + 2], head[i + 3]]);
+        let (header_size, json_len) = (u32_at(4) as u64, u32_at(12) as usize);
+        if json_len > 64 << 20 {
+            return None;
+        }
+        let mut json = vec![0u8; json_len];
+        f.read_exact(&mut json).ok()?;
+        let index: serde_json::Value = serde_json::from_slice(&json).ok()?;
+        let base = 8 + header_size;
+        let entries = index.get("files")?.get(folder)?.get("files")?.as_object()?;
+        let mut out = Vec::new();
+        for (name, e) in entries {
+            let offset = e
+                .get("offset")
+                .and_then(|o| o.as_str()?.parse::<u64>().ok());
+            let size = e.get("size").and_then(|s| s.as_u64());
+            let (Some(offset), Some(size)) = (offset, size) else {
+                continue;
+            };
+            if !name.ends_with(".json") || size > 16 << 20 {
+                continue;
+            }
+            let mut buf = vec![0u8; size as usize];
+            if f.seek(SeekFrom::Start(base + offset)).is_ok() && f.read_exact(&mut buf).is_ok() {
+                out.push(String::from_utf8_lossy(&buf).into_owned());
+            }
+        }
+        Some(out)
+    };
+    read().unwrap_or_default()
+}
 
 /// What the main thread hears about the open chat.
 pub enum Chat {
@@ -47,17 +151,21 @@ pub fn watch(on_chat: impl Fn(Chat) + Send + 'static) {
 fn run(on_chat: impl Fn(Chat)) {
     let mut pid: Option<i32> = None;
     let mut reader = Reader::default();
+    let mut labels = Labels::english();
     let mut working: Option<String> = None;
     loop {
         if pid.is_none_or(|p| unsafe { libc::kill(p, 0) } != 0) {
             let found = find_pid();
-            if found != pid {
+            let found_pid = found.as_ref().map(|f| f.0);
+            if found_pid != pid {
                 reader = Reader::default();
                 if pid.is_some() {
                     working = None;
                     on_chat(Chat::Quit);
                 }
-                if let Some(p) = found {
+                if let Some((p, app)) = &found {
+                    let p = *p;
+                    labels = Labels::load(app);
                     let app = unsafe { AXUIElement::new_application(p) };
                     let yes = CFBoolean::new(true);
                     let key = CFString::from_static_str("AXManualAccessibility");
@@ -65,9 +173,9 @@ fn run(on_chat: impl Fn(Chat)) {
                     std::thread::sleep(SETTLE);
                 }
             }
-            pid = found;
+            pid = found_pid;
         }
-        let read = pid.and_then(|p| reader.read(p));
+        let read = pid.and_then(|p| reader.read(p, &labels));
         match (working.take(), read) {
             (None, Some((true, Some(t)))) => {
                 on_chat(Chat::Working(t.clone()));
@@ -88,8 +196,9 @@ fn run(on_chat: impl Fn(Chat)) {
     }
 }
 
-/// Claude Desktop's process (its executable inside `Claude.app`).
-fn find_pid() -> Option<i32> {
+/// Claude Desktop's process and its app folder: the main executable of an app whose bundle id
+/// is Claude Desktop's, whatever the folder is called.
+fn find_pid() -> Option<(i32, std::path::PathBuf)> {
     let n = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
     let mut pids = vec![0i32; (n.max(0) as usize) + 64];
     let n = unsafe {
@@ -100,9 +209,20 @@ fn find_pid() -> Option<i32> {
     };
     pids.truncate(n.max(0) as usize);
     let mut buf = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-    pids.into_iter().filter(|&p| p > 0).find(|&p| {
+    pids.into_iter().filter(|&p| p > 0).find_map(|p| {
         let len = unsafe { libc::proc_pidpath(p, buf.as_mut_ptr().cast(), buf.len() as u32) };
-        len > 0 && buf[..len as usize].ends_with(b"/Claude.app/Contents/MacOS/Claude")
+        let path = std::str::from_utf8(buf.get(..len.max(0) as usize)?).ok()?;
+        // the app's own executable (`X.app/Contents/MacOS/X`), not a helper inside it
+        let (app, exe) = path.split_once(".app/Contents/MacOS/")?;
+        if exe.contains('/') {
+            return None;
+        }
+        let app = std::path::PathBuf::from(format!("{app}.app"));
+        let plist = std::fs::read(app.join("Contents/Info.plist")).ok()?;
+        plist
+            .windows(BUNDLE_ID.len())
+            .any(|w| w == BUNDLE_ID.as_bytes())
+            .then_some((p, app))
     })
 }
 
@@ -115,19 +235,19 @@ struct Reader {
 
 impl Reader {
     /// (a reply in progress, the open chat's title), or None when the tree does not answer.
-    fn read(&mut self, pid: i32) -> Option<(bool, Option<String>)> {
+    fn read(&mut self, pid: i32, l: &Labels) -> Option<(bool, Option<String>)> {
         if let (Some(c), Some(h)) = (&self.composer, &self.header) {
             let composer = labels(c);
-            let title = labels(h).iter().find_map(|l| title_of(l));
-            if composer.iter().any(|l| l == DICTATE) && title.is_some() {
-                return Some((composer.iter().any(|l| l == STOP), title));
+            let title = labels(h).iter().find_map(|t| l.title_of(t));
+            if composer.iter().any(|x| l.dictate.contains(x)) && title.is_some() {
+                return Some((composer.iter().any(|x| l.stop.contains(x)), title));
             }
         }
-        self.walk(pid)
+        self.walk(pid, l)
     }
 
     /// Finds the toolbars from the app element down.
-    fn walk(&mut self, pid: i32) -> Option<(bool, Option<String>)> {
+    fn walk(&mut self, pid: i32, l: &Labels) -> Option<(bool, Option<String>)> {
         self.composer = None;
         self.header = None;
         let app = unsafe { AXUIElement::new_application(pid) };
@@ -142,15 +262,15 @@ impl Reader {
             if ax::text(&e, "AXRole").as_deref() == Some("AXButton") {
                 any = true;
                 let label = ax::text(&e, "AXDescription").unwrap_or_default();
-                if label == STOP {
+                if l.stop.contains(&label) {
                     stop = true;
                 }
                 let parent =
                     || ax::attr(&e, "AXParent").and_then(|p| p.downcast::<AXUIElement>().ok());
-                if label == DICTATE && self.composer.is_none() {
+                if l.dictate.contains(&label) && self.composer.is_none() {
                     self.composer = parent();
                 }
-                if let Some(t) = title_of(&label)
+                if let Some(t) = l.title_of(&label)
                     && title.is_none()
                 {
                     title = Some(t);
@@ -181,25 +301,42 @@ fn labels(parent: &AXUIElement) -> Vec<String> {
         .collect()
 }
 
-/// "‹title›, rename session" → the title.
-fn title_of(label: &str) -> Option<String> {
-    label
-        .strip_suffix(RENAME)
-        .filter(|t| !t.is_empty())
-        .map(str::to_owned)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn the_title_comes_from_the_rename_button() {
+        let l = Labels::english();
         assert_eq!(
-            title_of("Вірш на 20 рядків, rename session").as_deref(),
+            l.title_of("Вірш на 20 рядків, rename session").as_deref(),
             Some("Вірш на 20 рядків")
         );
-        assert_eq!(title_of("Send message"), None);
-        assert_eq!(title_of(", rename session"), None);
+        assert_eq!(l.title_of("Send message"), None);
+        assert_eq!(l.title_of(", rename session"), None);
+    }
+
+    /// Reads the installed Claude Desktop's translations (skipped when it is not installed).
+    #[test]
+    fn labels_come_in_every_language_claude_desktop_ships() {
+        let app = std::path::Path::new("/Applications/Claude.app");
+        if !app.exists() {
+            return;
+        }
+        let l = Labels::load(app);
+        assert!(
+            l.stop.iter().any(|s| s == "Antwort stoppen"),
+            "{:?}",
+            l.stop
+        );
+        assert!(l.dictate.len() > 1);
+        assert_eq!(
+            l.title_of("Gedicht, Sitzung umbenennen").as_deref(),
+            Some("Gedicht")
+        );
+        assert_eq!(
+            l.title_of("Poème, renommer la session").as_deref(),
+            Some("Poème")
+        );
     }
 }

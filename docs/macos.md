@@ -739,7 +739,9 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
     (the user's rule); the title from "‹title›, rename session", in memory only. Checked live
     with the user (2026-12-18): typing during the reply, waiting after; no title in the log.
     Cost: the reader thread ≤ 0.05 s CPU a minute (the two toolbars are found once, then read
-    alone). Limits: the open chat only; English UI labels.
+    alone). Every UI language Claude Desktop ships (its own translations, read from its bundle);
+    found by bundle id. Limit: the open chat only (a reply in another chat shows nothing in the
+    tree, the sidebar included: checked live).
 13. Sign, notarize, DMG, README/site GIFs and screenshots for macOS (README.md and README.uk.md
     together; the site's macOS "coming soon" becomes a download).
     - Done (2026-12-18): self-update (PROTOCOL §7, `update.rs`, shared `core::release`; menu
