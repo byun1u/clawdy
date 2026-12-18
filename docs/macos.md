@@ -625,6 +625,19 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
      with the menu, step 11.
 7. `NotchHost` on the M4: ear beside the notch, both sides, walking ear, lid closed → back.
    (If the M4 is not at hand yet, do steps 8–13 first and come back.)
+   - The user's decision (2026-12-18): build it on the M4, where the real notch can be seen (not
+     with a simulated notch on the M1). Notes ready for that session:
+     - `placement::notch` and its tests exist; the host is missing. Shape it like `topbar.rs`'s
+       panel (pet layer, player, `Cover`, anchor/pet_rect/drawn_at, take_player/adopt) as a new
+       `Host::Notch` in `app.rs` (`want()` maps `Placed::Notch` there).
+     - The ear's window stays over full-screen apps (the notch area is black there, §1.1):
+       `.canJoinAllSpaces + .fullScreenAuxiliary`, no `Cover` hiding.
+     - Wide clips must open away from the camera (no pixels under it): mirrored right of the
+       notch, not left of it, unlike Windows; say so in PROTOCOL §5.
+     - The drop-from-the-notch scene (§3) is a new animation: GIF approval first; until then the
+       top bar's wide scene.
+     - Measure on the M4 with `--print-screen`: notch size at each scaling, the notch's bottom
+       corner radius (match the ear's), and how macOS hides status items under the camera.
 8. ✅ `HookServer` + `clawdy-hook` + `HookInstaller` (`hooks.rs`, `procs.rs`, `clawdy-hook`):
    - Socket `clawdy.sock` in the user's temp folder (`confstr(_CS_DARWIN_USER_TEMP_DIR)`, 0700),
      0600, peers checked with `getpeereid`; a socket that answers = another Clawdy, which keeps
