@@ -3,7 +3,7 @@ name = "clawdy"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "A tiny pixel pet in the macOS menu bar, beside the notch or the Dock that shows what Claude is doing"
+description = "A tiny pixel pet in the macOS menu bar or beside the Dock that shows what Claude is doing"
 
 [[bin]]
 name = "Clawdy"

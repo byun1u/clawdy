@@ -29,13 +29,13 @@ macos/bundle.sh && open macos/build/Clawdy.app     # release build → macos/bui
 (cd macos && cargo clippy --all-targets -- -D warnings)
 ```
 
-Development machines (both on macOS 27). Work **starts on the M1** (no notch); the notch steps wait
-for the M4. The models below are what the user remembers: **verify them first** (step 0).
+Development machines (both on macOS 27). Work started on the M1 (no notch); the M4 has a notch.
+Models verified in step 0.
 
 | Mac (as told by the user) | Notch | Tests |
 |---|---|---|
 | MacBook Air M1, 13" | no | top bar (default), Dock; the oldest Apple silicon Mac. **First machine** |
-| MacBook Air M4, "16 inch" (Air comes only in 13" and 15", so check) | yes | notch (default), top bar, Dock |
+| MacBook Air M4 15" (`Mac16,13`) | yes | top bar (never under the camera), Dock |
 
 ### Step 0: identify the Macs and their screens (on each Mac, before any code)
 
@@ -114,15 +114,16 @@ Known values (for the test table; measure the rest with `--print-screen`):
 
 | | MacBook Air M1 | MacBook Air M4 |
 |---|---|---|
-| Model identifier, chip, memory | `MacBookAir10,1`, Apple M1 (7-core GPU), 8 GB | not checked yet |
-| macOS | 27.3 (26C62) | |
-| Built-in display | 13.3" Retina LCD, panel 2560×1600, no notch (`safeAreaInsets` all 0, no auxiliary areas) | |
-| "Looks like" in use | 1440×900 pt at scale 2 (2880×1800 px backing) | |
-| "Looks like" options (scale 2) | 1024×640, 1280×800 (default), 1440×900, 1680×1050; also 825×525 among the HiDPI modes | |
-| "Show all resolutions" (scale 1) | 800×600, 840×525, 1024×768, 1152×720, 1280×800, 1440×900, 1650×1050, 2048×1280, 2560×1600 | |
-| `NSStatusBar.system.thickness` | **22 pt** (not 24) | |
-| Menu bar strip (`frame` − `visibleFrame`, top) | **30 pt** at 1440×900 | |
-| Dock (bottom, `tilesize` 40, magnification on, no auto-hide) | strip 60 pt (`visibleFrame.minY`) | |
+| Model identifier, chip, memory | `MacBookAir10,1`, Apple M1 (7-core GPU), 8 GB | `Mac16,13` (MacBook Air 15"), Apple M4 (10-core GPU), 16 GB |
+| macOS | 27.3 (26C62) | 27.0.1 (26A434) |
+| Built-in display | 13.3" Retina LCD, panel 2560×1600, no notch (`safeAreaInsets` all 0, no auxiliary areas) | 15.3" Liquid Retina, panel 2880×1864, notch |
+| "Looks like" in use | 1440×900 pt at scale 2 (2880×1800 px backing) | 1710×1107 pt at scale 2 (3420×2214 px backing) |
+| "Looks like" options (scale 2) | 1024×640, 1280×800 (default), 1440×900, 1680×1050; also 825×525 among the HiDPI modes | with the notch strip: 1024×663, 1280×828, 1440×932, 1710×1107, 1920×1243; 16:10 without it (the strip is off, no notch reported): 960×600, 1024×640, 1280×800, 1440×900, 1710×1068, 1920×1200 |
+| "Show all resolutions" (scale 1) | 800×600, 840×525, 1024×768, 1152×720, 1280×800, 1440×900, 1650×1050, 2048×1280, 2560×1600 | 1920×1200, 2048×1280, 2048×1326, 2560×1600, 2560×1656, 2880×1800, 2880×1864 |
+| `NSStatusBar.system.thickness` | **22 pt** (not 24) | 22 pt |
+| Menu bar strip (`frame` − `visibleFrame`, top) | **30 pt** at 1440×900 | 34 pt at 1710×1107 (safe top 33.5) |
+| Notch (pt, at each mode with the strip) | none | 111×20 (1024×663), 139×25 (1280×828), 156×28 (1440×932), **185×33.5** (1710×1107), 208×37.5 (1920×1243), 222×40 (2048×1326), 277×50 (2560×1656), 312×56 (2880×1864); menu bar strip 26, 26, 29, 34, 38, 41, 51, 57 |
+| Dock (bottom, `tilesize` 40, magnification on, no auto-hide) | strip 60 pt (`visibleFrame.minY`) | tilesize 67, no magnification: strip 93 pt |
 | Appearance | Dark | |
 
 Modes were read with `CGDisplayCopyAllDisplayModes` (usable for desktop GUI). Two readings differ
@@ -156,18 +157,16 @@ Windows app (PROTOCOL §4–7). The pet can live in **three places**, picked in 
 
 | Place | Offered on | Default | Section |
 |---|---|---|---|
-| **Next to the notch**: in black "ears" that extend the notch sideways, like a Dynamic Island | Macs with a notch (§3.1) | **yes**, on Macs with a notch | §3 |
-| **Top bar**: in the menu bar's free space, left of the status icons (Wi-Fi, battery, clock) | every Mac | **yes**, on Macs without a notch | §2 |
+| **Top bar**: in the menu bar's free space, left of the status icons (Wi-Fi, battery, clock) | every Mac | **yes** | §2 |
 | **Next to the Dock**: beside the Dock's icons, **left or right** of them (above or below on a side Dock), like the free area of the Windows taskbar | every Mac | no | §4 |
 
-So a Mac with a notch offers 3 places (default: notch), a Mac without a notch offers 2 (default:
-top bar). The default is picked from the hardware on first run; after that the user's choice is
-kept. Each place has its own **Side** setting where it applies: notch (left or right ear),
-Dock (left or right of the icons; on a side Dock, above or below them). The top bar has no side:
-the pet is always next to the status icons.
+Every Mac offers 2 places (default: top bar; a place beside the notch was tried and dropped,
+§3). After the first run the user's choice is kept. The Dock has a **Side** setting (left or right
+of the icons; on a side Dock, above or below them). The top bar has no side: the pet is always
+next to the status icons, and on a notched Mac never under the camera.
 
-When the chosen place is not available right now (lid closed with an external display, so no notch),
-the pet uses the default place of the current screen and goes back when the chosen place returns.
+When the chosen place is not available right now (no room beside the Dock),
+the pet uses the top bar and goes back when the chosen place returns.
 The Settings item says why it is greyed out. Re-check on
 `NSApplication.didChangeScreenParametersNotification` and on Dock preference changes.
 
@@ -176,9 +175,9 @@ The Settings item says why it is greyed out. Re-check on
 The pet lives on its bar, so when the bar is hidden the pet is hidden too, and it comes back with
 the bar (fade or slide with it, ≤ 0.2 s; the state, timers and reminders keep running while hidden):
 
-| Bar hidden because | Top bar place | Dock place | Notch place |
+| Bar hidden because | Top bar place | Dock place |
 |---|---|---|---|
-| A fullscreen app on the pet's display | hidden; shown while the menu bar slides down (mouse at the top) | hidden; shown while the Dock slides in | stays: the notch area is black in fullscreen (`.fullScreenAuxiliary`) |
+| A fullscreen app on the pet's display | in the menu bar while it is slid down (mouse at the top), as built below | hidden; shown while the Dock slides in |
 | "Automatically hide and show the menu bar" | shown only while the menu bar is shown | not affected | not affected |
 | Dock "Automatically hide and show the Dock" | not affected | shown only while the Dock is shown | not affected |
 
@@ -192,6 +191,67 @@ permission):
   while the bar is set to hide or a fullscreen app is in front; otherwise no polling;
 - settings: `defaults` `com.apple.dock autohide`, `NSGlobalDomain _HIHideMenuBar` (also
   `AppleMenuBarVisibleInFullscreen`), re-read on their change notifications.
+
+**As built for the top bar over a full-screen app** (2026-12-18, the user's wish: the pet lives in
+the menu bar whenever the bar is there):
+- Detection: an app's own full-screen Space is read from the Spaces list (`screens::spaces`,
+  `current_full`). The window size alone misses it on a notched Mac: the full-screen window starts
+  below the camera strip (M4: 1710×1073 on a 1107 pt display).
+- Status item: it is in the menu bar itself, so it is never covered: it slides down with the bar
+  and keeps animating. Its bubble is a window of its own: it shows only while the bar is slid
+  down (the mouse rule below), never over the app. Its New Year snow panel stays on its desktop
+  (not brought to the app's Space, not faded: it slides away and back with the desktop; hidden,
+  it faded in after the desktop came back and the snow seemed to load again, the user saw), and
+  a copy of that snow shows in the slid-down bar (`TopBar::mirror`, as below). Each Space's
+  menu bar shows its own copy of the item, redrawn only when the button displays: the button is
+  marked for display on every new frame, or a bar sliding in showed the pet as first drawn
+  (asleep) and it jumped up (measured). While that bar is up the pet waits (unseen).
+  Before it widens (walking, the needs-permission scene) the status item is made again
+  (`TopBar::go_leftmost`, the same pet and snow layers): macOS puts a new item left of all the
+  others, so it grows into the free space. An item that came later (the system's Now Playing)
+  stood left of it and was torn away from the other icons (the user saw). Checked on the M4: the
+  widened item left of Now Playing, back home right next to it, a click opens the list.
+  Without Accessibility that is all a status item can do: other apps' status items are in no AX
+  reading and not in the window list (macOS 27), so a new icon cannot knock it. With
+  Accessibility (the panel) a new icon knocks the pet away: the apps with status items are
+  re-read every 2 s (~8 ms a read, M4) and the running apps every second (macOS sends no launch
+  notice for apps without a Dock icon, most menu bar apps: before, their icons stood under the pet
+  until the 5 min full scan). Checked on the M4: an agent app's icon and its later second icon
+  knocked the pet within a read, and it came back when the app quit.
+  Note: the app opened from Finder/`open` has Accessibility only if Clawdy itself was granted it;
+  started from Terminal it inherits Terminal's, so tests from Terminal run the panel place.
+- Panel (with AX): the pet stays on its own desktop (it slides away and back with the desktop, no
+  blink), and a copy of it in a second panel (`TopBar::mirror`, full-screen auxiliary, on the
+  app's own Space so it slides away and back with that Space and its bar) shows only while the
+  bar is slid down. New Year: the copy shows the desktop snow's own flakes (white: that bar is
+  black), not a snow of its own, so going between them shows one snow going on (two snows, the
+  user saw "a mass replaced by another"; checked: the same 52 flake pixels in both windows). The bar gives no signal (AX says y 0 and the
+  window list says on screen whether it is shown or not, measured), so the mouse is read every
+  25 ms while a full-screen Space is shown:
+  - the bar slides down 0.2 s after the mouse reaches the top edge: the copy shows 195 ms after;
+  - it stays while the mouse is over the bar **or over the app's title bar and toolbar, which
+    slide down with it, and about a bar's height below them** (TextEdit on the M4: down to
+    136–144 pt, not 34). That title bar is a window of the app's own at the bar's bottom, the
+    display's width; its bottom is read once each time the bar slides down
+    (`screens::full_screen_keep`, + bar height + 8 pt; no such window: 4 bar heights);
+  - out of that zone the bar goes about 0.13–0.18 s later: the copy goes 125 ms after the mouse
+    left (`HIDE_MS`); an open menu of the bar keeps it (layer 101 windows, our own bubble and
+    list excluded);
+  - "Show menu bar in full screen" (`AppleMenuBarVisibleInFullscreen`) keeps it shown.
+- In the slid-down bar the copy behaves as the pet: its bubble shows there (never while the bar is
+  up), and the click target follows it (every Space + full-screen auxiliary while it is shown), so
+  a click opens the list. The list and the menu close when the app goes full screen.
+- Leaving full screen by the keyboard brings no Space notice and the Spaces list says "full
+  screen" ~0.7 s longer: while a full-screen Space is shown it is read every 100 ms, then looks
+  are fast for a moment; the pet and its click target are back ~0.8 s after the keystroke.
+- Checked on the M4 (macOS 27.0.1) by driven tests recorded at 30 fps and read frame by frame:
+  entering and leaving full screen, Ctrl+←/→ between it and the desktop (the pet slides with the
+  desktop), the bar revealed and left quickly, slowly (2 pt steps down to 200 pt) and from the
+  title bar, the File menu open, a click on the copy, states idle / working / waiting /
+  needs-permission (bubble), status item mode (`CLAWDY_NO_AX=1`). The copy shows and goes within
+  one frame of the bar's own icons; no pet and no bubble while the bar is up.
+- Known limit: the system's own "stop recording" capsule (shown while the screen is recorded) is
+  in no app's AX status items, so the panel's pet can stand over it.
 
 A bubble that is due while the pet is hidden waits and shows when the pet comes back; the waiting list
 still opens from the menu.
@@ -207,9 +267,9 @@ Shared by all places:
 
 | | macOS |
 |---|---|
-| Click | Panel with the waiting list, opened away from the bar (below the top bar or the notch, above the Dock) in the system light/dark theme |
-| Monitor | Notch: the built-in display. Top bar and Dock: the main display (`NSScreen.main`, follow changes) |
-| Themes | Default, New Year, Automatic (PROTOCOL §5.5): New Year atlases, `hat_fall`, snow. Colours for a light bar (PROTOCOL §5.5) wherever the bar under the pet is light: top bar and Dock follow the system appearance; the notch ears are always black, so always the dark-bar colours |
+| Click | Panel with the waiting list, opened away from the bar (below the top bar, above the Dock) in the system light/dark theme |
+| Monitor | The main display (`NSScreen.main`, follow changes) |
+| Themes | Default, New Year, Automatic (PROTOCOL §5.5): New Year atlases, `hat_fall`, snow. Colours for a light bar (PROTOCOL §5.5) wherever the bar under the pet is light: top bar and Dock follow the system appearance |
 | Away / locked / Do Not Disturb | Idle time from `CGEventSource.secondsSinceLastEventType`, lock from the `com.apple.screenIsLocked` / `screenIsUnlocked` distributed notifications; Focus has no public API: skip bubbles only when it can be detected |
 | Menu (right-click) | Our own panel like on Windows, not `NSMenu`: Where Clawdy lives, Side, Pet theme, Language, Start at login, Check for updates / Update to X.Y.Z, Quit |
 | Fullscreen apps, hidden bars | §1.1 |
@@ -286,54 +346,26 @@ Works like the Windows horizontal taskbar (PROTOCOL §5.4), with the menu bar as
   check it with the user.
 - **Hidden menu bar, fullscreen**: §1.1.
 
-## 3. Next to the notch
+## 3. The notch: no place of its own (dropped)
 
-```
- Apple  App  File  Edit        ████[🐾]█████ notch █████████        ⏺ ᯤ 🔋 12:00
-                                   ^ left ear              ^ right ear
-```
+Tried on the MacBook Air M4 on 2026-12-18 and dropped by the user ("not now"); do not re-open without
+them. What was learned, so nobody tries the same again:
+- The camera housing covers **exactly** the rect the system reports (gap between
+  `auxiliaryTopLeftArea` and `auxiliaryTopRightArea`, `safeAreaInsets.top` high): a colour grid drawn
+  there was photographed, and nothing shows inside it but its small rounded bottom corners. There are
+  no pixels around the camera to use.
+- A black "ear" beside it never matches the housing: an LCD's black is lit.
+- With a transparent ear the pet is just the top bar pet next to the camera; walking behind the
+  housing (the pet disappears and comes out on the other side) did not look good; poses made of the
+  approved frames (hanging upside down from the housing's bottom edge, peeking out from behind it)
+  did not either.
+- Other apps that use the notch (pets in black ears, hover-expanding islands): research of
+  2026-12-18, e.g. claudepet.com, github.com/joboyx/my-island-pet, shimejiko.app, mac-pet.com,
+  github.com/sk-ruban/notchi, github.com/farouqaldori/vibe-notch.
 
-- **Geometry from the system, never hard-coded**: `NSScreen.safeAreaInsets.top` (> 0 ⇒ notch),
-  `auxiliaryTopLeftArea` and `auxiliaryTopRightArea` (the usable menu bar left and right of the
-  camera housing; zero size without a notch). Notch rect = the gap between the two areas, height =
-  `safeAreaInsets.top`. All values are in points and change with the display's "Looks like"
-  scaling, so recompute on every screen change.
-- **Window**: borderless `NSPanel`, `.nonactivatingPanel`, level above the menu bar,
-  `collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]`,
-  `hasShadow = false`. It covers the notch plus one ear: a black shape with the notch's bottom
-  corner radius on the outer bottom corners, so the notch looks a little wider.
-- **Side**: left or right ear (default right). The ear is as narrow as possible (pet width + 4 pt).
-  Before showing it, check that it does not cover status items (right ear) or app menus (left ear)
-  with the readings from §2; if it would, use the other ear; if both are taken, use the top bar.
-- **Size**: the notch height is the bar's thickness (§1 size rule). Notched MacBooks are all
-  Retina; expect the full pet at 1 px per cell and verify on each model (§3.1).
-- **Walking**: the ear widens smoothly (animate the panel frame, ≤ 0.3 s) to about three pet
-  lengths and the pet walks inside it; it narrows again when walking stops.
-- **Needs permission scene**: the second pet drops from behind the notch's edge onto the pet's head.
-- **Knocked away**: a new status icon that grows under the right ear (or app menus growing under
-  the left ear) knocks the pet away from the notch; it then moves to the other ear if that one is
-  free, else to the top bar.
-
-### 3.1 Macs with a notch
-
-The pet must work on every one of them. Values come from the API at run time, so the code needs no
-model table; this table is for testing, filled in by running `Clawdy --print-screen` (a debug flag
-that prints `safeAreaInsets`, both auxiliary areas, `backingScaleFactor` and the picked pet size for
-every display) on the real machine at each "Looks like" scaling.
-
-| Model | Years | Notch height / width (pt) at default scaling | Tested |
-|---|---|---|---|
-| MacBook Pro 14" (M1 Pro/Max, M2 Pro/Max, M3, M4, M5 families) | 2021 → | measure | |
-| MacBook Pro 16" (same families) | 2021 → | measure | |
-| MacBook Air 13.6" (M2, M3, M4, M5) | 2022 → | measure | |
-| MacBook Air 15" (M2, M3, M4, M5) | 2023 → | measure | |
-
-Rules for anything not in the table:
-- A future model with a **hole-punch camera** instead of a notch (reported for OLED MacBook Pros)
-  still reports a top safe area: treat any `safeAreaInsets.top > 0` as a notch and place the ears
-  beside the reported camera gap.
-- No insets ⇒ no notch ⇒ the notch place is not offered, whatever the model.
-- External displays never have a notch.
+What stays: the notch geometry is read (rule 2, `--print-screen`, `--debug-layout`) so that the top
+bar pet never stands or walks under the camera (`placement::top_bar`, `topbar.rs`): the status items
+are right of the notch, the pet stays right of it too.
 
 ## 4. Next to the Dock
 
@@ -446,7 +478,6 @@ Clawdy.app
 | `Atlas` / `MascotView` | Sprites from `shared/sprites` atlases, frame timing from `core/src/anim.rs` (first-tick reset, catch-up cap) | `CALayer` with `contents` = `CGImage` frame, `magnificationFilter = .nearest`; redraw only on frame change, stop when hidden |
 | `Placement` | Offered places, default, fallback, side, zone and icons (§1–4) from screens, status items, app menus and the Dock | `NSScreen`, `CGWindowListCopyWindowInfo`, `AXUIElement` (optional), Dock defaults |
 | `TopBarHost` | Free-space panel in the menu bar, plus the `NSStatusItem` fallback | §2 |
-| `NotchHost` | Black ear panel beside the notch | §3 |
 | `DockHost` | Panel beside the Dock, walking or hopping, knock, icon scene | §4 |
 | `ListPanel` / `Bubble` | Waiting list and reminder bubbles | child `NSPanel`, our own drawing (Core Graphics, Core Text) like the Windows popup |
 | `Focuser` | Bring the **existing** session window forward | §7 |
@@ -607,12 +638,12 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
      clicks and no bubble while hidden (the bubble's text waits). Without AX the pet stays.
      Checked with the user's Dock set to hide and restored from a backup afterwards.
 6. ✅ Places (`app.rs`, `settings.rs`): the controller hosts the pet in one place and moves it.
-   - Settings in `UserDefaults` (`io.github.byun1u.clawdy`): `place` = notch / topbar / dock,
-     `notchSide`, `dockSide` = left / right. The first run saves the default for this Mac
+   - Settings in `UserDefaults` (`io.github.byun1u.clawdy`): `place` = topbar / dock,
+     `dockSide` = left / right (a `notch` from an earlier build reads as unset). The first run saves the default
      (`default_place`: top bar on the M1). `--place`, `--side` override them, unsaved. A bare
      `target/.../Clawdy` (no bundle) uses the domain `Clawdy`: test settings with the bundle.
    - The place used is `placement::layout`'s: the chosen one when available, else the fallback
-     (no Dock room → top bar, no notch / lid closed → top bar); it goes back by itself.
+     (no Dock room → top bar); it goes back by itself.
    - Checked again on display or scaling changes (`NSApplicationDidChangeScreenParameters`, which
      also restarts the place; the Dock's resize fires it too), app launches and quits, settings
      changes (read every 5 s; the menu in step 11 applies its own at once) and every 30 s.
@@ -623,21 +654,8 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
      10–12 MB.
    - Settings UI (offered places, greyed out with the reason, sides from `dock_sides`) comes
      with the menu, step 11.
-7. `NotchHost` on the M4: ear beside the notch, both sides, walking ear, lid closed → back.
-   (If the M4 is not at hand yet, do steps 8–13 first and come back.)
-   - The user's decision (2026-12-18): build it on the M4, where the real notch can be seen (not
-     with a simulated notch on the M1). Notes ready for that session:
-     - `placement::notch` and its tests exist; the host is missing. Shape it like `topbar.rs`'s
-       panel (pet layer, player, `Cover`, anchor/pet_rect/drawn_at, take_player/adopt) as a new
-       `Host::Notch` in `app.rs` (`want()` maps `Placed::Notch` there).
-     - The ear's window stays over full-screen apps (the notch area is black there, §1.1):
-       `.canJoinAllSpaces + .fullScreenAuxiliary`, no `Cover` hiding.
-     - Wide clips must open away from the camera (no pixels under it): mirrored right of the
-       notch, not left of it, unlike Windows; say so in PROTOCOL §5.
-     - The drop-from-the-notch scene (§3) is a new animation: GIF approval first; until then the
-       top bar's wide scene.
-     - Measure on the M4 with `--print-screen`: notch size at each scaling, the notch's bottom
-       corner radius (match the ear's), and how macOS hides status items under the camera.
+7. Dropped: a place beside the notch (§3, the user's decision of 2026-12-18 after trying it on the
+   M4). Instead the top bar keeps off the camera on notched Macs.
 8. ✅ `HookServer` + `clawdy-hook` + `HookInstaller` (`hooks.rs`, `procs.rs`, `clawdy-hook`):
    - Socket `clawdy.sock` in the user's temp folder (`confstr(_CS_DARWIN_USER_TEMP_DIR)`, 0700),
      0600, peers checked with `getpeereid`; a socket that answers = another Clawdy, which keeps
@@ -671,7 +689,7 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
    - Checked on the M1 with `--demo` states: bubbles in the top bar (panel and, with
      `CLAWDY_NO_AX=1`, status item) and both Dock sides; the scene on both Dock sides, in the
      widened status item, and on a left Dock (tilesize 16) with the guest; the user's Dock was
-     restored afterwards. The notch's scene comes with step 7.
+     restored afterwards.
 10. ✅ `ListPanel` + `Focuser` (`list.rs`, `focus.rs`, `app.rs`): a click on the pet opens the
     list of waiting sessions (the Windows list: 300 pt, header, rows with the status dot, title,
     host and "waiting 5 min", hover, system light/dark), next to the pet away from its bar;
@@ -700,8 +718,8 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
     - Right-click menu: our own panel on the system backdrop (Liquid Glass `NSGlassEffectView` on
       macOS 26+, the menu material on 15; the list uses it too), text in the Windows colours,
       translucent hover. Sections: where Clawdy lives (offered places; one not available now
-      says why, and can still be chosen: Clawdy goes there when it returns), the side (notch
-      ears, left/right or above/below the Dock; sides without room greyed), pet theme, language
+      says why, and can still be chosen: Clawdy goes there when it returns), the side (left/right or
+      above/below the Dock; sides without room greyed), pet theme, language
       (Automatic / Українська / English), then start at login (`SMAppService`), Allow
       Accessibility… (while not granted), Quit. Changes apply at once and are saved.
     - Grouped like a macOS menu (the user asked for it short and tidy): three rows — where Clawdy
@@ -789,10 +807,8 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
     - Not done yet: README/site for macOS (needs the first real release and its media).
 
 ## 11. Acceptance checklist
-- [ ] Mac with a notch: 3 places offered, notch by default; Mac without a notch: 2 places, top bar
-      by default.
-- [ ] Notch on the MacBook Air M4 at every "Looks like" scaling; both ears; walking ear.
-- [ ] `--print-screen` values recorded in §3.1 for every notched model the user can reach.
+- [ ] Every Mac: 2 places, top bar by default.
+- [ ] Notched Mac (M4) at every "Looks like" scaling: the top bar pet never under the camera.
 - [ ] Top bar on an external display and on a Mac without a notch: the pet sits left of the status
       icons, walks in the free space, is knocked when app menus grow, falls back to a status item
       when there is no room; app menus under the panel stay clickable.
@@ -800,7 +816,7 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
       icon knocks the pet; needs-permission scene over the Dock icons.
 - [ ] Top bar: a new status icon knocks the pet; app menus growing knock it.
 - [ ] Hiding (§1.1): fullscreen app → pet hidden in the top bar and Dock places and back with the
-      bar; menu bar auto-hide and Dock auto-hide → pet shown only with its bar; notch stays.
+      bar; menu bar auto-hide and Dock auto-hide → pet shown only with its bar.
 - [ ] Accessibility is asked only when a feature needs it, once, and a "no" is respected.
 - [ ] Lid closed with an external display → default place of that screen; lid open → back.
 - [ ] Spaces, Stage Manager: nothing overlaps or gets stuck.
@@ -817,5 +833,4 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
       VM on macOS 15 and on both Macs on macOS 27.
 - [ ] Step 0 done: models, screens and every "Looks like" option recorded; step 0b rules written;
       `Placement` unit tests cover the table of known Macs.
-- [ ] MacBook Air M1 13" (no notch): 2 places, top bar by default; MacBook Air M4: 3 places,
-      notch by default.
+- [ ] MacBook Air M1 13" and MacBook Air M4 15": 2 places, top bar by default.

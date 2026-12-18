@@ -276,6 +276,11 @@ impl GuestLayer {
 /// `CAEmitterLayer`: in a click-through panel macOS advances its particles only when something
 /// near them is redrawn (measured, macOS 27: snow showed only around the walking pet), and in a
 /// status item never. A few sublayers moved in one transaction cost next to nothing.
+///
+/// A flake's layer is never smaller than a point: a dark bar's flake is one device pixel (half a
+/// point), and macOS left such layers unredrawn where they moved, so over a full-screen app's
+/// black bar the snow showed only around the pet (the user's screenshot, macOS 27). Its pixel is
+/// then the top left of a point-sized layer, the rest clear.
 pub struct StepSnow {
     parent: Retained<CALayer>,
     /// x, y (points from the area's top), speed (cells a second), the flake
@@ -287,6 +292,8 @@ pub struct StepSnow {
     light: bool,
     at: u64,
     seed: u32,
+    /// The point-sized images of the one-pixel flakes, by colour.
+    dots: Vec<(u32, CFRetained<CGImage>)>,
 }
 
 impl Drop for StepSnow {
@@ -309,6 +316,7 @@ impl StepSnow {
             scale,
             light,
             at: 0,
+            dots: Vec::new(),
             // a different pattern each time (as on Windows, seeded from the clock)
             seed: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -379,23 +387,58 @@ impl StepSnow {
     }
 
     /// One flake's colour and size (inside a transaction).
-    fn paint(&self, i: usize) {
+    fn paint(&mut self, i: usize) {
         let (colors, size): (&[u32], f64) = if self.light {
             (&[0x6F87A8, 0x4F6A8F], 2.0)
         } else {
             (&[0xF2F2F2], 1.0)
         };
-        let (_, _, v, l) = &self.flakes[i];
         // as on Windows: the faster flakes are the nearer, darker ones
-        let c = colors[usize::from(*v >= 5.0) % colors.len()];
+        let c = colors[usize::from(self.flakes[i].2 >= 5.0) % colors.len()];
+        let (vis, b) = (size * self.cell, self.box_size());
+        let l = self.flakes[i].3.clone();
+        l.setBounds(CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(b, b)));
+        if b > vis {
+            let img = self.dot(
+                c,
+                (vis * self.scale).round() as usize,
+                (b * self.scale).round() as usize,
+            );
+            l.setBackgroundColor(None);
+            if let Some(img) = img {
+                let contents: &AnyObject = unsafe { &*(&*img as *const CGImage).cast() };
+                unsafe { l.setContents(Some(contents)) };
+            }
+            return;
+        }
         let f = |b: u32| ((c >> b) & 0xFF) as f64 / 255.0;
         let color =
             objc2_app_kit::NSColor::colorWithSRGBRed_green_blue_alpha(f(16), f(8), f(0), 1.0);
+        unsafe { l.setContents(None) };
         l.setBackgroundColor(Some(&color.CGColor()));
-        l.setBounds(CGRect::new(
-            CGPoint::new(0.0, 0.0),
-            CGSize::new(size * self.cell, size * self.cell),
-        ));
+    }
+
+    /// A flake layer's side (points): its visible size, at least a point.
+    fn box_size(&self) -> f64 {
+        let size = if self.light { 2.0 } else { 1.0 };
+        (size * self.cell).max(1.0)
+    }
+
+    /// A `side` px clear square with a `px` px flake of colour `c` in its top left (cached).
+    fn dot(&mut self, c: u32, px: usize, side: usize) -> Option<CFRetained<CGImage>> {
+        if let Some((_, img)) = self.dots.iter().find(|(k, _)| *k == c) {
+            return Some(img.clone());
+        }
+        let side = side.max(1);
+        let mut buf = vec![0u32; side * side];
+        for y in 0..px.min(side) {
+            for x in 0..px.min(side) {
+                buf[y * side + x] = 0xFF00_0000 | c;
+            }
+        }
+        let img = image(&buf, side, side)?;
+        self.dots.push((c, img.clone()));
+        Some(img)
     }
 
     fn rnd(&mut self) -> f64 {
@@ -406,7 +449,7 @@ impl StepSnow {
     }
 
     fn place(&self) {
-        let size = if self.light { 2.0 } else { 1.0 };
+        let size = self.box_size();
         CATransaction::begin();
         CATransaction::setDisableActions(true);
         for (x, y, _, l) in &self.flakes {
@@ -414,7 +457,7 @@ impl StepSnow {
             // moves a pixel at a time, half a cell at 2 px per cell)
             let snap = |v: f64| (v * self.scale).floor() / self.scale;
             let px = snap(*x);
-            let py = self.h - snap(*y) - size * self.cell;
+            let py = self.h - snap(*y) - size;
             l.setPosition(CGPoint::new(px, py));
         }
         CATransaction::commit();
@@ -428,10 +471,12 @@ impl StepSnow {
         if self.at != 0 && now < self.at + 60 {
             return self.at + 60 - now;
         }
+        // after a pause (the pet unseen: no ticks) the snow goes on from where it stopped; a whole
+        // pause in one step would send every flake past the bottom and back to the top at once
         let dt = if self.at == 0 {
             0.0
         } else {
-            (now - self.at) as f64 / 1000.0
+            ((now - self.at) as f64 / 1000.0).min(0.12)
         };
         self.at = now;
         let (w, h, cell) = (self.w, self.h, self.cell);
@@ -461,5 +506,43 @@ impl StepSnow {
         CATransaction::commit();
         self.place();
         60
+    }
+
+    /// The same flakes as `other` (same area size): the snow of the pet's copy in a full-screen
+    /// app's slid-down menu bar is the desktop's own snow, so going between them shows one snow
+    /// going on, not another one in its place (the user saw "a mass replaced by another").
+    pub fn copy_from(&mut self, other: &StepSnow) {
+        if (self.w - other.w).abs() > 0.5 || (self.h - other.h).abs() > 0.5 {
+            self.w = other.w;
+            self.h = other.h;
+        }
+        let want = other.flakes.len();
+        while self.flakes.len() > want {
+            if let Some((_, _, _, l)) = self.flakes.pop() {
+                l.removeFromSuperlayer();
+            }
+        }
+        let mut repaint = Vec::new();
+        while self.flakes.len() < want {
+            let l = CALayer::new();
+            l.setAnchorPoint(CGPoint::new(0.0, 0.0));
+            self.parent.insertSublayer_atIndex(&l, 0); // behind the pet
+            self.flakes.push((0.0, 0.0, 3.0, l));
+            repaint.push(self.flakes.len() - 1);
+        }
+        for (i, (x, y, v, _)) in other.flakes.iter().enumerate() {
+            let f = &mut self.flakes[i];
+            if (f.2 >= 5.0) != (*v >= 5.0) {
+                repaint.push(i);
+            }
+            (f.0, f.1, f.2) = (*x, *y, *v);
+        }
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        for i in repaint {
+            self.paint(i);
+        }
+        CATransaction::commit();
+        self.place();
     }
 }

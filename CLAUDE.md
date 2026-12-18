@@ -1,7 +1,7 @@
 # Clawdy: agent guide
 
 Clawdy is a tiny pixel pet that shows the state of the user's Claude sessions:
-on the **Windows 11 taskbar** (Rust) and in the **macOS top bar, next to the notch or next to the Dock** (Rust too:
+on the **Windows 11 taskbar** (Rust) and in the **macOS top bar or next to the Dock** (Rust too:
 AppKit through `objc2`; the logic both apps share lives in the `core/` crate).
 Public, open source (MIT), unofficial fan project. Read before working:
 
@@ -37,9 +37,10 @@ Public, open source (MIT), unofficial fan project. Read before working:
 - Windows: pet lives in the taskbar's free area, left or right of the icons (user setting), shifts
   around Widgets/search/tray; "left" only when icons are centered (`TaskbarAl`); with no room on the chosen side it takes the
   other one. Main monitor only.
-- macOS: three places, picked in Settings (docs/macos.md §1): next to the notch (offered and default
-  only on Macs with a notch), top bar (default without a notch), next to the Dock (left or right of
-  its icons). Notch sizes are read from the system at run time, never hard-coded. Apple silicon only
+- macOS: two places, picked in Settings (docs/macos.md §1): top bar (default), next to the Dock
+  (left or right of its icons). No place beside the notch (tried on the M4 and dropped by the user,
+  docs/macos.md §3); on a notched Mac the pet never goes under the camera (the notch is read from
+  the system at run time, never hard-coded). Apple silicon only
   (`arm64`), macOS 15 Sequoia and newer (docs/macos.md §0.1).
 - Languages: uk if the system UI language is Ukrainian, else en. Strings live in `shared/i18n/*.json`;
   add every key to both files.

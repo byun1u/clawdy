@@ -176,7 +176,7 @@ Windows builds are going to be signed through the SignPath Foundation program fo
 docs/            protocol, per-platform guides, media for this README
 shared/          what both apps use: i18n strings, sprite atlases, icon
 windows/         Rust workspace: clawdy (app) + clawdy-hook (hook helper), installer
-macos/           Rust workspace: Clawdy.app (menu bar, notch, Dock) + clawdy-hook
+macos/           Rust workspace: Clawdy.app (menu bar, Dock) + clawdy-hook
 tools/           GIF previews and README media from the sprite atlases
 ```
 

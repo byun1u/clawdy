@@ -18,7 +18,6 @@
   "settings.side.left": "Зліва від іконок",
   "settings.side.right": "Справа від іконок",
   "settings.placement": "Де живе Clawdy",
-  "settings.placement.notch": "Біля вирізу (notch)",
   "settings.placement.menubar": "Рядок меню",
   "settings.autostart": "Запускати разом із системою",
   "settings.language": "Мова",
@@ -51,11 +50,8 @@
   "ax.open": "Відкрити налаштування",
   "ax.later": "Не зараз",
   "settings.placement.dock": "Біля Dock",
-  "settings.side.notch_left": "Ліворуч від чубчика",
-  "settings.side.notch_right": "Праворуч від чубчика",
   "menu.accessibility": "Дозволити Accessibility…",
   "menu.move_to_applications": "Перемісти Clawdy у «Програми», щоб стежити за Claude…",
   "settings.why.unavailable": "зараз недоступно",
-  "settings.why.no_room": "немає місця для всіх анімацій",
-  "settings.why.ears": "немає місця біля чубчика"
+  "settings.why.no_room": "немає місця для всіх анімацій"
 }

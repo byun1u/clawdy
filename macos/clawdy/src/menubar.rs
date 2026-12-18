@@ -8,7 +8,7 @@
 //!
 //! Event-driven, to stay near 0 % CPU: an app launched, quit or came to the front (workspace
 //! notifications, `Bar::watch`) → read now; a launched app again 1 s and 5 s later (status items
-//! often come late). Otherwise the apps that have status items are re-read every 30 s, and every
+//! often come late). Otherwise the apps that have status items are re-read every 2 s, and every
 //! 5 min a full scan of every app (~3 s on the M1, mostly waiting on apps, on this thread)
 //! catches items that running apps add later.
 
@@ -33,7 +33,10 @@ use objc2_foundation::{
 
 use crate::ax;
 
-const EVERY: Duration = Duration::from_secs(30);
+/// The apps with status items are re-read this often: a new item there (the system's Now Playing,
+/// an app's own) knocks the pet away within it. One read is ~8 ms on this thread (M4: 6 apps, 10
+/// items), mostly waiting on the apps; at 30 s the pet stood over a new item that long.
+const EVERY: Duration = Duration::from_secs(2);
 const FULL_SCAN: Duration = Duration::from_secs(300);
 /// A launched app is read again after these (status items and Dock icons often come late).
 const LATE_ITEMS: [Duration; 4] = [
@@ -115,7 +118,7 @@ impl Drop for Observers {
 impl Bar {
     /// Starts the reader thread (call once Accessibility is granted).
     pub fn start() -> Bar {
-        refresh_apps();
+        let _ = refresh_apps();
         let (poke, rx) = mpsc::channel();
         let bar = Bar {
             edges: Arc::default(),
@@ -143,7 +146,7 @@ impl Bar {
             NSWorkspace::sharedWorkspace().notificationCenter(),
             &names,
             move || {
-                refresh_apps();
+                let _ = refresh_apps();
                 let _ = poke.send(());
             },
         )
@@ -164,8 +167,11 @@ static APPS: Mutex<Vec<(i32, bool)>> = Mutex::new(Vec::new());
 /// The Dock's pid, as the main thread last read it (0: none).
 static DOCK: AtomicI32 = AtomicI32::new(0);
 
-/// Reads the running apps and the Dock's pid for the background readers (main thread).
-pub fn refresh_apps() {
+/// Reads the running apps and the Dock's pid for the background readers (main thread). True when
+/// an app came or went since the last read: macOS sends no launch notice for apps without a
+/// Dock icon (most menu bar apps; measured, macOS 27), so the top bar calls this every second
+/// too, and their status items knocked the pet away only at the 5 min full scan.
+pub fn refresh_apps() -> bool {
     let ws = NSWorkspace::sharedWorkspace();
     let front = ws.frontmostApplication().map(|a| a.processIdentifier());
     let apps = ws
@@ -176,7 +182,10 @@ pub fn refresh_apps() {
             (pid, Some(pid) == front)
         })
         .collect();
+    let mut changed = false;
     if let Ok(mut g) = APPS.lock() {
+        let pids = |v: &Vec<(i32, bool)>| v.iter().map(|a| a.0).collect::<HashSet<i32>>();
+        changed = pids(&g) != pids(&apps);
         *g = apps;
     }
     let dock = NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(
@@ -185,6 +194,7 @@ pub fn refresh_apps() {
     .firstObject()
     .map_or(0, |a| a.processIdentifier());
     DOCK.store(dock, Ordering::Relaxed);
+    changed
 }
 
 fn running() -> Vec<(i32, bool)> {

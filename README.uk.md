@@ -176,7 +176,7 @@ Clawdy живе у вільному місці панелі задач, ліво
 docs/            протокол, інструкції для платформ, медіа для README
 shared/          спільне для обох застосунків: рядки i18n, атласи спрайтів, іконка
 windows/         Rust workspace: clawdy (застосунок) + clawdy-hook (хелпер хуків), інсталятор
-macos/           Rust workspace: Clawdy.app (рядок меню, виріз, Dock) + clawdy-hook
+macos/           Rust workspace: Clawdy.app (рядок меню, Dock) + clawdy-hook
 tools/           GIF-прев'ю і медіа для README з атласів спрайтів
 ```
 

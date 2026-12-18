@@ -311,7 +311,6 @@ pub struct DockPet {
 pub fn start(mtm: MainThreadMarker, new_year: bool, side: Side) -> Option<DockPet> {
     let choice = Choice {
         place: PlaceKind::Dock,
-        notch_side: Side::Right,
         dock_side: side,
     };
     let bar = ax::trusted().then(Bar::start);

@@ -1,17 +1,16 @@
 //! The user's settings in `UserDefaults` (domain `io.github.byun1u.clawdy`): where Clawdy lives
-//! and the side for each place (docs/macos.md §1). The first run stores the default for this
-//! Mac (`placement::default_place`: the notch on a Mac with one, else the top bar); after that
-//! the user's choice is kept. Values are plain strings, so they can be set from a terminal:
+//! and the Dock's side (docs/macos.md §1). The first run stores the default
+//! (`placement::default_place`: the top bar); after that the user's choice is kept. A `notch`
+//! saved by an earlier build is read as no choice: the default again. Values are plain strings, so they can be set from a terminal:
 //! `defaults write io.github.byun1u.clawdy place dock` (the app picks it up within 5 s).
 
 use objc2_foundation::{NSString, NSUserDefaults};
 
 use clawdy_core::i18n::Language;
 
-use crate::placement::{self, Choice, PlaceKind, Screen, Side};
+use crate::placement::{self, Choice, PlaceKind, Side};
 
 const PLACE: &str = "place";
-const NOTCH_SIDE: &str = "notchSide";
 const DOCK_SIDE: &str = "dockSide";
 const THEME: &str = "theme";
 const LANGUAGE: &str = "language";
@@ -31,7 +30,6 @@ fn set(key: &str, value: &str) {
 
 fn place_name(p: PlaceKind) -> &'static str {
     match p {
-        PlaceKind::Notch => "notch",
         PlaceKind::TopBar => "topbar",
         PlaceKind::Dock => "dock",
     }
@@ -39,7 +37,6 @@ fn place_name(p: PlaceKind) -> &'static str {
 
 pub fn parse_place(s: &str) -> Option<PlaceKind> {
     match s {
-        "notch" => Some(PlaceKind::Notch),
         "topbar" => Some(PlaceKind::TopBar),
         "dock" => Some(PlaceKind::Dock),
         _ => None,
@@ -54,24 +51,19 @@ pub fn parse_side(s: &str) -> Option<Side> {
     }
 }
 
-/// The saved choice; on the first run the default for this Mac (`screens` is read only then),
-/// saved.
-pub fn load(screens: impl FnOnce() -> Vec<Screen>) -> Choice {
+/// The saved choice; on the first run the default, saved.
+pub fn load() -> Choice {
     let place = match get(PLACE).as_deref().and_then(parse_place) {
         Some(p) => p,
         None => {
-            let p = placement::default_place(&screens());
+            let p = placement::default_place();
             set(PLACE, place_name(p));
             p
         }
     };
     Choice {
         place,
-        // the right ear by default (§3); the Dock: right of the icons (below on a side Dock)
-        notch_side: get(NOTCH_SIDE)
-            .as_deref()
-            .and_then(parse_side)
-            .unwrap_or(Side::Right),
+        // right of the Dock's icons (below on a side Dock)
         dock_side: get(DOCK_SIDE)
             .as_deref()
             .and_then(parse_side)
@@ -152,7 +144,6 @@ pub fn set_side(p: PlaceKind, s: Side) {
         Side::Right => "right",
     };
     match p {
-        PlaceKind::Notch => set(NOTCH_SIDE, v),
         PlaceKind::Dock => set(DOCK_SIDE, v),
         PlaceKind::TopBar => {}
     }

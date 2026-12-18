@@ -169,6 +169,7 @@ fn dock_tiles() -> (usize, usize) {
 #[derive(Clone, Debug)]
 pub struct SysWindow {
     pub layer: i64,
+    pub pid: i64,
     pub owner: String,
     pub name: String,
     pub bounds: Rect,
@@ -176,7 +177,8 @@ pub struct SysWindow {
     pub alpha: f64,
 }
 
-/// On-screen windows at the Dock (20), menu bar (24) and status item (25) levels.
+/// On-screen windows at the Dock (20), menu bar (24), status item (25) and pop-up menu (101)
+/// levels.
 pub fn system_windows(mtm: MainThreadMarker) -> Vec<SysWindow> {
     // kCGWindowListOptionOnScreenOnly
     let Some(list) = CGWindowListCopyWindowInfo(CGWindowListOption(1), kCGNullWindowID) else {
@@ -202,7 +204,7 @@ pub fn system_windows(mtm: MainThreadMarker) -> Vec<SysWindow> {
                 .unwrap_or_default()
         };
         let layer = num(unsafe { kCGWindowLayer }).map_or(0, |n| n.longLongValue());
-        if !matches!(layer, 20 | 24 | 25) {
+        if !matches!(layer, 20 | 24 | 25 | 101) {
             continue;
         }
         let b = w
@@ -217,6 +219,7 @@ pub fn system_windows(mtm: MainThreadMarker) -> Vec<SysWindow> {
         let (x, y, bw, bh) = (field("X"), field("Y"), field("Width"), field("Height"));
         out.push(SysWindow {
             layer,
+            pid: num(unsafe { kCGWindowOwnerPID }).map_or(0, |n| n.longLongValue()),
             owner: text(unsafe { kCGWindowOwnerName }),
             name: text(unsafe { kCGWindowName }),
             // CoreGraphics counts from the top left of the primary display.
@@ -242,6 +245,11 @@ pub fn full_screen_app(mtm: MainThreadMarker) -> bool {
     let Some(main) = NSScreen::screens(mtm).firstObject() else {
         return false;
     };
+    // an app's own full-screen Space: on a Mac with a notch its window starts below the camera's
+    // strip (M4: 1710×1073 under a 1107 pt display), so the window's size alone misses it
+    if spaces().is_some_and(|s| s.current_full) {
+        return true;
+    }
     let size = main.frame().size;
     // kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements
     let Some(list) = CGWindowListCopyWindowInfo(CGWindowListOption(1 | 16), kCGNullWindowID) else {
@@ -303,6 +311,8 @@ pub const FOLLOW: NSWindowCollectionBehavior = NSWindowCollectionBehavior(
 pub struct Spaces {
     pub any_full: bool,
     pub next_to_full: bool,
+    /// The Space shown now is an app's full-screen Space.
+    pub current_full: bool,
 }
 
 pub fn spaces() -> Option<Spaces> {
@@ -331,6 +341,7 @@ pub fn spaces() -> Option<Spaces> {
     };
     let mut any_full = false;
     let mut next_to_full = false;
+    let mut current_full = false;
     for d in displays.iter() {
         let current = d
             .objectForKey(&NSString::from_str("Current Space"))
@@ -362,12 +373,103 @@ pub fn spaces() -> Option<Spaces> {
         if let Some(i) = kinds.iter().position(|k| k.0.is_some() && k.0 == current) {
             let full = |j: Option<usize>| j.and_then(|j| kinds.get(j)).is_some_and(|k| k.1);
             next_to_full |= full(i.checked_sub(1)) || full(Some(i + 1));
+            current_full |= full(Some(i));
         }
     }
     Some(Spaces {
         any_full,
         next_to_full,
+        current_full,
     })
+}
+
+/// The mouse and the menu bar over a full-screen app (app.rs `follow_bar`).
+pub struct BarMouse {
+    /// "Show the menu bar in full screen" is on: it never hides.
+    pub always: bool,
+    /// At the screen's top edge (the bar slides down).
+    pub at_top: bool,
+    /// Where a shown bar stays (the bar and the app's title bar under it).
+    pub in_bar: bool,
+}
+
+/// `keep`: how far down from the screen's top a shown bar stays (`full_screen_keep`).
+pub fn bar_mouse(mtm: MainThreadMarker, keep: f64) -> BarMouse {
+    let always = NSUserDefaults::standardUserDefaults()
+        .persistentDomainForName(&NSString::from_str("NSGlobalDomain"))
+        .and_then(|d| d.objectForKey(&NSString::from_str("AppleMenuBarVisibleInFullscreen")))
+        .and_then(|v| v.downcast::<NSNumber>().ok())
+        .is_some_and(|n| n.boolValue());
+    let top = NSScreen::screens(mtm)
+        .firstObject()
+        .map_or(0.0, |s| s.frame().origin.y + s.frame().size.height);
+    let y = objc2_app_kit::NSEvent::mouseLocation().y;
+    BarMouse {
+        always,
+        at_top: y >= top - 1.0,
+        in_bar: y >= top - keep,
+    }
+}
+
+/// How far down from the screen's top the menu bar of a full-screen app stays shown: macOS slides
+/// the app's title bar and toolbar down with it and keeps both while the mouse is over them and
+/// about a bar's height below (TextEdit on the M4: bar 34, title bar window 34..102; the bar went
+/// with the mouse between 136 and 142 when still, at about 144 in a slow move: so 144). That
+/// title bar is a window of its own, the width of the display, at the bar's bottom. Without one:
+/// 4 bars.
+pub fn full_screen_keep(mtm: MainThreadMarker, bar_h: f64) -> f64 {
+    let Some(pid) = NSWorkspace::sharedWorkspace()
+        .frontmostApplication()
+        .map(|a| a.processIdentifier() as i64)
+    else {
+        return 4.0 * bar_h;
+    };
+    let Some(main) = NSScreen::screens(mtm).firstObject() else {
+        return 4.0 * bar_h;
+    };
+    let width = main.frame().size.width;
+    // kCGWindowListOptionOnScreenOnly
+    let Some(list) = CGWindowListCopyWindowInfo(CGWindowListOption(1), kCGNullWindowID) else {
+        return 4.0 * bar_h;
+    };
+    let list: &NSArray<NSDictionary<NSString, AnyObject>> =
+        unsafe { &*(&*list as *const CFArray).cast() };
+    let key = |k: &CFString| -> &NSString { unsafe { &*(k as *const CFString).cast() } };
+    let bottom = list.iter().find_map(|w| {
+        let num = |k: &CFString| {
+            w.objectForKey(key(k))
+                .and_then(|v| v.downcast::<NSNumber>().ok())
+                .map(|n| n.doubleValue())
+        };
+        if num(unsafe { kCGWindowOwnerPID }) != Some(pid as f64)
+            || num(unsafe { kCGWindowLayer }) != Some(0.0)
+        {
+            return None;
+        }
+        let b = w
+            .objectForKey(key(unsafe { kCGWindowBounds }))
+            .and_then(|v| v.downcast::<NSDictionary>().ok())?;
+        let field = |k: &str| {
+            b.objectForKey(&NSString::from_str(k))
+                .and_then(|v| v.downcast::<NSNumber>().ok())
+                .map_or(f64::NAN, |n| n.doubleValue())
+        };
+        // CoreGraphics bounds, from the top: right under the bar, the display's width, short
+        ((field("Y") - bar_h).abs() <= 2.0
+            && field("Width") >= width - 1.0
+            && field("Height") < 200.0)
+            .then(|| field("Y") + field("Height"))
+    });
+    bottom.map_or(4.0 * bar_h, |b| b + bar_h + 8.0)
+}
+
+/// A pop-up menu of another app is open (one of the menu bar's menus keeps the bar shown). Our
+/// own bubble, list and menu are at that level too: not counted.
+pub fn menu_open(mtm: MainThreadMarker) -> bool {
+    let me = std::process::id() as i64;
+    system_windows(mtm)
+        .iter()
+        .any(|w| w.layer == 101 && w.pid != me)
 }
 
 /// The pet's windows and a full-screen app (app.rs): shown (`Shown`); invisible at once when a
@@ -493,25 +595,21 @@ pub fn report(mtm: MainThreadMarker) -> String {
         }
     }
     let r = readings(mtm);
-    let names: Vec<_> = offered(&r.screens)
-        .iter()
-        .map(|p| format!("{p:?}"))
-        .collect();
+    let names: Vec<_> = offered().iter().map(|p| format!("{p:?}")).collect();
     let _ = writeln!(
         s,
         "places offered: {} (default {:?})",
         names.join(", "),
-        default_place(&r.screens)
+        default_place()
     );
     let _ = writeln!(
         s,
         "dock sides with room for every animation: {:?}",
         dock_sides(&r)
     );
-    for place in [PlaceKind::Notch, PlaceKind::TopBar, PlaceKind::Dock] {
+    for place in [PlaceKind::TopBar, PlaceKind::Dock] {
         let c = Choice {
             place,
-            notch_side: Side::Right,
             dock_side: Side::Right,
         };
         let l = layout(&r, c);

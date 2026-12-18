@@ -18,7 +18,6 @@
   "settings.side.left": "Left of the icons",
   "settings.side.right": "Right of the icons",
   "settings.placement": "Where Clawdy lives",
-  "settings.placement.notch": "Next to the notch",
   "settings.placement.menubar": "Menu bar",
   "settings.autostart": "Start with the system",
   "settings.language": "Language",
@@ -51,11 +50,8 @@
   "ax.open": "Open Settings",
   "ax.later": "Not now",
   "settings.placement.dock": "Next to the Dock",
-  "settings.side.notch_left": "Left of the notch",
-  "settings.side.notch_right": "Right of the notch",
   "menu.accessibility": "Allow Accessibility…",
   "menu.move_to_applications": "Move Clawdy to Applications to watch Claude…",
   "settings.why.unavailable": "not available now",
-  "settings.why.no_room": "no room for every animation",
-  "settings.why.ears": "no room next to the notch"
+  "settings.why.no_room": "no room for every animation"
 }

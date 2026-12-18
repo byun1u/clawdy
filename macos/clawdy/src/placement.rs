@@ -216,9 +216,9 @@ pub struct Pet {
 }
 
 impl Pet {
-    /// In the menu bar or a notch ear: feet on the icons' line (`menu_ground`), the biggest pet
+    /// In the menu bar: feet on the icons' line (`menu_ground`), the biggest pet
     /// whose body fits up to the bar's top (up to `CUT_ROWS` cut), at most 1 pt per cell.
-    /// In the menu bar or a notch ear: nothing cut above the head in either theme (the jump
+    /// In the menu bar: nothing cut above the head in either theme (the jump
     /// peaks and the New Year pompom use the top rows), standing up to 3 pt below the icons'
     /// line to keep the size (the user's choice: the whole frame in the bar).
     pub fn menu_bar(bar_h: f64, scale: f64) -> Pet {
@@ -284,7 +284,7 @@ fn widest(compact: bool, px: i32, scale: f64) -> f64 {
     ((if compact { WIDEST.1 } else { WIDEST.0 }) * px) as f64 / scale
 }
 
-/// Which way from the notch or the Dock icons. On a side Dock: Left = above the icons, Right =
+/// Which way from the Dock icons. On a side Dock: Left = above the icons, Right =
 /// below them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
@@ -294,7 +294,6 @@ pub enum Side {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlaceKind {
-    Notch,
     TopBar,
     Dock,
 }
@@ -303,7 +302,6 @@ pub enum PlaceKind {
 #[derive(Clone, Copy, Debug)]
 pub struct Choice {
     pub place: PlaceKind,
-    pub notch_side: Side,
     pub dock_side: Side,
 }
 
@@ -329,11 +327,6 @@ pub struct Readings {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Placed {
-    /// The ear beside the notch; `panel` covers the notch and the ear (a black shape).
-    Notch {
-        side: Side,
-        panel: Rect,
-    },
     /// A panel in the menu bar's free space.
     TopBar,
     /// No room or no reading: an `NSStatusItem` of fixed width (macOS places it).
@@ -347,10 +340,8 @@ pub enum Placed {
 /// Why the pet is not where the user chose.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
-    /// The chosen place does not exist on this Mac right now (no notch, lid closed, no Dock).
+    /// The chosen place does not exist on this Mac right now (no Dock).
     Unavailable,
-    /// Both notch ears would cover status items or app menus.
-    EarsTaken,
     /// The free space is narrower than the pet.
     NoRoom,
     /// The status items' edge could not be read (rule 6).
@@ -377,15 +368,10 @@ pub struct Layout {
     pub icons: Option<(f64, f64, f64)>,
 }
 
-/// The places Settings offers: the notch only on a Mac with a notch (on its built-in display).
-pub fn offered(screens: &[Screen]) -> Vec<PlaceKind> {
-    let notch = screens.iter().any(|s| s.builtin && s.notch.is_some());
-    let mut out = Vec::new();
-    if notch {
-        out.push(PlaceKind::Notch);
-    }
-    out.extend([PlaceKind::TopBar, PlaceKind::Dock]);
-    out
+/// The places Settings offers (a place beside the notch was tried on the M4 and dropped: the
+/// camera housing has no pixels around the camera, docs/macos.md §3).
+pub fn offered() -> Vec<PlaceKind> {
+    vec![PlaceKind::TopBar, PlaceKind::Dock]
 }
 
 /// The Dock's sides Settings may offer now: those with room for every animation (a side without
@@ -399,9 +385,9 @@ pub fn dock_sides(r: &Readings) -> Vec<Side> {
         .collect()
 }
 
-/// First run: next to the notch on a Mac with a notch, else the top bar.
-pub fn default_place(screens: &[Screen]) -> PlaceKind {
-    offered(screens)[0]
+/// First run: the top bar.
+pub fn default_place() -> PlaceKind {
+    PlaceKind::TopBar
 }
 
 /// Where the pet goes now. Falls back as docs/macos.md §1 says: a place that is not available
@@ -409,7 +395,6 @@ pub fn default_place(screens: &[Screen]) -> PlaceKind {
 pub fn layout(r: &Readings, c: Choice) -> Layout {
     let main = r.screens.iter().position(|s| s.main).unwrap_or(0);
     let placed = match c.place {
-        PlaceKind::Notch => notch(r, c.notch_side),
         PlaceKind::TopBar => Err(None),
         PlaceKind::Dock => dock(r, c.dock_side),
     };
@@ -478,7 +463,11 @@ fn top_bar(r: &Readings, screen: usize) -> Layout {
     let pet = s.top_bar_pet();
     let f = s.frame;
     // without the app menus' edge (no Accessibility), keep to the right half (§2)
-    let left = r.menus_right.map_or(f.x + f.w / 2.0, |m| m + GAP).max(f.x);
+    let mut left = r.menus_right.map_or(f.x + f.w / 2.0, |m| m + GAP).max(f.x);
+    // never under the camera: the status items are right of the notch, so is the pet (§3)
+    if let Some(n) = s.notch {
+        left = left.max(n.max_x() + GAP);
+    }
     let right = (status_left - GAP).min(f.max_x());
     if right - left < pet.w {
         return status_item(r, screen, Why::NoRoom);
@@ -506,76 +495,6 @@ fn other(side: Side) -> Side {
         Side::Left => Side::Right,
         Side::Right => Side::Left,
     }
-}
-
-/// §3: an ear beside the notch on the built-in display.
-fn notch(r: &Readings, side: Side) -> Result<Layout, Option<Why>> {
-    let Some((i, s)) = r
-        .screens
-        .iter()
-        .enumerate()
-        .find(|(_, s)| s.builtin && s.notch.is_some())
-    else {
-        return Err(Some(Why::Unavailable)); // no notch, or the lid is closed
-    };
-    let Some(n) = s.notch else {
-        return Err(Some(Why::Unavailable));
-    };
-    if odd_screen(s).is_some() || n.w <= 0.0 || n.w > s.frame.w / 2.0 || n.h > MAX_BAR {
-        return Err(Some(Why::Odd("notch size")));
-    }
-    let pet = Pet::menu_bar(n.h, s.scale);
-    let ear_w = pet.w + GAP;
-    let ear = |side: Side| match side {
-        Side::Right => Rect {
-            x: n.max_x(),
-            w: ear_w,
-            ..n
-        },
-        Side::Left => Rect {
-            x: n.x - ear_w,
-            w: ear_w,
-            ..n
-        },
-    };
-    // An ear stays inside its auxiliary area and off the status items or app menus (§3). Those
-    // are in the main display's menu bar: they matter when the notched display is the main one.
-    let free = |side: Side| {
-        let e = ear(side);
-        match side {
-            Side::Right => {
-                e.max_x() <= s.aux_right.max_x()
-                    && !(s.main && r.status_left.is_some_and(|x| x < e.max_x()))
-            }
-            Side::Left => {
-                e.x >= s.aux_left.x && !(s.main && r.menus_right.is_some_and(|x| x > e.x))
-            }
-        }
-    };
-    let Some(side) = [side, other(side)].into_iter().find(|&sd| free(sd)) else {
-        return Err(Some(Why::EarsTaken));
-    };
-    let e = ear(side);
-    let panel = Rect {
-        x: n.x.min(e.x),
-        w: n.w + ear_w,
-        ..n
-    };
-    // home: next to the notch, half the gap from its edge
-    let home_x = match side {
-        Side::Right => e.x + GAP / 2.0,
-        Side::Left => e.max_x() - GAP / 2.0 - pet.w,
-    };
-    Ok(Layout {
-        place: Placed::Notch { side, panel },
-        screen: i,
-        zone: e,
-        home: (home_x, e.y + pet.bottom_in(e.h)),
-        vertical: false,
-        pet,
-        fallback: None,
-        icons: None,
-    })
 }
 
 /// §4: beside the Dock's icons, on the display that has the Dock.
@@ -832,24 +751,14 @@ mod tests {
     fn choice(place: PlaceKind) -> Choice {
         Choice {
             place,
-            notch_side: Side::Right,
             dock_side: Side::Right,
         }
     }
 
     #[test]
-    fn places_offered_and_default_follow_the_notch() {
-        let m1 = vec![m1().screen()];
-        assert_eq!(offered(&m1), vec![PlaceKind::TopBar, PlaceKind::Dock]);
-        assert_eq!(default_place(&m1), PlaceKind::TopBar);
-        let m5 = vec![air_m5().screen()];
-        assert_eq!(
-            offered(&m5),
-            vec![PlaceKind::Notch, PlaceKind::TopBar, PlaceKind::Dock]
-        );
-        assert_eq!(default_place(&m5), PlaceKind::Notch);
-        // an external display never offers the notch
-        assert_eq!(default_place(&[external().screen()]), PlaceKind::TopBar);
+    fn places_offered_and_default() {
+        assert_eq!(offered(), vec![PlaceKind::TopBar, PlaceKind::Dock]);
+        assert_eq!(default_place(), PlaceKind::TopBar);
     }
 
     #[test]
@@ -934,161 +843,36 @@ mod tests {
     }
 
     #[test]
-    fn notch_ear_beside_the_camera() {
-        let r = readings(vec![air_m5().screen()]);
-        let l = layout(&r, choice(PlaceKind::Notch));
-        let n = r.screens[0].notch.unwrap();
-        assert_eq!(n, rect(645.5, 924.0, 179.0, 32.0));
-        // 32 pt, ground 7 → 25 pt = 50 px → compact at 2 px; ear = pet + 4 pt
-        assert_eq!((l.pet.compact, l.pet.px, l.pet.w), (true, 2, 39.0));
-        let Placed::Notch { side, panel } = l.place else {
-            panic!("{l:?}")
+    fn top_bar_never_under_the_camera() {
+        // MacBook Air 15" M4, 1710×1107 (measured, docs/macos.md step 0): notch 185 × 33.5
+        let m4 = Mac {
+            notch: Some((33.5, 185.0)),
+            ..mac(1710.0, 1107.0, 34.0)
         };
-        assert_eq!(side, Side::Right);
-        assert_eq!(panel, rect(645.5, 924.0, 179.0 + 43.0, 32.0));
-        assert_eq!(l.zone, rect(824.5, 924.0, 43.0, 32.0));
-        assert_eq!(l.home, (826.5, 928.0)); // the whole frame in the 32 pt ear: 4..32
-    }
-
-    #[test]
-    fn notch_takes_the_other_ear_then_the_top_bar() {
-        let r = readings(vec![air_m5().screen()]);
-        // status items reach the right ear: the left one
-        let right_taken = Readings {
-            status_left: Some(830.0),
+        let n = m4.screen().notch.unwrap();
+        assert_eq!(n, rect(762.5, 1073.5, 185.0, 33.5));
+        // short app menus: the zone still starts right of the camera
+        let r = Readings {
             menus_right: Some(300.0),
-            ..r.clone()
+            status_left: Some(1300.0),
+            ..readings(vec![m4.screen()])
         };
-        let l = layout(&right_taken, choice(PlaceKind::Notch));
-        assert!(matches!(
-            l.place,
-            Placed::Notch {
-                side: Side::Left,
-                ..
-            }
-        ));
-        assert_eq!(l.zone, rect(602.5, 924.0, 43.0, 32.0));
-        // both ears taken: the top bar, between the menus and the status items
-        let both = Readings {
-            status_left: Some(830.0),
-            menus_right: Some(640.0),
-            ..r.clone()
-        };
-        let l = layout(&both, choice(PlaceKind::Notch));
-        assert_eq!(
-            (l.place, l.fallback),
-            (Placed::TopBar, Some(Why::EarsTaken))
-        );
-        assert_eq!(l.zone, rect(644.0, 924.0, 182.0, 32.0));
-        // and with the menus reaching the status items there too: the status item, and the
-        // reason given is still the notch's own
-        let none = Readings {
-            menus_right: Some(800.0),
-            ..both
-        };
-        let l = layout(&none, choice(PlaceKind::Notch));
-        assert_eq!(
-            (l.place, l.fallback),
-            (Placed::StatusItem, Some(Why::EarsTaken))
-        );
-        // left ear under the menus, right ear free: the right one even when Left was chosen
-        let left_taken = Readings {
-            status_left: Some(1200.0),
-            menus_right: Some(1000.0),
+        let l = layout(&r, choice(PlaceKind::TopBar));
+        assert_eq!(l.place, Placed::TopBar);
+        assert_eq!(l.zone.x, 947.5 + GAP);
+        // status items right next to the camera: no room, the status item
+        let r = Readings {
+            status_left: Some(980.0),
             ..r
         };
-        let c = Choice {
-            notch_side: Side::Left,
-            ..choice(PlaceKind::Notch)
-        };
-        assert!(matches!(
-            layout(&left_taken, c).place,
-            Placed::Notch {
-                side: Side::Right,
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn no_notch_or_lid_closed_uses_the_top_bar() {
-        // the M1 has no notch
-        let l = layout(&readings(vec![m1().screen()]), choice(PlaceKind::Notch));
+        let l = layout(&r, choice(PlaceKind::TopBar));
         assert_eq!(
             (l.place, l.fallback),
-            (Placed::TopBar, Some(Why::Unavailable))
+            (Placed::StatusItem, Some(Why::NoRoom))
         );
-        // MacBook with the lid closed: only an external display is left
-        let r = Readings {
-            status_left: Some(2200.0),
-            ..readings(vec![external().screen()])
-        };
-        let l = layout(&r, choice(PlaceKind::Notch));
-        assert_eq!(
-            (l.place, l.fallback),
-            (Placed::TopBar, Some(Why::Unavailable))
-        );
-        // lid open, external display main: the ear still goes on the built-in display
-        let mut m5 = air_m5();
-        m5.main = false;
-        let r = readings(vec![external().screen(), m5.screen()]);
-        let l = layout(&r, choice(PlaceKind::Notch));
-        assert_eq!(l.screen, 1);
-        assert!(matches!(
-            l.place,
-            Placed::Notch {
-                side: Side::Right,
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn odd_notch_readings_fall_back() {
-        // a "notch" wider than half the display
-        let odd = Mac {
-            notch: Some((32.0, 900.0)),
-            ..mac(1470.0, 956.0, 32.0)
-        };
-        let l = layout(&readings(vec![odd.screen()]), choice(PlaceKind::Notch));
-        assert_eq!(
-            (l.place, l.fallback),
-            (Placed::TopBar, Some(Why::Odd("notch size")))
-        );
-    }
-
-    #[test]
-    fn notched_macs_at_their_scalings() {
-        // known and fixture values: (w, h, safe top, notch width)
-        for (w, h, top, nw) in [
-            (1470.0, 956.0, 32.0, 179.0),  // Air 13.6" M5 (boring.notch#1760)
-            (1512.0, 982.0, 32.0, 186.0),  // Pro 14" (fixture, dmyersdev/claude-notch)
-            (1512.0, 982.0, 34.0, 186.0),  // Pro 14" M2 Pro safe top (Apple forum 779268)
-            (1280.0, 832.0, 32.0, 160.0),  // a smaller "Looks like": the notch shrinks in points
-            (1710.0, 1112.0, 32.0, 208.0), // a larger "Looks like"
-        ] {
-            let m = Mac {
-                notch: Some((top, nw)),
-                ..mac(w, h, top)
-            };
-            let r = Readings {
-                status_left: Some(w - 300.0),
-                ..readings(vec![m.screen()])
-            };
-            let l = layout(&r, choice(PlaceKind::Notch));
-            let Placed::Notch { panel, .. } = l.place else {
-                panic!("{w}x{h}: {l:?}")
-            };
-            // the panel starts at the notch, the ear right after it, all in the top strip
-            assert_eq!(panel.x, (w - nw) / 2.0, "{w}x{h}");
-            assert_eq!(l.zone.x, (w + nw) / 2.0, "{w}x{h}");
-            assert!(
-                l.pet.h - l.pet.below <= top + 3.0,
-                "{w}x{h}: pet {} tall",
-                l.pet.h
-            );
-            assert!(l.home.1 >= h - top, "{w}x{h}: below the menu bar");
-        }
+        // the M5 table value too
+        let r = readings(vec![air_m5().screen()]);
+        assert!(layout(&r, choice(PlaceKind::TopBar)).zone.x >= 824.5 + GAP);
     }
 
     #[test]
