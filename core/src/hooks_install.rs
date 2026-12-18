@@ -431,9 +431,12 @@ mod tests {
         // the copy the hooks point at was moved away: they follow the one running now
         std::fs::remove_file(&current).unwrap();
         assert!(ensure_file(&settings, &other).unwrap());
+        // the command as written (forward slashes, in quotes, also on Windows)
         let text = std::fs::read_to_string(&settings).unwrap();
-        assert!(text.contains(&*other.to_string_lossy()));
-        assert!(!text.contains(&*current.to_string_lossy()));
+        let written = |h: &Path| serde_json::to_string(&hook_command(h)).unwrap();
+        let written = |h: &Path| written(h).trim_matches('"').to_owned();
+        assert!(text.contains(&written(&other)));
+        assert!(!text.contains(&written(&current)));
         // Claude's folder missing: nothing
         assert!(ensure_file(&dir.join("nope").join("settings.json"), &other).is_err());
         let _ = std::fs::remove_dir_all(&dir);
