@@ -280,13 +280,20 @@ pub fn full_screen_app(mtm: MainThreadMarker) -> bool {
     })
 }
 
-/// The pet's windows and a full-screen app (app.rs). No window setting keeps a window on every
-/// desktop but out of other apps' full-screen Spaces (checked on the M1, macOS 27.3), so the pet
-/// switches: on every desktop (`Shown`); as soon as a full-screen window shows, kept on this
-/// desktop and invisible (`Pinned`); once the app's own full-screen Space is shown, visible again
-/// (`Away`: the system leaves it out of that Space with no flash and slides it back in with the
-/// desktop); still on our Space a moment later, a full-screen mode on the desktop itself (a call,
-/// a game): ordered out (`Hidden`). It never shows over either.
+/// How the pet's windows meet Spaces: each lives on one Space and the app brings it to the
+/// Space shown when a desktop comes to the front (`follow`), never into an app's full-screen
+/// Space. A window on every Space (`.canJoinAllSpaces`) shows in those too: macOS draws it there
+/// as the switch ends, before any notice, for 2–3 frames (recorded at 60 fps on the M1, macOS
+/// 27.3); no setting is "every desktop but not full-screen Spaces".
+pub const FOLLOW: NSWindowCollectionBehavior = NSWindowCollectionBehavior(
+    NSWindowCollectionBehavior::MoveToActiveSpace.0 | NSWindowCollectionBehavior::IgnoresCycle.0,
+);
+
+/// The pet's windows and a full-screen app (app.rs): shown (`Shown`); invisible at once when a
+/// window as big as the display shows on the pet's desktop (`Pinned`); visible again once that
+/// app is in its own full-screen Space, where the pet is not (`Away`: it stays on its desktop
+/// and slides back in with it); still on the pet's desktop a moment later, a full-screen mode on
+/// the desktop itself (a call, a game): ordered out (`Hidden`). It never shows over either.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Cover {
     Shown,
@@ -296,19 +303,14 @@ pub enum Cover {
 }
 
 /// How long the pet takes to fade back in where it was hidden or invisible (s): it comes back
-/// only once the check says the full-screen app is gone, after the desktop slid in, so it
-/// fades in instead of popping up. A desktop switch with the pet shown changes nothing.
+/// only once the check says the full-screen app is gone, so it fades in instead of popping up.
 const FADE_IN_S: f64 = 0.25;
 
-/// Applies `cover` to one of the pet's windows; `show`: order it in again when shown.
+/// Applies `cover` to one of the pet's windows; `show`: order it in again when shown (onto the
+/// Space shown now).
 pub fn apply_cover(w: &NSWindow, cover: Cover, show: bool) {
-    let every = NSWindowCollectionBehavior::CanJoinAllSpaces
-        | NSWindowCollectionBehavior::Stationary
-        | NSWindowCollectionBehavior::IgnoresCycle;
-    let pinned = NSWindowCollectionBehavior::Transient | NSWindowCollectionBehavior::IgnoresCycle;
     match cover {
         Cover::Shown => {
-            w.setCollectionBehavior(every);
             let hidden = !w.isVisible();
             if hidden && !show {
                 w.setAlphaValue(1.0); // ordered in later by its owner
@@ -326,15 +328,16 @@ pub fn apply_cover(w: &NSWindow, cover: Cover, show: bool) {
                 NSAnimationContext::runAnimationGroup(&block);
             }
         }
-        Cover::Pinned => {
-            w.setCollectionBehavior(pinned);
-            w.setAlphaValue(0.0);
-        }
-        Cover::Away => {
-            w.setCollectionBehavior(pinned);
-            w.setAlphaValue(1.0);
-        }
+        Cover::Pinned => w.setAlphaValue(0.0),
+        Cover::Away => w.setAlphaValue(1.0),
         Cover::Hidden => w.orderOut(None),
+    }
+}
+
+/// Brings one of the pet's windows to the Space shown now (a desktop came to the front).
+pub fn follow(w: &NSWindow) {
+    if w.isVisible() {
+        w.orderFrontRegardless();
     }
 }
 

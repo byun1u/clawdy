@@ -25,9 +25,8 @@ use std::time::Duration;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSApplication, NSBackingStoreType, NSColor, NSPanel, NSScreen, NSWindowCollectionBehavior,
-    NSWindowStyleMask, NSWorkspace, NSWorkspaceDidLaunchApplicationNotification,
-    NSWorkspaceDidTerminateApplicationNotification,
+    NSApplication, NSBackingStoreType, NSColor, NSPanel, NSScreen, NSWindowStyleMask, NSWorkspace,
+    NSWorkspaceDidLaunchApplicationNotification, NSWorkspaceDidTerminateApplicationNotification,
 };
 use objc2_core_foundation::{CFMachPort, CFRunLoop, CGPoint, kCFRunLoopCommonModes};
 use objc2_core_graphics::{
@@ -249,6 +248,9 @@ unsafe extern "C-unwind" fn on_mouse(
 }
 
 pub struct DockPet {
+    /// Not over a full-screen app (the second pet's panel is ordered in only then: ordering in
+    /// brings a window to the Space shown).
+    shown: bool,
     panel: Retained<NSPanel>,
     pet: PetLayer,
     guest: Option<Guests>,
@@ -351,6 +353,7 @@ pub fn start(mtm: MainThreadMarker, new_year: bool, side: Side) -> Option<DockPe
         laid_out: 0,
         busy_until: 0,
         magnified: false,
+        shown: true,
     };
     d.set_hover_area();
     d.player.x = d.bounds().home;
@@ -475,11 +478,7 @@ fn make_panel(mtm: MainThreadMarker, zone: Rect) -> Retained<NSPanel> {
     panel.setIgnoresMouseEvents(true);
     panel.setLevel(LEVEL);
     // all Spaces, not over fullscreen apps (§1.1: the Dock hides there too)
-    panel.setCollectionBehavior(
-        NSWindowCollectionBehavior::CanJoinAllSpaces
-            | NSWindowCollectionBehavior::Stationary
-            | NSWindowCollectionBehavior::IgnoresCycle,
-    );
+    panel.setCollectionBehavior(screens::FOLLOW);
     if let Some(view) = panel.contentView() {
         view.setWantsLayer(true);
     }
@@ -798,9 +797,18 @@ impl DockPet {
 
     /// A full-screen app (`screens::Cover`); the second pet comes back with its next frame.
     pub fn set_cover(&mut self, cover: Cover) {
+        self.shown = cover == Cover::Shown;
         screens::apply_cover(&self.panel, cover, true);
         if let Some(g) = &self.guest {
             screens::apply_cover(&g.panel, cover, false);
+        }
+    }
+
+    /// A desktop came to the front: the pet's windows go there.
+    pub fn follow_space(&self) {
+        screens::follow(&self.panel);
+        if let Some(g) = &self.guest {
+            screens::follow(&g.panel);
         }
     }
 
@@ -858,6 +866,7 @@ fn tick(d: &mut DockPet, mtm: MainThreadMarker, now: u64, base: Base) -> u64 {
         // the guest is drawn unmirrored when the pet is mirrored (as on Windows)
         if g.layer
             .render(&d.atlas, d.player.guest, !d.player.mirror_all)
+            && d.shown
         {
             g.panel.orderFrontRegardless();
         } else {

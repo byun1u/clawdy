@@ -19,8 +19,8 @@ use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAppearanceCustomization, NSApplication,
-    NSBackingStoreType, NSColor, NSPanel, NSStatusBar, NSStatusItem, NSWindow,
-    NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
+    NSBackingStoreType, NSColor, NSPanel, NSStatusBar, NSStatusItem, NSWindow, NSWindowStyleMask,
+    NSWorkspace,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{
@@ -62,6 +62,8 @@ enum Host {
 }
 
 pub struct TopBar {
+    /// Not over a full-screen app (`screens::Cover`).
+    shown: bool,
     /// When the next once-a-second check is due (the bar's look, Accessibility).
     slow_at: u64,
     host: Host,
@@ -154,6 +156,7 @@ pub fn start(mtm: MainThreadMarker, new_year: bool) -> TopBar {
         new_year,
         snow,
         snow_panel: None,
+        shown: true,
         light: !dark,
         bar,
     };
@@ -240,11 +243,7 @@ fn make_panel(mtm: MainThreadMarker, left: f64, right: f64, y: f64, h: f64) -> R
     panel.setIgnoresMouseEvents(true);
     panel.setLevel(PANEL_LEVEL);
     // all Spaces, but not over fullscreen apps: no .fullScreenAuxiliary (§1.1)
-    panel.setCollectionBehavior(
-        NSWindowCollectionBehavior::CanJoinAllSpaces
-            | NSWindowCollectionBehavior::Stationary
-            | NSWindowCollectionBehavior::IgnoresCycle,
-    );
+    panel.setCollectionBehavior(screens::FOLLOW);
     if let Some(view) = panel.contentView() {
         view.setWantsLayer(true);
     }
@@ -344,6 +343,9 @@ impl TopBar {
         let Host::Item { item, .. } = &self.host else {
             return;
         };
+        if !self.shown {
+            return; // ordered in now it would land on the full-screen app's Space
+        }
         if !self.new_year {
             return;
         }
@@ -604,6 +606,17 @@ impl TopBar {
         .chain(self.snow_panel.as_ref().map(|(p, _, _)| p));
         for p in panels {
             crate::screens::apply_cover(p, cover, true);
+        }
+        self.shown = cover == Cover::Shown;
+    }
+
+    /// A desktop came to the front: the pet's windows go there.
+    pub fn follow_space(&self) {
+        if let Host::Panel { panel, .. } = &self.host {
+            screens::follow(panel);
+        }
+        if let Some((p, _, _)) = &self.snow_panel {
+            screens::follow(p);
         }
     }
 

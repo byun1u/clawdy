@@ -51,8 +51,7 @@ use clawdy_core::i18n::I18n;
 use clawdy_core::sessions::SessionState;
 use objc2::runtime::AnyObject;
 use objc2_app_kit::{
-    NSBackingStoreType, NSColor, NSEvent, NSEventMask, NSEventType, NSPanel,
-    NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSBackingStoreType, NSColor, NSEvent, NSEventMask, NSEventType, NSPanel, NSWindowStyleMask,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 
@@ -83,6 +82,9 @@ const COVER_MS: u64 = 2_000;
 /// After a Space or app switch: look this often (ms) for this long.
 const COVER_FAST_MS: u64 = 100;
 const COVER_FAST_FOR_MS: u64 = 2_000;
+/// Right after a click or an app switch: every frame (ms) for this long.
+const COVER_FRAME_MS: u64 = 16;
+const COVER_FRAME_FOR_MS: u64 = 500;
 /// A full-screen window still on the pet's Space this long after it pinned the pet hides it (ms).
 const COVER_SETTLE_MS: u64 = 1_000;
 /// Check the place again at least this often (ms).
@@ -179,11 +181,7 @@ fn hit_panel(mtm: MainThreadMarker) -> Retained<NSPanel> {
     panel.setHasShadow(false);
     panel.setIgnoresMouseEvents(false);
     panel.setLevel(26); // over the pet's panel (menu bar 24, status items 25; Dock 21)
-    panel.setCollectionBehavior(
-        NSWindowCollectionBehavior::CanJoinAllSpaces
-            | NSWindowCollectionBehavior::Stationary
-            | NSWindowCollectionBehavior::IgnoresCycle,
-    );
+    panel.setCollectionBehavior(screens::FOLLOW);
     panel
 }
 
@@ -569,13 +567,27 @@ fn observe(
             ws.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block)
         });
     }
-    // a full-screen Space or app may have come to the front
-    for name in unsafe {
-        [
-            NSWorkspaceActiveSpaceDidChangeNotification,
-            NSWorkspaceDidActivateApplicationNotification,
-        ]
-    } {
+    // another Space: decide at once whether the pet goes there (a desktop) or not (an app's
+    // full-screen Space), before anything else runs
+    let switched = RcBlock::new(|_n: NonNull<NSNotification>| {
+        if let (Some(mtm), Some(app)) = (MainThreadMarker::new(), APP.with(|a| a.borrow().clone()))
+            && let Ok(mut a) = app.try_borrow_mut()
+        {
+            let now = a.now();
+            a.look(mtm, now, true);
+        }
+        poke();
+    });
+    out.push(unsafe {
+        ws.addObserverForName_object_queue_usingBlock(
+            Some(NSWorkspaceActiveSpaceDidChangeNotification),
+            None,
+            Some(&NSOperationQueue::mainQueue()),
+            &switched,
+        )
+    });
+    // an app came to the front: it may go full screen
+    for name in unsafe { [NSWorkspaceDidActivateApplicationNotification] } {
         let space = space.clone();
         let block = RcBlock::new(move |_n: NonNull<NSNotification>| {
             space.set(true);
@@ -600,6 +612,52 @@ impl App {
 
     fn demo(&self) -> bool {
         self.over.demo || self.over.state.is_some()
+    }
+
+    /// Looks for a full-screen app and moves the pet's windows on (`screens::Cover`).
+    /// `switched`: the Space shown just changed.
+    fn look(&mut self, mtm: MainThreadMarker, now: u64, switched: bool) {
+        let full = screens::full_screen_app(mtm);
+        let on_space = || match &self.host {
+            Host::TopBar(t) => t.on_active_space(),
+            Host::Dock(d) => d.on_active_space(),
+        };
+        let next = match (self.cover, full) {
+            (_, false) => Cover::Shown,
+            // switched to an app's full-screen Space: the pet stays on its desktop, unseen here
+            (Cover::Hidden, true) => Cover::Hidden,
+            (_, true) if switched => Cover::Away,
+            // a full-screen window on the pet's desktop: invisible at once
+            (Cover::Shown, true) => Cover::Pinned,
+            // it went to its own full-screen Space, the pet stayed: visible again, to slide back
+            // in with the desktop
+            (Cover::Pinned, true) if !on_space() => Cover::Away,
+            // still on the pet's desktop: a full-screen mode on the desktop itself
+            (Cover::Pinned, true) if now >= self.cover_since + COVER_SETTLE_MS => Cover::Hidden,
+            (Cover::Pinned, true) => {
+                self.covered_at = self.covered_at.min(self.cover_since + COVER_SETTLE_MS);
+                Cover::Pinned
+            }
+            (c, true) => c,
+        };
+        if next != self.cover {
+            log(&format!("full-screen app: {next:?}"));
+            self.cover = next;
+            self.cover_since = now;
+            match &mut self.host {
+                Host::TopBar(t) => t.set_cover(next),
+                Host::Dock(d) => d.set_cover(next),
+            }
+            screens::apply_cover(&self.hit, next, false);
+        }
+        // a desktop came to the front: the pet goes there
+        if switched && next == Cover::Shown {
+            match &self.host {
+                Host::TopBar(t) => t.follow_space(),
+                Host::Dock(d) => d.follow_space(),
+            }
+            screens::follow(&self.hit);
+        }
     }
 
     fn pet_drawn_at(&self, p: NSPoint) -> bool {
@@ -1186,52 +1244,26 @@ fn tick(a: &mut App, mtm: MainThreadMarker) -> u64 {
     }
     let now = a.now();
     // a full-screen app hides the Dock and the menu bar: the pet hides with them, as on Windows
-    // (a child of the taskbar); the sessions are still followed (`screens::Cover`). A window as
-    // big as the display pins the pet to this desktop at once (an app going to its own
-    // full-screen Space is still on ours as its animation starts); still on our Space a second
-    // later, it is a full-screen mode on the desktop itself and the pet hides. After a Space or
-    // app switch, look often for a moment.
+    // (a child of the taskbar); the sessions are still followed (`screens::Cover`). Space
+    // switches are handled when they happen (`space_switched`); here a window as big as the
+    // display on the pet's desktop (an app going full screen), looked for often for a moment
+    // after an app switch or a click, else every 2 s.
     if a.space.replace(false) {
         a.covered_at = now;
         a.cover_fast_until = now + COVER_FAST_FOR_MS;
     }
     if now >= a.covered_at {
+        // every frame for the first moment (an app's own full-screen window shows a frame or
+        // two after the click), then every 100 ms, then the slow look
         a.covered_at = now
-            + if now < a.cover_fast_until {
+            + if now + COVER_FAST_FOR_MS < a.cover_fast_until + COVER_FRAME_FOR_MS {
+                COVER_FRAME_MS
+            } else if now < a.cover_fast_until {
                 COVER_FAST_MS
             } else {
                 COVER_MS
             };
-        let full = screens::full_screen_app(mtm);
-        let on_space = || match &a.host {
-            Host::TopBar(t) => t.on_active_space(),
-            Host::Dock(d) => d.on_active_space(),
-        };
-        let next = match (a.cover, full) {
-            (_, false) => Cover::Shown,
-            // invisible at once, kept on this desktop
-            (Cover::Shown, true) => Cover::Pinned,
-            // off the Space shown: the app's own full-screen Space (the system leaves the pet
-            // out of it); visible again, to slide back in with the desktop
-            (Cover::Pinned, true) if !on_space() => Cover::Away,
-            // still on our Space: a full-screen mode on the desktop itself
-            (Cover::Pinned, true) if now >= a.cover_since + COVER_SETTLE_MS => Cover::Hidden,
-            (Cover::Pinned, true) => {
-                a.covered_at = a.covered_at.min(a.cover_since + COVER_SETTLE_MS);
-                Cover::Pinned
-            }
-            (c, true) => c,
-        };
-        if next != a.cover {
-            log(&format!("full-screen app: {next:?}"));
-            a.cover = next;
-            a.cover_since = now;
-            match &mut a.host {
-                Host::TopBar(t) => t.set_cover(next),
-                Host::Dock(d) => d.set_cover(next),
-            }
-            screens::apply_cover(&a.hit, next, false);
-        }
+        a.look(mtm, now, false);
     }
     if a.cover != Cover::Shown {
         // no bubble, list or menu over a full-screen app
