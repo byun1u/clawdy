@@ -384,13 +384,15 @@ The closest to Windows: the Dock is the taskbar, its icons are the taskbar icons
   (§1.1); while shown it stands on the screen edge beside the Dock as usual. Full-screen apps
   (done 2026-12-18, every place, `screens::Cover`): a layer-0 window of another app as big as
   the main display (`screens::full_screen_app`, about 1 ms, no permission), looked for on a
-  Space or app switch (every 150 ms for 2 s) and every 2 s. No window setting is "every desktop
+  Space or app switch or a click anywhere (every 100 ms for 2 s: a call's full-screen button)
+  and every 2 s. No window setting is "every desktop
   but not other apps' full-screen Spaces" (tested on the M1, macOS 27.3: `.canJoinAllSpaces`
   shows over them, `.transient` and the others stay on one desktop), so the pet's windows switch
-  from every desktop to this desktop only (`.transient`) as soon as such a window shows: the
-  system then keeps them out of the app's own full-screen Space with no flash, and they slide
-  back in with the desktop. A full-screen window still on the pet's Space a second later is a
-  mode of the app's own (a call, a game): the pet hides, back as soon as it ends. No bubble,
+  from every desktop to this desktop only (`.transient`) and turn invisible as soon as such a
+  window shows; once the app's own full-screen Space is shown they are visible again (the
+  system keeps them out of it with no flash, and they slide back in with the desktop). Still on
+  the pet's Space a second later, it is a mode of the app's own (a call, a game): ordered out,
+  back as soon as it ends. Never shown over either (the user found the second over a call odd). No bubble,
   list or menu meanwhile. Checked with screenshots every 0.2 s: native enter and exit, a
   borderless window that hides the Dock and the menu bar, a second desktop. An auto-hiding
   Dock: not done yet.

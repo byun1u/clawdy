@@ -81,7 +81,7 @@ const ESC_KEY: u16 = 53;
 /// Look for a full-screen app this often (ms), besides a Space or app switch.
 const COVER_MS: u64 = 2_000;
 /// After a Space or app switch: look this often (ms) for this long.
-const COVER_FAST_MS: u64 = 150;
+const COVER_FAST_MS: u64 = 100;
 const COVER_FAST_FOR_MS: u64 = 2_000;
 /// A full-screen window still on the pet's Space this long after it pinned the pet hides it (ms).
 const COVER_SETTLE_MS: u64 = 1_000;
@@ -286,6 +286,10 @@ fn on_click(e: &NSEvent, ours: bool) {
     }
     a.list.close();
     a.menu.close();
+    // a click elsewhere may put an app in a full-screen mode of its own (a call's button):
+    // look often for a moment
+    a.space.set(true);
+    poke();
 }
 
 /// Wakes the main thread now (from any thread).
@@ -328,8 +332,6 @@ struct App {
     cover: Cover,
     /// Since when `cover` is what it is (ms since start).
     cover_since: u64,
-    /// Pinned, the pet left the Space shown: an app's own full-screen Space.
-    cover_native: bool,
     /// When to look for a full-screen app again (ms since start).
     covered_at: u64,
     /// Look often until then (a Space or app switch just happened).
@@ -436,7 +438,6 @@ pub fn run(mtm: MainThreadMarker, over: Overrides) -> bool {
         space,
         cover: Cover::Shown,
         cover_since: 0,
-        cover_native: false,
         covered_at: 0,
         cover_fast_until: 0,
         _observers: observers,
@@ -1035,6 +1036,10 @@ impl App {
 
     /// Keeps the click target over the pet.
     fn place_hit(&mut self) {
+        if self.cover != Cover::Shown {
+            self.hit.orderOut(None); // no clicks caught over a full-screen app
+            return;
+        }
         let rect = match &self.host {
             Host::TopBar(t) => t.pet_rect(),
             Host::Dock(d) => Some(d.pet_rect()),
@@ -1202,24 +1207,17 @@ fn tick(a: &mut App, mtm: MainThreadMarker) -> u64 {
             Host::TopBar(t) => t.on_active_space(),
             Host::Dock(d) => d.on_active_space(),
         };
-        // pinned and then off the Space shown: the app went to its own full-screen Space (the
-        // system hides the pet there); never hide it ourselves then, or it would blink while
-        // the desktop slides back in
-        if a.cover == Cover::Pinned && !on_space() {
-            a.cover_native = true;
-        }
         let next = match (a.cover, full) {
             (_, false) => Cover::Shown,
+            // invisible at once, kept on this desktop
             (Cover::Shown, true) => Cover::Pinned,
-            (Cover::Pinned, true)
-                if !a.cover_native && on_space() && now >= a.cover_since + COVER_SETTLE_MS =>
-            {
-                Cover::Hidden
-            }
+            // off the Space shown: the app's own full-screen Space (the system leaves the pet
+            // out of it); visible again, to slide back in with the desktop
+            (Cover::Pinned, true) if !on_space() => Cover::Away,
+            // still on our Space: a full-screen mode on the desktop itself
+            (Cover::Pinned, true) if now >= a.cover_since + COVER_SETTLE_MS => Cover::Hidden,
             (Cover::Pinned, true) => {
-                if !a.cover_native {
-                    a.covered_at = a.covered_at.min(a.cover_since + COVER_SETTLE_MS);
-                }
+                a.covered_at = a.covered_at.min(a.cover_since + COVER_SETTLE_MS);
                 Cover::Pinned
             }
             (c, true) => c,
@@ -1228,7 +1226,6 @@ fn tick(a: &mut App, mtm: MainThreadMarker) -> u64 {
             log(&format!("full-screen app: {next:?}"));
             a.cover = next;
             a.cover_since = now;
-            a.cover_native = false;
             match &mut a.host {
                 Host::TopBar(t) => t.set_cover(next),
                 Host::Dock(d) => d.set_cover(next),
@@ -1242,7 +1239,7 @@ fn tick(a: &mut App, mtm: MainThreadMarker) -> u64 {
         a.list.close();
         a.menu.close();
     }
-    if a.cover == Cover::Hidden {
+    if matches!(a.cover, Cover::Pinned | Cover::Hidden) {
         a.drain();
         return a.covered_at.saturating_sub(now).max(1);
     }

@@ -278,14 +278,16 @@ pub fn full_screen_app(mtm: MainThreadMarker) -> bool {
 
 /// The pet's windows and a full-screen app (app.rs). No window setting keeps a window on every
 /// desktop but out of other apps' full-screen Spaces (checked on the M1, macOS 27.3), so the pet
-/// switches: on every desktop (`Shown`); kept on this desktop while a full-screen window shows
-/// (`Pinned`: the system leaves it out of the app's full-screen Space, with no flash, and slides
-/// it back in with the desktop); hidden over a full-screen mode on the desktop itself (`Hidden`:
-/// a call, a game).
+/// switches: on every desktop (`Shown`); as soon as a full-screen window shows, kept on this
+/// desktop and invisible (`Pinned`); once the app's own full-screen Space is shown, visible again
+/// (`Away`: the system leaves it out of that Space with no flash and slides it back in with the
+/// desktop); still on our Space a moment later, a full-screen mode on the desktop itself (a call,
+/// a game): ordered out (`Hidden`). It never shows over either.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Cover {
     Shown,
     Pinned,
+    Away,
     Hidden,
 }
 
@@ -294,16 +296,23 @@ pub fn apply_cover(w: &NSWindow, cover: Cover, show: bool) {
     let every = NSWindowCollectionBehavior::CanJoinAllSpaces
         | NSWindowCollectionBehavior::Stationary
         | NSWindowCollectionBehavior::IgnoresCycle;
+    let pinned = NSWindowCollectionBehavior::Transient | NSWindowCollectionBehavior::IgnoresCycle;
     match cover {
         Cover::Shown => {
             w.setCollectionBehavior(every);
+            w.setAlphaValue(1.0);
             if show && !w.isVisible() {
                 w.orderFrontRegardless();
             }
         }
-        Cover::Pinned => w.setCollectionBehavior(
-            NSWindowCollectionBehavior::Transient | NSWindowCollectionBehavior::IgnoresCycle,
-        ),
+        Cover::Pinned => {
+            w.setCollectionBehavior(pinned);
+            w.setAlphaValue(0.0);
+        }
+        Cover::Away => {
+            w.setCollectionBehavior(pinned);
+            w.setAlphaValue(1.0);
+        }
         Cover::Hidden => w.orderOut(None),
     }
 }
