@@ -1163,7 +1163,7 @@ impl App {
         let rect = match &self.host {
             Host::TopBar(t) => t.pet_rect(),
             // hidden with an auto-hidden Dock: no clicks there
-            Host::Dock(d) => Some(d.pet_rect()).filter(|_| d.visible()),
+            Host::Dock(d) => d.visible().then(|| d.pet_rect()),
         };
         match rect {
             Some(r) => {
