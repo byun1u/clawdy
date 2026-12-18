@@ -39,6 +39,41 @@ taskbar icons, so opening a new app shows the knock (PROTOCOL §5.4) live.
 Settings: `%APPDATA%\Clawdy\settings.json` (`side`, `language`, `theme`); autostart is the `Clawdy` value in
 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
 
+## Task for the next Windows session (written on the Mac, 2026-12-18)
+
+The macOS work changed a lot of shared code and some Windows code. Nothing of it has run on
+Windows yet: it was checked on the Mac with `cargo clippy --target x86_64-pc-windows-msvc
+--all-targets --locked -D warnings` and the `core` tests only. On the PC, in this order:
+
+1. Build and test: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
+   `cargo test` in `windows/` and in `core/`. Fix what fails on Windows itself.
+2. Go through every unchecked item of the list below (it grew during the Mac work: interrupted
+   turns, universal setups, the shared contact shadow, release reading, …) on the real taskbar.
+3. **Decide and implement with the user (their decision on the Mac, 2026-12-18):** Claude Desktop
+   chats should wait **like a console session**, until the chat's next message, also when Claude
+   Desktop is in front (macOS does this now, PROTOCOL §6). Windows sees chats only through
+   toasts, at the end of a reply, so it cannot see the next message: if it simply stops
+   clearing them when Claude Desktop comes to the front (`WM_APP_DESKTOP_SEEN` →
+   `clear_host("desktop-chat")` in `main.rs`), a chat already answered would keep waiting until
+   Claude Desktop quits. Options to try with the user: keep the clearing (today), clear only
+   the chat whose title is in Claude Desktop's window title when it comes to the front, or a
+   later toast of the same chat. Then update PROTOCOL §6 and both READMEs (they say "Opening
+   Claude Desktop clears them").
+4. Then a Windows release only when the user asks (no new versions were made on the Mac).
+
+Summary of what changed for Windows (details in the items below and in `git log`):
+- `core::sessions`: the helper's `transcript` (interrupted turns go idle, `InterruptWatch` in
+  `tick`), `term` fields kept per session, a running tool keeps a session working past 10 min
+  while its process lives, `transcript_allowed` accepts any Claude `projects` folder.
+- `core::hooks_install`: `settings_paths` (`CLAUDE_CONFIG_DIR`), `ensure_file` (adds, keeps another
+  copy's, re-points a moved helper); `main.rs::ensure_hooks` uses them at the start, on Claude's
+  start and every 10 min.
+- `core::procs`: Claude Code / Claude Desktop / VS Code-like matching; the Windows helper and
+  `focus.rs` use it (per-user `AnthropicClaude` install, Cursor/Windsurf/VSCodium/Insiders);
+  `desktop_toasts.rs` also reads `com.squirrel.AnthropicClaude.*` toasts.
+- `core::anim`: `Player::moved`, `contact_shadow`, `darker`; `core::release` (from `update.rs`).
+- The Windows helper now depends on `clawdy-core` (still < 20 ms? measure).
+
 ## To check on the Windows PC (changes made on the Mac, 2026-12-17)
 
 The macOS work moved shared code into `core/` and changed it. These were checked on the Mac only
