@@ -213,6 +213,8 @@ pub struct Session {
     transcript: Option<String>,
     /// The terminal pane, as the latest event said.
     pub term: Term,
+    /// A tool is running: `PreToolUse` came and no event since.
+    tool_running: bool,
 }
 
 impl Session {
@@ -233,7 +235,11 @@ impl Session {
     }
 
     fn is_working(&self, now: u64) -> bool {
-        self.state == SessionState::Working && now.saturating_sub(self.last_ts) < STALE_WORKING_MS
+        // a tool in flight (a long build or test run sends nothing until it ends) keeps it
+        // working while its process lives (dead ones are dropped by `retain_alive`)
+        self.state == SessionState::Working
+            && (now.saturating_sub(self.last_ts) < STALE_WORKING_MS
+                || self.tool_running && self.pid.is_some())
     }
 }
 
@@ -334,11 +340,13 @@ impl Store {
                 last_ts: 0,
                 transcript: None,
                 term: Term::default(),
+                tool_running: false,
             });
         if e.ts < s.last_ts {
             return None; // hooks run asynchronously: ignore a late, older event
         }
         s.last_ts = e.ts;
+        s.tool_running = e.event == "PreToolUse";
         if e.cwd.is_some() {
             s.cwd.clone_from(&e.cwd);
         }
@@ -638,6 +646,12 @@ mod tests {
         st.apply(&ev("PostToolUse", "a", 20));
         assert_eq!(st.working_count(21), 1);
         assert_eq!(st.working_count(20 + STALE_WORKING_MS), 0);
+        // a long tool run keeps it working while its process lives
+        st.apply(&ev("UserPromptSubmit", "t", 100));
+        st.apply(&ev("PreToolUse", "t", 110));
+        assert_eq!(st.working_count(110 + 3 * STALE_WORKING_MS), 1);
+        st.apply(&ev("PostToolUse", "t", 120));
+        assert_eq!(st.working_count(120 + STALE_WORKING_MS), 0);
     }
 
     #[test]

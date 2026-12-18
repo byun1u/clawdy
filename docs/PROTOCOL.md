@@ -143,7 +143,7 @@ the laptop clips and the permission scene are mirrored as a whole.
 
 | # | State | When | Clip |
 |---|---|---|---|
-| 1 | **working** | ≥ 1 session working (silent > 10 min counts as not working) | `typing`; frame time by number of working sessions 1/2/3/4/≥5: 83/66/54/46/40 ms. If every working session is compacting: `compacting` |
+| 1 | **working** | ≥ 1 session working (silent > 10 min counts as not working, unless a tool is running: `PreToolUse` with nothing after it, in a session whose process is alive) | `typing`; frame time by number of working sessions 1/2/3/4/≥5: 83/66/54/46/40 ms. If every working session is compacting: `compacting` |
 | 2 | **needs permission** | nobody working, ≥ 1 session waiting for an approval or an answer | ladder below |
 | 3 | **waiting** | nobody working, ≥ 1 session waiting (also after an error) | ladder below |
 | 4 | **idle** | Claude running, nothing working or waiting, activity in the last 10 min | `idle` |
@@ -273,7 +273,9 @@ accessibility tree unless a screen reader is on). Sources:
   is the label of the "‹title›, rename session" button. The labels are matched in every language
   Claude Desktop ships: Clawdy reads them from Claude Desktop's own translations
   (`Contents/Resources/ion-dist.asar`, `i18n/*.json`, by Claude's message ids) when it starts.
-  Claude Desktop is found by its bundle id, not its folder name. The open chat only: Claude Desktop
+  Claude Desktop is found by its exact bundle id, not its folder name (its nested helper apps have
+  their own ids). Every Claude Desktop window is read (one chat each; windows on another Space,
+  such as a full-screen one, come from the app's children, not `AXWindows`). The open chat only: Claude Desktop
   exposes nothing about the others (checked 2026-12-18: a reply running in a chat that is not open
   changes nothing in the tree, sidebar included).
   - "Stop response" appears → session `desktop-chat:<title>` → `working` (the pet types).

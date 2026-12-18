@@ -9,10 +9,11 @@
 //! are found once by a walk and then read alone (a handful of calls); a walk again when they stop
 //! answering.
 
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use objc2_application_services::AXUIElement;
-use objc2_core_foundation::{CFArray, CFBoolean, CFRetained, CFString};
+use objc2_core_foundation::{CFArray, CFBoolean, CFRetained, CFString, Type};
 
 use crate::ax;
 
@@ -152,7 +153,9 @@ fn run(on_chat: impl Fn(Chat)) {
     let mut pid: Option<i32> = None;
     let mut reader = Reader::default();
     let mut labels = Labels::english();
-    let mut working: Option<String> = None;
+    // the chats whose reply is in progress, by title
+    let mut working: HashSet<String> = HashSet::new();
+    let mut logged = false;
     loop {
         if pid.is_none_or(|p| unsafe { libc::kill(p, 0) } != 0) {
             let found = find_pid();
@@ -160,7 +163,7 @@ fn run(on_chat: impl Fn(Chat)) {
             if found_pid != pid {
                 reader = Reader::default();
                 if pid.is_some() {
-                    working = None;
+                    working.clear();
                     on_chat(Chat::Quit);
                 }
                 if let Some((p, app)) = &found {
@@ -175,22 +178,34 @@ fn run(on_chat: impl Fn(Chat)) {
             }
             pid = found_pid;
         }
-        let read = pid.and_then(|p| reader.read(p, &labels));
-        match (working.take(), read) {
-            (None, Some((true, Some(t)))) => {
-                on_chat(Chat::Working(t.clone()));
-                working = Some(t);
+        // every window's open chat (title → a reply in progress); None: no answer this time
+        if let Some(shown) = pid.and_then(|p| reader.read(p, &labels)) {
+            if std::env::var_os("CLAWDY_LOG").is_some() && !logged {
+                // counts only: titles are never logged
+                eprintln!(
+                    "clawdy desktop: {} window(s), {} chat(s) read",
+                    reader.windows.len(),
+                    shown.len()
+                );
+                logged = true;
             }
-            (Some(w), Some((true, Some(t)))) if t != w => {
-                // renamed (a new chat gets its title) or another chat opened mid-reply
-                on_chat(Chat::Gone(w));
-                on_chat(Chat::Working(t.clone()));
-                working = Some(t);
+            for (title, &stop) in &shown {
+                if stop && working.insert(title.clone()) {
+                    on_chat(Chat::Working(title.clone()));
+                }
             }
-            (Some(w), Some((false, Some(t)))) if t == w => on_chat(Chat::Finished(w)),
-            (Some(w), Some((false, _))) => on_chat(Chat::Gone(w)),
-            // unchanged, or the tree did not answer this time
-            (w, _) => working = w,
+            working.retain(|w| match shown.get(w) {
+                Some(true) => true,
+                Some(false) => {
+                    on_chat(Chat::Finished(w.clone()));
+                    false
+                }
+                // its window shows another chat now (or a new chat got its title) mid-reply
+                None => {
+                    on_chat(Chat::Gone(w.clone()));
+                    false
+                }
+            });
         }
         std::thread::sleep(EVERY);
     }
@@ -213,29 +228,69 @@ fn find_pid() -> Option<(i32, std::path::PathBuf)> {
         let len = unsafe { libc::proc_pidpath(p, buf.as_mut_ptr().cast(), buf.len() as u32) };
         let path = std::str::from_utf8(buf.get(..len.max(0) as usize)?).ok()?;
         // the app's own executable (`X.app/Contents/MacOS/X`), not a helper inside it
+        // not a helper app nested inside it (`Claude.app/Contents/Frameworks/Claude Helper.app`)
         let (app, exe) = path.split_once(".app/Contents/MacOS/")?;
-        if exe.contains('/') {
+        if exe.contains('/') || app.contains(".app/") {
             return None;
         }
         let app = std::path::PathBuf::from(format!("{app}.app"));
         let plist = std::fs::read(app.join("Contents/Info.plist")).ok()?;
+        // the exact id (a helper's is `….helper`)
+        let id = format!(">{BUNDLE_ID}<");
         plist
-            .windows(BUNDLE_ID.len())
-            .any(|w| w == BUNDLE_ID.as_bytes())
+            .windows(id.len())
+            .any(|w| w == id.as_bytes())
             .then_some((p, app))
     })
 }
 
-/// The two toolbars, once found.
+/// Every window of Claude Desktop, each with its own toolbars (a chat per window).
 #[derive(Default)]
 struct Reader {
+    windows: Vec<Parts>,
+}
+
+/// At most this many Claude Desktop windows are read.
+const MAX_WINDOWS: usize = 8;
+
+impl Reader {
+    /// Each window's open chat: title → a reply in progress. None when the app does not answer.
+    fn read(&mut self, pid: i32, l: &Labels) -> Option<HashMap<String, bool>> {
+        let app = unsafe { AXUIElement::new_application(pid) };
+        unsafe { app.set_messaging_timeout(0.5) };
+        // the app's children, not `AXWindows`: that leaves out windows on another Space (a
+        // full-screen Claude Desktop while the user is on a desktop)
+        let kids = ax::attr(&app, "AXChildren")?;
+        let kids = kids.downcast_ref::<CFArray>()?;
+        let windows: Vec<_> = (0..kids.len())
+            .filter_map(|i| ax::element(kids, i))
+            .filter(|e| ax::text(e, "AXRole").as_deref() == Some("AXWindow"))
+            .take(MAX_WINDOWS)
+            .collect();
+        if self.windows.len() != windows.len() {
+            self.windows = windows.iter().map(|_| Parts::default()).collect();
+        }
+        let mut out = HashMap::new();
+        for (parts, w) in self.windows.iter_mut().zip(&windows) {
+            if let Some((stop, Some(title))) = parts.read(w, l) {
+                let s = out.entry(title).or_insert(false);
+                *s |= stop;
+            }
+        }
+        Some(out)
+    }
+}
+
+/// One window's two toolbars, once found.
+#[derive(Default)]
+struct Parts {
     composer: Option<CFRetained<AXUIElement>>,
     header: Option<CFRetained<AXUIElement>>,
 }
 
-impl Reader {
-    /// (a reply in progress, the open chat's title), or None when the tree does not answer.
-    fn read(&mut self, pid: i32, l: &Labels) -> Option<(bool, Option<String>)> {
+impl Parts {
+    /// (a reply in progress, the window's chat title), or None when it does not answer.
+    fn read(&mut self, window: &AXUIElement, l: &Labels) -> Option<(bool, Option<String>)> {
         if let (Some(c), Some(h)) = (&self.composer, &self.header) {
             let composer = labels(c);
             let title = labels(h).iter().find_map(|t| l.title_of(t));
@@ -243,16 +298,14 @@ impl Reader {
                 return Some((composer.iter().any(|x| l.stop.contains(x)), title));
             }
         }
-        self.walk(pid, l)
+        self.walk(window, l)
     }
 
-    /// Finds the toolbars from the app element down.
-    fn walk(&mut self, pid: i32, l: &Labels) -> Option<(bool, Option<String>)> {
+    /// Finds the toolbars from the window down.
+    fn walk(&mut self, window: &AXUIElement, l: &Labels) -> Option<(bool, Option<String>)> {
         self.composer = None;
         self.header = None;
-        let app = unsafe { AXUIElement::new_application(pid) };
-        unsafe { app.set_messaging_timeout(0.5) };
-        let mut stack = vec![app];
+        let mut stack = vec![window.retain()];
         let (mut nodes, mut stop, mut title, mut any) = (0, false, None, false);
         while let Some(e) = stack.pop() {
             nodes += 1;
