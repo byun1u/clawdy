@@ -1,10 +1,11 @@
 //! Is Claude running, and are the sessions' processes alive (PROTOCOL §4–5.1), read on a
 //! background thread every 5 s: every process's path once (`proc_listallpids` + `proc_pidpath`,
-//! ~1 ms on the M1). Claude Code is the `claude` executable or its versioned binary
-//! (`~/.local/share/claude/versions/2.1.352`, process name = the version); Claude Desktop is
-//! `Claude.app`.
+//! ~1 ms on the M1). Claude Code however it was installed (`core::procs`); Claude Desktop is an
+//! app whose executable is `Claude`.
 
 use std::collections::HashSet;
+
+use clawdy_core::procs::{is_claude_code, is_claude_code_node};
 use std::time::Duration;
 
 const EVERY: Duration = Duration::from_secs(5);
@@ -53,14 +54,60 @@ pub fn snapshot() -> Snapshot {
             continue;
         }
         let path = String::from_utf8_lossy(&buf[..len as usize]);
-        if path.rsplit('/').next() == Some("claude")
-            || path.contains("/claude/versions/")
-            || path.ends_with("/Claude.app/Contents/MacOS/Claude")
+        // Claude Code however it was installed (native, npm, old npm under Node), or Claude
+        // Desktop (its own executable; whatever its app folder is called)
+        if is_claude_code(&path)
+            || path.rsplit('/').next() == Some("node")
+                && proc_args(pid).is_some_and(|a| is_claude_code_node(&path, &a))
+            || path.ends_with(".app/Contents/MacOS/Claude")
         {
             snap.claude_running = true;
         }
     }
     snap
+}
+
+/// A process's command line (`KERN_PROCARGS2`: argc, the executable path, then the arguments),
+/// joined by spaces; readable for the user's own processes, no permission needed.
+fn proc_args(pid: i32) -> Option<String> {
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    let mut size: libc::size_t = 0;
+    let ok = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            std::ptr::null_mut(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if ok != 0 || size == 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; size];
+    let ok = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            buf.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if ok != 0 {
+        return None;
+    }
+    buf.truncate(size);
+    let text: Vec<String> = buf
+        .get(4..)?
+        .split(|b| *b == 0)
+        .filter(|s| !s.is_empty())
+        .take(16)
+        .map(|s| String::from_utf8_lossy(s).into_owned())
+        .collect();
+    Some(text.join(" "))
 }
 
 /// Takes a snapshot every 5 s on its own thread and hands it over.

@@ -24,11 +24,13 @@ const SQLITE_OPEN_READONLY: c_int = 0x1;
 const TITLE_MAX: usize = 60;
 const QUERY: &str = "SELECT n.ArrivalTime, n.Payload FROM Notification n \
     JOIN NotificationHandler h ON n.HandlerId = h.RecordId \
-    WHERE h.PrimaryId LIKE 'Claude\\_%!Claude' ESCAPE '\\' AND n.ArrivalTime > ?1 \
+    WHERE (h.PrimaryId LIKE 'Claude\\_%!Claude' ESCAPE '\\' \
+        OR h.PrimaryId LIKE 'com.squirrel.AnthropicClaude.%') AND n.ArrivalTime > ?1 \
     ORDER BY n.ArrivalTime";
 const LATEST: &str = "SELECT COALESCE(MAX(n.ArrivalTime), 0) FROM Notification n \
     JOIN NotificationHandler h ON n.HandlerId = h.RecordId \
-    WHERE h.PrimaryId LIKE 'Claude\\_%!Claude' ESCAPE '\\'";
+    WHERE h.PrimaryId LIKE 'Claude\\_%!Claude' ESCAPE '\\' \
+        OR h.PrimaryId LIKE 'com.squirrel.AnthropicClaude.%'";
 
 type Db = *mut c_void;
 type Stmt = *mut c_void;

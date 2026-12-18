@@ -25,6 +25,7 @@ dependencies = [
 name = "clawdy-hook"
 version = "0.1.6"
 dependencies = [
+ "clawdy-core",
  "serde_json",
  "windows-sys",
  "winresource",

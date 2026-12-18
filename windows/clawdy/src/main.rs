@@ -124,6 +124,8 @@ struct App {
     store: Store,
     /// Notices a turn the user interrupted (no hook runs then, PROTOCOL §1).
     interrupts: InterruptWatch,
+    /// When to make sure of the hooks again (Unix ms; 0: at the first process snapshot).
+    hooks_at: u64,
     interrupts_at: u64,
     claude_running: bool,
     i18n: Rc<I18n>,
@@ -268,6 +270,7 @@ fn main() {
             layout: None,
             store: Store::default(),
             interrupts: InterruptWatch::default(),
+            hooks_at: 0,
             interrupts_at: 0,
             claude_running: procs::snapshot().claude_running,
             i18n: Rc::new(I18n::load(settings.language, system_is_ukrainian)),
@@ -386,8 +389,10 @@ enum UpdateNews {
     },
 }
 
-/// Claude Code installed after Clawdy: when Claude starts and `~/.claude/settings.json` has no
-/// Clawdy hooks yet, add them (PROTOCOL §1). Only for an installed copy, never a dev build.
+/// Keeps our hooks in every Claude settings file (PROTOCOL §1): `~/.claude\settings.json` and a
+/// moved Claude folder (`CLAUDE_CONFIG_DIR`); adds them when Claude Code was installed after
+/// Clawdy, points them here when Clawdy was moved. At the start, when Claude starts and every
+/// 10 min. Only for an installed copy, never a dev build.
 fn ensure_hooks() {
     if !installed_copy() {
         return;
@@ -395,13 +400,6 @@ fn ensure_hooks() {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
-    let Some(settings) = hooks_install::default_settings_path() else {
-        return;
-    };
-    let text = std::fs::read_to_string(&settings).unwrap_or_default();
-    if text.contains("clawdy-hook") {
-        return;
-    }
     let Some(helper) = exe
         .parent()
         .map(|d| d.join("clawdy-hook.exe"))
@@ -409,9 +407,13 @@ fn ensure_hooks() {
     else {
         return;
     };
-    let result =
-        hooks_install::apply_to_file(&settings, Some(&hooks_install::hook_command(&helper)));
-    eprintln!("hooks: {} -> {result:?}", settings.display());
+    let config = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
+    for settings in hooks_install::settings_paths(config.as_deref()) {
+        if settings.parent().is_some_and(|d| d.is_dir()) {
+            let result = hooks_install::ensure_file(&settings, &helper);
+            eprintln!("hooks: {} -> {result:?}", settings.display());
+        }
+    }
 }
 
 /// `--install-hooks` / `--uninstall-hooks`: used by the installer and for development.
@@ -527,7 +529,7 @@ unsafe extern "system" fn on_foreground(
     let path = procs::image_path(pid)
         .unwrap_or_default()
         .to_ascii_lowercase();
-    if path.contains("\\windowsapps\\claude_") {
+    if clawdy_core::procs::is_claude_desktop_exe(&path) {
         let controller = CONTROLLER.load(Ordering::SeqCst) as HWND;
         unsafe { PostMessageW(controller, WM_APP_DESKTOP_SEEN, 0, 0) };
     }
@@ -578,9 +580,15 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
         WM_APP_PROCS => {
             let snap = *unsafe { Box::from_raw(lp as *mut procs::Snapshot) };
             with_app(|app| {
+                let now = now_ms();
                 if snap.claude_running && !app.claude_running {
-                    app.last_activity = now_ms(); // Claude was just started: wake up
-                    std::thread::spawn(ensure_hooks); // file I/O: never on the UI thread
+                    app.last_activity = now; // Claude was just started: wake up
+                }
+                // hooks at the start, when Claude starts and every 10 min (file I/O: never on
+                // the UI thread)
+                if snap.claude_running && !app.claude_running || now >= app.hooks_at {
+                    app.hooks_at = now + 10 * 60 * 1000;
+                    std::thread::spawn(ensure_hooks);
                 }
                 app.claude_running = snap.claude_running;
                 app.refresh_theme(); // "Automatic" switches on 15 December and 16 January

@@ -99,31 +99,67 @@ pub fn helper_path() -> Option<PathBuf> {
     helper.is_file().then_some(helper)
 }
 
-/// An installed copy (in an Applications folder), not a development build: only those merge
-/// their hooks by themselves (PROTOCOL §1).
-pub fn installed_copy() -> bool {
+/// The app runs from a quarantined copy macOS moved to a random folder (App Translocation: opened
+/// straight from a download). Its path changes on every start, so hooks must not point there.
+pub fn translocated() -> bool {
+    std::env::current_exe().is_ok_and(|e| e.to_string_lossy().contains("/AppTranslocation/"))
+}
+
+/// A development build: the bundle next to the Cargo workspace (`macos/build/Clawdy.app`) or a
+/// `target` folder. It never updates itself.
+pub fn dev_build() -> bool {
     std::env::current_exe().is_ok_and(|exe| {
-        let p = exe.to_string_lossy();
-        p.starts_with("/Applications/") || p.contains("/Applications/Clawdy.app/")
+        exe.to_string_lossy().contains("/target/")
+            || exe
+                .ancestors()
+                .find(|a| a.extension().is_some_and(|e| e == "app"))
+                .and_then(|app| app.parent()?.parent())
+                .is_some_and(|ws| ws.join("Cargo.toml").is_file())
     })
 }
 
-/// Installed copies: add our hooks when `settings.json` has none (PROTOCOL §1). File work: call
-/// it off the main thread.
+/// A copy users run, wherever it is (`/Applications`, `~/Applications`, another folder), not
+/// a development build: those update themselves (PROTOCOL §7).
+pub fn installed_copy() -> bool {
+    !dev_build() && !translocated()
+}
+
+/// `CLAUDE_CONFIG_DIR` (Claude's folder moved): from the app's environment, or the login
+/// session's (`launchctl getenv`: apps started from the Dock do not get the shell's variables).
+fn config_dir() -> Option<PathBuf> {
+    let var = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .or_else(|| {
+            let out = std::process::Command::new("/bin/launchctl")
+                .args(["getenv", "CLAUDE_CONFIG_DIR"])
+                .output()
+                .ok()?;
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+            (!s.is_empty()).then(|| PathBuf::from(s))
+        })?;
+    // `~` as people write it
+    match var.strip_prefix("~") {
+        Ok(rest) => std::env::var_os("HOME").map(|h| PathBuf::from(h).join(rest)),
+        Err(_) => Some(var),
+    }
+}
+
+/// Keeps our hooks in every Claude settings file (PROTOCOL §1): `~/.claude` and a moved Claude
+/// folder; points them here when the app was moved. Not from a development build (its hooks are
+/// set by hand) or a translocated copy. File work: call it off the main thread.
 pub fn ensure() {
-    if !installed_copy() {
+    if dev_build() || translocated() {
         return;
     }
-    let (Some(settings), Some(helper)) = (hooks_install::default_settings_path(), helper_path())
-    else {
+    let Some(helper) = helper_path() else {
         return;
     };
-    let text = std::fs::read_to_string(&settings).unwrap_or_default();
-    if text.contains(hooks_install::MARKER) {
-        return;
+    for settings in hooks_install::settings_paths(config_dir().as_deref()) {
+        if settings.parent().is_some_and(Path::is_dir) {
+            let r = hooks_install::ensure_file(&settings, &helper);
+            log(&format!("hooks: {} -> {r:?}", settings.display()));
+        }
     }
-    let r = hooks_install::apply_to_file(&settings, Some(&hooks_install::hook_command(&helper)));
-    log(&format!("hooks: {} -> {r:?}", settings.display()));
 }
 
 /// `--install-hooks` / `--uninstall-hooks [--settings <path>]` (development, and the uninstaller

@@ -54,6 +54,7 @@
   "settings.side.notch_left": "Ліворуч від чубчика",
   "settings.side.notch_right": "Праворуч від чубчика",
   "menu.accessibility": "Дозволити Accessibility…",
+  "menu.move_to_applications": "Перемісти Clawdy у «Програми», щоб стежити за Claude…",
   "settings.why.unavailable": "зараз недоступно",
   "settings.why.no_room": "немає місця для всіх анімацій",
   "settings.why.ears": "немає місця біля чубчика"

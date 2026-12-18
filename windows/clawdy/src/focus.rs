@@ -169,7 +169,7 @@ fn activate_claude_desktop() -> bool {
         let path = image_path(window_pid(h))
             .unwrap_or_default()
             .to_ascii_lowercase();
-        path.contains("\\windowsapps\\claude_") && path.ends_with("\\claude.exe")
+        clawdy_core::procs::is_claude_desktop_exe(&path) && path.ends_with("\\claude.exe")
     });
     window.is_some_and(|h| {
         bring_to_front(h);
@@ -185,10 +185,7 @@ fn activate_vscode(cwd: Option<&str>) -> bool {
     let windows: Vec<HWND> = top_level_windows()
         .into_iter()
         .filter(|&h| {
-            image_path(window_pid(h))
-                .unwrap_or_default()
-                .to_ascii_lowercase()
-                .ends_with("\\code.exe")
+            clawdy_core::procs::is_vscode_like_exe(&image_path(window_pid(h)).unwrap_or_default())
         })
         .collect();
     let chosen = windows

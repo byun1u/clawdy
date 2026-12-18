@@ -41,6 +41,8 @@ pub enum Action {
     Language(Language),
     Autostart,
     Accessibility,
+    /// Opened straight from a download: show Applications (docs/macos.md §1.2).
+    MoveToApplications,
     /// Check for updates, or install the one found.
     Update,
     Quit,

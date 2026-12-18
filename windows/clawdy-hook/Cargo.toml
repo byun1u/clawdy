@@ -7,6 +7,7 @@ description = "Claude Code hook helper for Clawdy: forwards one event line to th
 build = "build.rs"
 
 [dependencies]
+clawdy-core = { path = "../../core" }
 serde_json = "1"
 windows-sys = { version = "0.101", features = [
   "Win32_Foundation",

@@ -45,13 +45,19 @@ impl Event {
     }
 }
 
-/// A transcript path the app may read (PROTOCOL §2): a `.jsonl` file in a `.claude/projects`
-/// folder, with no `..`, so whatever writes to the pipe cannot make the app read other files.
+/// A transcript path the app may read (PROTOCOL §2): a `.jsonl` file in a project folder of a
+/// Claude `projects` folder (`…/projects/<project>/<session>.jsonl`, wherever Claude's folder is:
+/// `~/.claude` or `CLAUDE_CONFIG_DIR`), absolute, with no `..`, so whatever writes to the pipe
+/// cannot make the app read other files.
 pub fn transcript_allowed(path: &str) -> bool {
     let p = path.replace('\\', "/");
-    p.ends_with(".jsonl")
-        && p.contains("/.claude/projects/")
-        && !p.split('/').any(|part| part == "..")
+    let parts: Vec<&str> = p.split('/').collect();
+    let absolute = p.starts_with('/') || p.get(1..3) == Some(":/");
+    absolute
+        && p.ends_with(".jsonl")
+        && parts.len() >= 3
+        && parts[parts.len() - 3] == "projects"
+        && !parts.contains(&"..")
 }
 
 /// The marker Claude Code writes as a user entry when the user interrupts a turn.

@@ -6,9 +6,17 @@ Both platforms MUST follow this document; change it first, then the code.
 ## 1. Where the events come from
 
 Clawdy registers **Claude Code hooks** in the user's `~/.claude/settings.json`
-(on Windows `%USERPROFILE%\.claude\settings.json`). Claude Code runs these hooks in
-every host that uses it: the terminal CLI, the VS Code extension and the **Code** tab of
-Claude Desktop.
+(on Windows `%USERPROFILE%\.claude\settings.json`) and, when Claude's folder was moved, in
+`$CLAUDE_CONFIG_DIR/settings.json` (macOS reads the variable from the app's environment or
+`launchctl getenv`). Claude Code runs these hooks in every host that uses it: the terminal CLI,
+the VS Code extension (and editors built on it) and the **Code** tab of Claude Desktop.
+
+The app keeps them there by itself (`core::hooks_install::ensure_file`): at its start, when Claude
+starts and every 10 min. It adds them when there are none (Claude Code installed after Clawdy);
+it points them at its own helper when they point at a helper that no longer exists (the app was
+moved); it leaves the hooks of another copy whose helper exists (a development build). Never from
+a development build or a macOS translocated copy (opened straight from a download: the menu then
+asks to move Clawdy to Applications).
 
 Each hook runs the small helper binary `clawdy-hook` (Windows: `clawdy-hook.exe`,
 macOS: `Clawdy.app/Contents/MacOS/clawdy-hook`). It reads the hook's JSON on stdin and
@@ -84,7 +92,7 @@ One UTF-8 JSON object per line, terminated by `\n`. Unknown fields must be ignor
 |---|---|
 | `event`, `session_id`, `cwd`, `notification_type` | copied from the hook stdin JSON (`hook_event_name` → `event`) |
 | `host` | from the ancestor processes of the helper: Claude Desktop → `desktop-code`; VS Code → `vscode`; otherwise `cli` |
-| `claude_pid` | the nearest ancestor `claude` process: used to drop the session when the process dies and to find its terminal window |
+| `claude_pid` | the nearest ancestor Claude Code process (`core::procs`: the native installer's binary, npm's `bin/claude.exe` or its platform package's `claude`, Windows `claude.exe`, an old npm release under Node by its command line): used to drop the session when the process dies and to find its terminal window |
 | `term` | env vars that identify the terminal tab: Windows `WT_SESSION`; macOS `TERM_PROGRAM`, `TERM_SESSION_ID`, `ITERM_SESSION_ID`; any `TMUX_PANE`. macOS also `tty`: the controlling terminal of `claude_pid` (`/dev/ttys003`), which Terminal.app and iTerm2 can find a tab by |
 | `transcript` | `transcript_path` from the hook stdin JSON: to notice an interrupted turn (§1). The app reads it only under a `.claude/projects` folder (`.claude\projects` on Windows) and only a `.jsonl` file, so another process that writes to the pipe cannot make it read other files |
 | `ts` | Unix time, milliseconds |

@@ -10,6 +10,7 @@ use std::io::Read;
 use std::ptr::{null, null_mut};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use clawdy_core::procs::{is_claude_desktop_exe, is_vscode_like_exe};
 use serde_json::{Value, json};
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, GENERIC_WRITE, GetLastError, HANDLE,
@@ -198,7 +199,7 @@ fn ancestry() -> (Option<u32>, &'static str) {
         let name = name.to_ascii_lowercase();
         if name == "claude.exe" {
             let path = image_path(pid).unwrap_or_default().to_ascii_lowercase();
-            if path.contains("\\windowsapps\\claude_") {
+            if is_claude_desktop_exe(&path) {
                 host = "desktop-code"; // reached the Claude Desktop app
                 break;
             }
@@ -208,7 +209,7 @@ fn ancestry() -> (Option<u32>, &'static str) {
                     host = "desktop-code";
                 }
             }
-        } else if name == "code.exe" || name == "code - insiders.exe" {
+        } else if is_vscode_like_exe(&name) {
             if claude_pid.is_some() {
                 host = "vscode";
             }

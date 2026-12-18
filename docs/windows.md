@@ -89,6 +89,16 @@ yet. Before the next Windows release, on the PC:
       `tick`, `desktop_toasts.rs` sets the new field to `None`. Check on Windows: start a turn
       in a terminal, press Esc, the pet stops typing within ~2 s and goes idle (no reminders);
       the helper still takes < 20 ms.
+- [ ] **Universal setups** (2026-12-18, audit): hooks are kept by `ensure_hooks` at the start,
+      when Claude starts and every 10 min, in `~\.claude` and `$CLAUDE_CONFIG_DIR` too
+      (`core::hooks_install::ensure_file`: re-points hooks whose helper was moved); Claude
+      Desktop is also the per-user install (`AnthropicClaude\app-…`, toasts
+      `com.squirrel.AnthropicClaude.*`), not only the Store package; Cursor, Windsurf, VSCodium
+      and Insiders count as VS Code (helper host and focus). Check on Windows: a fresh install
+      with Claude Code installed later gets hooks within 10 min; a set `CLAUDE_CONFIG_DIR`
+      gets them too; a per-user Claude Desktop is found (toasts, focus, `desktop-code`).
+      Not covered: Claude Code from an old npm release under `node.exe` (its command line is
+      not read on Windows); Git Bash/mintty and other ConPTY hosts: does a click focus them?
 
 ## Architecture
 

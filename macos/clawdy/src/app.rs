@@ -76,6 +76,8 @@ use clawdy_core::i18n::Language;
 use objc2_app_kit::NSApplication;
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
 
+/// Make sure of the hooks this often (ms).
+const HOOKS_EVERY_MS: u64 = 10 * 60 * 1000;
 /// Look for an interrupted turn this often (ms, PROTOCOL §1).
 const INTERRUPT_CHECK_MS: u64 = 2_000;
 /// The Esc key's virtual key code.
@@ -364,6 +366,8 @@ struct App {
     interrupts: InterruptWatch,
     /// Claude Desktop's open chat is read (desktop.rs; once Accessibility is granted).
     desktop_watched: bool,
+    /// When to make sure of the hooks again (ms since start).
+    hooks_at: u64,
     interrupts_at: u64,
     brain: Brain,
     claude_running: bool,
@@ -404,6 +408,8 @@ pub fn run(mtm: MainThreadMarker, over: Overrides) -> bool {
         }
         Err(e) => log(&format!("no hook socket: {e:?}")), // the pet still runs, without states
     }
+    // hooks right away (Claude Code may be running already, or installed after Clawdy)
+    std::thread::spawn(hooks::ensure);
     procs::watch(move |snap| {
         let _ = tx.send(Msg::Procs(snap));
         poke();
@@ -432,6 +438,7 @@ pub fn run(mtm: MainThreadMarker, over: Overrides) -> bool {
         store: Store::default(),
         interrupts: InterruptWatch::default(),
         desktop_watched: false,
+        hooks_at: HOOKS_EVERY_MS,
         interrupts_at: 0,
         brain: Brain::default(),
         claude_running: false,
@@ -1027,6 +1034,14 @@ impl App {
             login == SMAppServiceStatus::Enabled,
             Action::Autostart,
         ));
+        // opened straight from a download: hooks need a fixed place
+        if hooks::translocated() {
+            items.push(Item::entry(
+                t.t("menu.move_to_applications"),
+                false,
+                Action::MoveToApplications,
+            ));
+        }
         if !ax::trusted() {
             items.push(Item::entry(
                 t.t("menu.accessibility"),
@@ -1104,6 +1119,12 @@ impl App {
             }
             Action::Accessibility => {
                 std::thread::spawn(ax::open_settings);
+            }
+            Action::MoveToApplications => {
+                // the copy's real folder is hidden by macOS: show Applications to drag it into
+                let _ = std::process::Command::new("/usr/bin/open")
+                    .arg("/Applications")
+                    .spawn();
             }
             Action::Update => match self.update.available.clone() {
                 Some(r) => self.install_update(r, true),
@@ -1410,6 +1431,11 @@ fn tick(a: &mut App, mtm: MainThreadMarker) -> u64 {
     if now - a.settings_read >= SETTINGS_MS {
         a.settings_read = now;
         a.watch_desktop(); // Accessibility may have been granted since
+        // hooks again now and then: Claude installed later, a moved Claude folder, a moved app
+        if now >= a.hooks_at {
+            a.hooks_at = now + HOOKS_EVERY_MS;
+            std::thread::spawn(hooks::ensure);
+        }
         let c = effective(settings::load(|| screens::screens(mtm)), &a.over);
         if (c.place, c.notch_side, c.dock_side)
             != (a.choice.place, a.choice.notch_side, a.choice.dock_side)

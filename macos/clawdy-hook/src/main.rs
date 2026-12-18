@@ -11,6 +11,7 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use clawdy_core::procs::{is_claude_code, is_claude_code_node};
 use serde_json::{Value, json};
 
 const MAX_STDIN: u64 = 1 << 20;
@@ -119,14 +120,18 @@ fn ancestry() -> (Option<u32>, &'static str) {
             break;
         };
         let p = path(pid);
-        if claude_pid.is_none() && is_claude_code(&p) {
+        if claude_pid.is_none()
+            && (is_claude_code(&p)
+                || p.rsplit('/').next() == Some("node")
+                    && proc_args(pid).is_some_and(|a| is_claude_code_node(&p, &a)))
+        {
             claude_pid = Some(pid as u32);
         }
-        if p.contains("/Claude.app/") {
+        if in_claude_desktop(&p) {
             host = "desktop-code";
             break;
         }
-        if p.contains("/Visual Studio Code") || p.contains("/Code Helper") {
+        if is_vscode_like(&p) {
             host = "vscode";
             break;
         }
@@ -135,10 +140,69 @@ fn ancestry() -> (Option<u32>, &'static str) {
     (claude_pid, host)
 }
 
-/// A Claude Code executable: `…/claude`, or the versioned binary the installer runs
-/// (`~/.local/share/claude/versions/2.1.352`, whose process name is its version).
-fn is_claude_code(path: &str) -> bool {
-    path.rsplit('/').next() == Some("claude") || path.contains("/claude/versions/")
+/// Inside Claude Desktop's app, whatever its folder is called (its executable is `Claude`).
+fn in_claude_desktop(p: &str) -> bool {
+    p.contains("/Claude.app/")
+        || p.split_once(".app/Contents/").is_some_and(|(app, _)| {
+            std::path::Path::new(&format!("{app}.app/Contents/MacOS/Claude")).is_file()
+        })
+}
+
+/// VS Code or an editor built on it (Insiders, Cursor, Windsurf, VSCodium): the same extension
+/// and terminal, so the same way to focus it.
+fn is_vscode_like(p: &str) -> bool {
+    const APPS: [&str; 6] = [
+        "/Visual Studio Code",
+        "/Code Helper",
+        "/Cursor.app/",
+        "/Windsurf.app/",
+        "/VSCodium.app/",
+        "/Code - Insiders",
+    ];
+    APPS.iter().any(|a| p.contains(a))
+}
+
+/// A process's command line (`KERN_PROCARGS2`: argc, the executable path, then the arguments),
+/// joined by spaces; readable for the user's own processes, no permission needed.
+fn proc_args(pid: i32) -> Option<String> {
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    let mut size: libc::size_t = 0;
+    let ok = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            std::ptr::null_mut(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if ok != 0 || size == 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; size];
+    let ok = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            buf.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if ok != 0 {
+        return None;
+    }
+    buf.truncate(size);
+    let text: Vec<String> = buf
+        .get(4..)?
+        .split(|b| *b == 0)
+        .filter(|s| !s.is_empty())
+        .take(16)
+        .map(|s| String::from_utf8_lossy(s).into_owned())
+        .collect();
+    Some(text.join(" "))
 }
 
 /// A process's parent. The short info is readable for any process (the full one is not for

@@ -56,6 +56,75 @@ pub fn default_settings_path() -> Option<PathBuf> {
     std::env::var_os(home).map(|home| Path::new(&home).join(".claude").join("settings.json"))
 }
 
+/// Every Claude Code settings file to keep our hooks in: `~/.claude/settings.json` and, when
+/// the user moved Claude's folder, `$CLAUDE_CONFIG_DIR/settings.json` (`config_dir`: the
+/// variable as the app could read it).
+pub fn settings_paths(config_dir: Option<&Path>) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = config_dir
+        .filter(|d| !d.as_os_str().is_empty())
+        .map(|d| d.join("settings.json"))
+        .into_iter()
+        .collect();
+    if let Some(d) = default_settings_path()
+        && !out.contains(&d)
+    {
+        out.push(d);
+    }
+    out
+}
+
+/// The helper paths in our hooks in `settings` (a moved app leaves old ones behind).
+fn our_helpers(settings: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    for groups in settings
+        .get("hooks")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|h| h.values())
+        .filter_map(Value::as_array)
+    {
+        for h in groups
+            .iter()
+            .filter_map(|g| g.get("hooks").and_then(Value::as_array))
+            .flatten()
+            .filter(|h| is_ours(h))
+        {
+            if let Some(c) = h.get("command").and_then(Value::as_str)
+                && !out.iter().any(|o| o == c)
+            {
+                out.push(c.to_owned());
+            }
+        }
+    }
+    out
+}
+
+/// A hook command (`hook_command`) back to the helper's path.
+fn command_path(command: &str) -> PathBuf {
+    PathBuf::from(
+        command
+            .trim()
+            .trim_matches('"')
+            .replace("\\$", "$")
+            .replace("\\`", "`"),
+    )
+}
+
+/// Keeps our hooks in one settings file pointing at `helper` (PROTOCOL §1): adds them when there
+/// are none; points them at `helper` when they point at a helper that no longer exists (the app
+/// was moved or deleted); leaves hooks of another copy whose helper still exists (a development
+/// build, a second install). Nothing when Claude's folder is missing. Returns whether it wrote.
+pub fn ensure_file(path: &Path, helper: &Path) -> Result<bool, InstallError> {
+    let command = hook_command(helper);
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let settings: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    let ours = our_helpers(&settings);
+    if ours.contains(&command) || ours.iter().any(|c| command_path(c).is_file()) {
+        return Ok(false);
+    }
+    apply_to_file(path, Some(&command))
+}
+
 /// The helper's path as the hook command: forward slashes, in double quotes, with `$` and the
 /// backtick escaped (Claude Code runs hooks through a POSIX shell on Windows too).
 pub fn hook_command(helper: &Path) -> String {
@@ -67,7 +136,7 @@ pub fn hook_command(helper: &Path) -> String {
     format!("\"{path}\"")
 }
 
-fn is_ours(hook: &Value) -> bool {
+pub(crate) fn is_ours(hook: &Value) -> bool {
     hook.get("command")
         .and_then(Value::as_str)
         .is_some_and(|c| c.contains(MARKER))
@@ -339,5 +408,43 @@ mod tests {
             hook_command(Path::new(r"C:\Users\a$b`c\clawdy-hook.exe")),
             r#""C:/Users/a\$b\`c/clawdy-hook.exe""#
         );
+    }
+
+    #[test]
+    fn ensure_adds_keeps_and_repoints_our_hooks() {
+        let dir = std::env::temp_dir().join(format!("clawdy-ensure-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = dir.join("settings.json");
+        // two installed copies: the current one and another one that still exists
+        let current = dir.join("current").join("clawdy-hook");
+        let other = dir.join("other").join("clawdy-hook");
+        for h in [&current, &other] {
+            std::fs::create_dir_all(h.parent().unwrap()).unwrap();
+            std::fs::write(h, "").unwrap();
+        }
+        // none yet: added
+        assert!(ensure_file(&settings, &current).unwrap());
+        assert!(!ensure_file(&settings, &current).unwrap());
+        // another copy that exists keeps its hooks
+        assert!(!ensure_file(&settings, &other).unwrap());
+        // the copy the hooks point at was moved away: they follow the one running now
+        std::fs::remove_file(&current).unwrap();
+        assert!(ensure_file(&settings, &other).unwrap());
+        let text = std::fs::read_to_string(&settings).unwrap();
+        assert!(text.contains(&*other.to_string_lossy()));
+        assert!(!text.contains(&*current.to_string_lossy()));
+        // Claude's folder missing: nothing
+        assert!(ensure_file(&dir.join("nope").join("settings.json"), &other).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_moved_claude_folder_is_one_more_settings_file() {
+        let custom = Path::new("/Users/me/cfg/claude");
+        let paths = settings_paths(Some(custom));
+        assert_eq!(paths[0], custom.join("settings.json"));
+        assert!(paths.len() <= 2);
+        assert_eq!(settings_paths(None).len(), 1);
     }
 }
