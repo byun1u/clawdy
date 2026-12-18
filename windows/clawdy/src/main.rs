@@ -35,7 +35,7 @@ use behavior::{Base, Brain, Reminder, World};
 use bubble::Bubble;
 use gfx::Dib;
 use i18n::I18n;
-use sessions::{Event, OneShot, SessionState, Store};
+use sessions::{Event, InterruptWatch, OneShot, SessionState, Store};
 use settings::{Language, PetTheme, Settings, Side};
 use taskbar::{Anchor, Edge, Layout, Rect, Span, wide};
 use windows_sys::Win32::Foundation::{
@@ -122,6 +122,9 @@ struct App {
     pet: Option<Pet>,
     layout: Option<Layout>,
     store: Store,
+    /// Notices a turn the user interrupted (no hook runs then, PROTOCOL §1).
+    interrupts: InterruptWatch,
+    interrupts_at: u64,
     claude_running: bool,
     i18n: Rc<I18n>,
     bubble: Option<Bubble>,
@@ -264,6 +267,8 @@ fn main() {
             pet: None,
             layout: None,
             store: Store::default(),
+            interrupts: InterruptWatch::default(),
+            interrupts_at: 0,
             claude_running: procs::snapshot().claude_running,
             i18n: Rc::new(I18n::load(settings.language, system_is_ukrainian)),
             bubble: Bubble::new(),
@@ -1138,6 +1143,11 @@ impl App {
             return;
         }
         let now = now_ms();
+        // a turn the user interrupted: no hook says so, its transcript does (every 2 s)
+        if now >= self.interrupts_at {
+            self.interrupts_at = now + 2_000;
+            self.interrupts.check(&mut self.store);
+        }
         let world = World {
             now,
             claude_running: self.claude_running,

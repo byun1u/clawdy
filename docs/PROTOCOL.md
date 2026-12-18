@@ -30,6 +30,13 @@ forwards one event line to the running Clawdy app.
 
 `idle_prompt` notifications are ignored: they repeat `Stop` about 60 s later.
 
+**Interrupted turns.** When the user interrupts Claude (Esc, or rejecting a tool call), no hook runs:
+not `Stop`, not `idle_prompt` (checked 2026-12-18, Claude Code 2.1). Claude Code then writes a user
+entry `[Request interrupted by user…]` to the session's transcript at once. So while a session is
+`working`, the app looks at its transcript (§2 `transcript`) every 2 s: only when the file changed, it
+reads the last 16 KB; when the newest user entry that is not a tool result is that marker, the session
+→ `idle` (no reminders: the user stopped it). Nothing of the transcript is kept or logged.
+
 ### settings.json entry (written by the installer / first run)
 
 ```json
@@ -68,6 +75,7 @@ One UTF-8 JSON object per line, terminated by `\n`. Unknown fields must be ignor
   "host": "cli",
   "claude_pid": 12345,
   "term": { "wt_session": "…", "term_program": null, "term_session_id": null, "iterm_session_id": null, "tmux_pane": null, "tty": null },
+  "transcript": "C:\\Users\\me\\.claude\\projects\\D--Work-Projects-foo\\6f1c….jsonl",
   "ts": 1765843200000
 }
 ```
@@ -78,10 +86,11 @@ One UTF-8 JSON object per line, terminated by `\n`. Unknown fields must be ignor
 | `host` | from the ancestor processes of the helper: Claude Desktop → `desktop-code`; VS Code → `vscode`; otherwise `cli` |
 | `claude_pid` | the nearest ancestor `claude` process: used to drop the session when the process dies and to find its terminal window |
 | `term` | env vars that identify the terminal tab: Windows `WT_SESSION`; macOS `TERM_PROGRAM`, `TERM_SESSION_ID`, `ITERM_SESSION_ID`; any `TMUX_PANE`. macOS also `tty`: the controlling terminal of `claude_pid` (`/dev/ttys003`), which Terminal.app and iTerm2 can find a tab by |
+| `transcript` | `transcript_path` from the hook stdin JSON: to notice an interrupted turn (§1). The app reads it only under a `.claude/projects` folder (`.claude\projects` on Windows) and only a `.jsonl` file, so another process that writes to the pipe cannot make it read other files |
 | `ts` | Unix time, milliseconds |
 
-Never forward prompt text, tool input or tool output. Privacy: only the fields above (the
-transcript path and tool names are not sent: the app does not need them).
+Never forward prompt text, tool input or tool output. Privacy: only the fields above (tool names
+are not sent: the app does not need them). The transcript's text never leaves the app's memory.
 
 ## 3. Transport
 

@@ -19,6 +19,8 @@ pub struct Event {
     pub notification_type: Option<String>,
     pub host: String,
     pub claude_pid: Option<u32>,
+    /// The session's transcript file (PROTOCOL §2), to notice an interrupted turn.
+    pub transcript: Option<String>,
     pub ts: u64,
 }
 
@@ -36,10 +38,99 @@ impl Event {
                 .get("claude_pid")
                 .and_then(Value::as_u64)
                 .map(|p| p as u32),
+            transcript: s("transcript").filter(|t| transcript_allowed(t)),
             // a time from the future would make every real event after it look old
             ts: v.get("ts").and_then(Value::as_u64)?.min(future_limit()),
         })
     }
+}
+
+/// A transcript path the app may read (PROTOCOL §2): a `.jsonl` file in a `.claude/projects`
+/// folder, with no `..`, so whatever writes to the pipe cannot make the app read other files.
+pub fn transcript_allowed(path: &str) -> bool {
+    let p = path.replace('\\', "/");
+    p.ends_with(".jsonl")
+        && p.contains("/.claude/projects/")
+        && !p.split('/').any(|part| part == "..")
+}
+
+/// The marker Claude Code writes as a user entry when the user interrupts a turn.
+const INTERRUPTED: &str = "[Request interrupted by user";
+
+/// Whether the newest user entry in the end of a transcript (JSON lines; the first may be cut)
+/// is the interruption marker: the turn was stopped by the user and no hook said so
+/// (PROTOCOL §1). Tool results and meta entries are not the user's.
+pub fn interrupted(tail: &str) -> bool {
+    for line in tail.lines().rev() {
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if v.get("type").and_then(Value::as_str) != Some("user")
+            || v.get("isMeta").and_then(Value::as_bool) == Some(true)
+        {
+            continue;
+        }
+        let content = v.get("message").and_then(|m| m.get("content"));
+        let text = match content {
+            Some(Value::String(s)) => s.as_str(),
+            Some(Value::Array(items)) => {
+                if items
+                    .iter()
+                    .any(|i| i.get("type").and_then(Value::as_str) == Some("tool_result"))
+                {
+                    continue;
+                }
+                items
+                    .iter()
+                    .find_map(|i| i.get("text").and_then(Value::as_str))
+                    .unwrap_or("")
+            }
+            _ => continue,
+        };
+        return text.starts_with(INTERRUPTED);
+    }
+    false
+}
+
+/// How much of a transcript's end is read to find the newest user entry.
+const TRANSCRIPT_TAIL: u64 = 16 * 1024;
+
+/// Notices interrupted turns (PROTOCOL §1): call `check` every 2 s. A transcript is read only
+/// when it changed since the last look, and only its last 16 KB; nothing of it is kept.
+#[derive(Default)]
+pub struct InterruptWatch {
+    seen: HashMap<String, std::time::SystemTime>,
+}
+
+impl InterruptWatch {
+    pub fn check(&mut self, store: &mut Store) {
+        let working = store.working_transcripts();
+        self.seen
+            .retain(|id, _| working.iter().any(|(w, _)| w == id));
+        for (id, path) in working {
+            let Some(modified) = std::fs::metadata(&path).and_then(|m| m.modified()).ok() else {
+                continue;
+            };
+            if self.seen.insert(id.clone(), modified) == Some(modified) {
+                continue;
+            }
+            if read_tail(&path).is_some_and(|t| interrupted(&t)) {
+                store.interrupt(&id);
+            }
+        }
+    }
+}
+
+fn read_tail(path: &str) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(TRANSCRIPT_TAIL)))
+        .ok()?;
+    let mut buf = Vec::with_capacity(TRANSCRIPT_TAIL as usize);
+    f.take(TRANSCRIPT_TAIL).read_to_end(&mut buf).ok()?;
+    // the cut may fall inside a character: keep what decodes
+    Some(String::from_utf8_lossy(&buf).into_owned())
 }
 
 /// The latest event time accepted: now plus a little clock skew.
@@ -72,6 +163,8 @@ pub struct Session {
     /// Start of the current working stretch (for the "done" celebration).
     working_since: Option<u64>,
     last_ts: u64,
+    /// The transcript file, to notice an interrupted turn (PROTOCOL §1).
+    transcript: Option<String>,
 }
 
 impl Session {
@@ -191,6 +284,7 @@ impl Store {
                 compacting: false,
                 working_since: None,
                 last_ts: 0,
+                transcript: None,
             });
         if e.ts < s.last_ts {
             return None; // hooks run asynchronously: ignore a late, older event
@@ -201,6 +295,9 @@ impl Store {
         }
         if e.claude_pid.is_some() {
             s.pid = e.claude_pid;
+        }
+        if e.transcript.is_some() {
+            s.transcript.clone_from(&e.transcript);
         }
         s.host.clone_from(&e.host);
 
@@ -239,6 +336,29 @@ impl Store {
         }
         s.state = state;
         shot
+    }
+
+    /// Working sessions and their transcripts: the app looks for an interruption in them
+    /// (PROTOCOL §1).
+    pub fn working_transcripts(&self) -> Vec<(String, String)> {
+        self.sessions
+            .iter()
+            .filter(|(_, s)| s.state == SessionState::Working)
+            .filter_map(|(id, s)| Some((id.clone(), s.transcript.clone()?)))
+            .collect()
+    }
+
+    /// The user interrupted the session's turn: it is idle (no reminders, PROTOCOL §1).
+    pub fn interrupt(&mut self, session_id: &str) {
+        if let Some(s) = self
+            .sessions
+            .get_mut(session_id)
+            .filter(|s| s.state == SessionState::Working)
+        {
+            s.state = SessionState::Idle;
+            s.working_since = None;
+            s.compacting = false;
+        }
     }
 
     /// Drops every session from `host` (e.g. Claude Desktop chats once the user looked at them).
@@ -312,8 +432,100 @@ mod tests {
             notification_type: None,
             host: "cli".into(),
             claude_pid: Some(42),
+            transcript: None,
             ts,
         }
+    }
+
+    #[test]
+    fn transcript_paths_outside_claude_projects_are_refused() {
+        assert!(transcript_allowed(
+            "/Users/me/.claude/projects/-Users-me-foo/6f1c.jsonl"
+        ));
+        assert!(transcript_allowed(
+            r"C:\Users\me\.claude\projects\D--foo\6f1c.jsonl"
+        ));
+        assert!(!transcript_allowed("/Users/me/.ssh/id_rsa"));
+        assert!(!transcript_allowed(
+            "/Users/me/.claude/projects/../secrets.jsonl"
+        ));
+        assert!(!transcript_allowed(
+            "/Users/me/.claude/projects/x/notes.txt"
+        ));
+        let line = r#"{"v":1,"event":"UserPromptSubmit","session_id":"s","ts":1,"transcript":"/etc/passwd"}"#;
+        assert_eq!(Event::parse(line).unwrap().transcript, None);
+    }
+
+    #[test]
+    fn an_interrupted_turn_is_seen_in_the_transcript_end() {
+        let prompt = r#"{"type":"user","message":{"role":"user","content":"write an essay"}}"#;
+        let reply = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Sure"}]}}"#;
+        let tool = r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"The user doesn't want to proceed"}]}}"#;
+        let stop = r#"{"type":"user","message":{"content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}"#;
+        let meta = r#"{"type":"user","isMeta":true,"message":{"content":"<caveat>"}}"#;
+        let cut = r#"t":"half a line"}"#;
+        let t = |lines: &[&str]| lines.join("\n");
+        assert!(!interrupted(&t(&[cut, prompt, reply])));
+        assert!(!interrupted(&t(&[prompt, reply, tool])));
+        assert!(interrupted(&t(&[cut, prompt, reply, tool, stop])));
+        assert!(interrupted(&t(&[prompt, stop, meta, r#"{"type":"mode"}"#])));
+        let plain = r#"{"type":"user","message":{"content":"[Request interrupted by user]"}}"#;
+        assert!(interrupted(&t(&[prompt, plain])));
+        // a new prompt after the interruption: working again
+        assert!(!interrupted(&t(&[stop, prompt])));
+        assert!(!interrupted(""));
+    }
+
+    #[test]
+    fn the_watch_reads_a_changed_transcript_and_stops_the_turn() {
+        let dir = std::env::temp_dir().join(format!(
+            ".claude/projects/clawdy-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.jsonl");
+        let prompt = r#"{"type":"user","message":{"content":"go"}}"#;
+        std::fs::write(&path, format!("{prompt}\n")).unwrap();
+        let path_s = path.to_string_lossy().into_owned();
+        let mut st = Store::default();
+        let mut e = ev("UserPromptSubmit", "a", 10);
+        e.transcript = Some(path_s);
+        st.apply(&e);
+        let mut w = InterruptWatch::default();
+        w.check(&mut st);
+        assert_eq!(st.working_count(20), 1);
+        let stop = r#"{"type":"user","message":{"content":"[Request interrupted by user]"}}"#;
+        std::fs::write(&path, format!("{prompt}\n{stop}\n")).unwrap();
+        // a changed time stamp, even within the file system's resolution
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        w.check(&mut st);
+        assert_eq!(st.working_count(20), 0);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn an_interrupted_session_is_idle_not_waiting() {
+        let mut st = Store::default();
+        let mut e = ev("UserPromptSubmit", "a", 10);
+        e.transcript = Some("/u/.claude/projects/p/a.jsonl".into());
+        st.apply(&e);
+        assert_eq!(
+            st.working_transcripts(),
+            vec![("a".into(), "/u/.claude/projects/p/a.jsonl".into())]
+        );
+        st.interrupt("a");
+        assert_eq!(st.working_count(20), 0);
+        assert!(st.wait().is_none());
+        assert!(st.working_transcripts().is_empty());
+        // the next prompt works again
+        st.apply(&ev("UserPromptSubmit", "a", 30));
+        assert_eq!(st.working_count(40), 1);
     }
 
     #[test]

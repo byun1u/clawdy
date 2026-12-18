@@ -56,6 +56,8 @@ fn run() -> Option<()> {
         "session_id": hook.get("session_id").and_then(Value::as_str)?,
         "cwd": hook.get("cwd"),
         "notification_type": hook.get("notification_type"),
+        // the app reads it only to notice an interrupted turn (PROTOCOL §1)
+        "transcript": hook.get("transcript_path"),
         "host": host,
         "claude_pid": claude_pid,
         "term": { "wt_session": std::env::var("WT_SESSION").ok(), "tmux_pane": std::env::var("TMUX_PANE").ok() },

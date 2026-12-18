@@ -42,7 +42,7 @@ use objc2_foundation::{
 
 use clawdy_core::anim::Shot;
 use clawdy_core::behavior::{Base, Brain, Reminder, World};
-use clawdy_core::sessions::{Event, OneShot, Store};
+use clawdy_core::sessions::{Event, InterruptWatch, OneShot, Store};
 use dispatch2::DispatchQueue;
 use objc2_core_graphics::{CGEventSource, CGEventSourceStateID, CGEventType};
 
@@ -75,6 +75,8 @@ use clawdy_core::i18n::Language;
 use objc2_app_kit::NSApplication;
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
 
+/// Look for an interrupted turn this often (ms, PROTOCOL §1).
+const INTERRUPT_CHECK_MS: u64 = 2_000;
 /// The Esc key's virtual key code.
 const ESC_KEY: u16 = 53;
 /// Look for a full-screen app this often (ms), besides a Space or app switch.
@@ -355,6 +357,9 @@ struct App {
     tx: mpsc::Sender<Msg>,
     update: Updates,
     store: Store,
+    /// Notices a turn the user interrupted (no hook runs then, PROTOCOL §1).
+    interrupts: InterruptWatch,
+    interrupts_at: u64,
     brain: Brain,
     claude_running: bool,
     /// Last "activity" (Claude was started), Unix ms.
@@ -420,6 +425,8 @@ pub fn run(mtm: MainThreadMarker, over: Overrides) -> bool {
         tx: updates_tx,
         update: Updates::default(),
         store: Store::default(),
+        interrupts: InterruptWatch::default(),
+        interrupts_at: 0,
         brain: Brain::default(),
         claude_running: false,
         last_activity: unix_ms(),
@@ -760,6 +767,11 @@ impl App {
     /// The base state from the sessions (PROTOCOL §5.1) and the reminder to play (§5.3).
     fn decide(&mut self) -> Base {
         let now = unix_ms();
+        // a turn the user interrupted: no hook says so, its transcript does (every 2 s)
+        if now >= self.interrupts_at {
+            self.interrupts_at = now + INTERRUPT_CHECK_MS;
+            self.interrupts.check(&mut self.store);
+        }
         let world = World {
             now,
             claude_running: self.claude_running,

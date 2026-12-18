@@ -81,6 +81,14 @@ yet. Before the next Windows release, on the PC:
 - [ ] `core::anim::WIDEST` (widest clip, 112/84 cells) is new, with a test against the atlases.
       On the Mac a place is offered only when its zone fits it (the user's rule: no place without
       room for every animation); consider the same for the Windows taskbar zones.
+- [ ] **Interrupted turns** (2026-12-18, PROTOCOL §1/§2): no hook runs when the user interrupts
+      Claude (Esc, a rejected tool call), so the pet kept typing for up to 10 min. The helper now
+      sends `transcript` (`transcript_path`); `core::sessions::InterruptWatch` looks every 2 s
+      at the transcripts of working sessions (only when changed, the last 16 KB, only under
+      `.claude\projects`, `.jsonl`) and makes an interrupted one idle; `main.rs` calls it in
+      `tick`, `desktop_toasts.rs` sets the new field to `None`. Check on Windows: start a turn
+      in a terminal, press Esc, the pet stops typing within ~2 s and goes idle (no reminders);
+      the helper still takes < 20 ms.
 
 ## Architecture
 
