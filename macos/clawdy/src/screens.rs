@@ -414,6 +414,15 @@ pub fn apply_cover(w: &NSWindow, cover: Cover, show: bool) {
     }
 }
 
+/// Fades one of the pet's windows to `alpha` over `secs`.
+pub fn fade(w: &NSWindow, alpha: f64, secs: f64) {
+    let block = RcBlock::new(|ctx: NonNull<NSAnimationContext>| {
+        unsafe { ctx.as_ref() }.setDuration(secs);
+        w.animator().setAlphaValue(alpha);
+    });
+    NSAnimationContext::runAnimationGroup(&block);
+}
+
 /// Brings one of the pet's windows to the Space shown now (a desktop came to the front).
 pub fn follow(w: &NSWindow) {
     if w.isVisible() {

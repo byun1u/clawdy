@@ -406,7 +406,7 @@ The closest to Windows: the Dock is the taskbar, its icons are the taskbar icons
   in screen recordings: desktop 1 → 2 → Claude Desktop full screen → 2 → 1 (no frame over
   Claude, the pet slides in with desktop 2), a native full-screen enter and exit, and a
   call-like borderless full-screen mode after a click (no frame over it). An auto-hiding Dock:
-  not done yet.
+  step 5.
 
 ## 5. Architecture
 
@@ -577,8 +577,14 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
    - Checked on the M1: bottom Dock both sides, knock by a launched app and by magnification,
      tilesize 16/28/64 on the fly, left Dock above and below the icons (tilesize 16). The user's
      Dock settings were restored from a backup afterwards.
-   - Release, M1: 11 MB, CPU 0.12 % asleep. Not done: an auto-hiding Dock does not hide the
-     pet yet (§1.1).
+   - Release, M1: 11 MB, CPU 0.12 % asleep.
+   - Auto-hiding Dock (done 2026-12-18, needs AX): the Dock's list frame is past the display's
+     edge while hidden (M1, macOS 27.3: y 900 on a 900 pt display, 836 shown). The Dock
+     reader thread (the one for magnification) also runs while the mouse is near the edge and
+     until the Dock has slid out again; the pet fades in and out (0.2 s) when the Dock is half
+     way, so it goes with the slide (recorded: in within 0.13 s, out 0.1 s after the Dock). No
+     clicks and no bubble while hidden (the bubble's text waits). Without AX the pet stays.
+     Checked with the user's Dock set to hide and restored from a backup afterwards.
 6. ✅ Places (`app.rs`, `settings.rs`): the controller hosts the pet in one place and moves it.
    - Settings in `UserDefaults` (`io.github.byun1u.clawdy`): `place` = notch / topbar / dock,
      `notchSide`, `dockSide` = left / right. The first run saves the default for this Mac

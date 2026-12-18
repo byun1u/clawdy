@@ -52,6 +52,8 @@ const LEVEL: isize = 21;
 const RELAYOUT_MS: u64 = 30_000;
 /// After an app launched or quit, read every 0.5 s for this long (ms).
 const BUSY_MS: u64 = 6_000;
+/// An auto-hidden Dock slides in and out in about this long: the pet fades with it (s).
+const DOCK_FADE_S: f64 = 0.2;
 /// While the mouse magnifies the Dock: read its frame this often.
 const HOVER_EVERY: Duration = Duration::from_millis(40);
 
@@ -76,6 +78,10 @@ struct Hover {
     /// The main display's height (bits of an f64): CoreGraphics counts y down from its top.
     /// Set by every Dock place that starts (the display may have changed since the last one).
     primary_h: Arc<AtomicU64>,
+    /// The Dock hides automatically: read whether it is on screen until it has hidden again.
+    autohide: Arc<AtomicBool>,
+    /// The Dock is on screen (an auto-hidden one slid in): its list frame is inside the display.
+    shown: Arc<AtomicBool>,
 }
 
 impl Hover {
@@ -106,7 +112,10 @@ impl Hover {
             .name("clawdy-dock-hover".into())
             .spawn(move || {
                 loop {
-                    if !me.on.load(Ordering::Relaxed) {
+                    // an auto-hidden Dock that slid in: read until it has slid out again
+                    let sliding =
+                        me.autohide.load(Ordering::Relaxed) && me.shown.load(Ordering::Relaxed);
+                    if !me.on.load(Ordering::Relaxed) && !sliding {
                         if let Ok(mut e) = me.extent.lock() {
                             *e = None;
                         }
@@ -119,22 +128,24 @@ impl Hover {
                         thread::park();
                         continue;
                     }
-                    let vertical = me
-                        .area
-                        .lock()
-                        .ok()
-                        .and_then(|a| *a)
-                        .is_some_and(|a| a.0 != DockEdge::Bottom);
+                    let area = me.area.lock().ok().and_then(|a| *a);
+                    let vertical = area.is_some_and(|a| a.0 != DockEdge::Bottom);
                     let primary_h = me.primary_h();
-                    let ext = menubar::dock_pid()
-                        .and_then(ax::dock_frame)
-                        .map(|(x, y, w, h)| {
-                            if vertical {
-                                (primary_h - y - h, primary_h - y)
-                            } else {
-                                (x, x + w)
-                            }
-                        });
+                    let frame = menubar::dock_pid().and_then(ax::dock_frame);
+                    if let (Some(f), Some((edge, _, d))) = (frame, area) {
+                        me.shown
+                            .store(on_screen(f, edge, d, primary_h), Ordering::Relaxed);
+                    }
+                    let ext =
+                        frame
+                            .filter(|_| me.on.load(Ordering::Relaxed))
+                            .map(|(x, y, w, h)| {
+                                if vertical {
+                                    (primary_h - y - h, primary_h - y)
+                                } else {
+                                    (x, x + w)
+                                }
+                            });
                     if let Ok(mut e) = me.extent.lock() {
                         *e = ext;
                     }
@@ -214,6 +225,19 @@ impl Hover {
     }
 }
 
+/// Whether the Dock's list frame (AX: x, y from the main display's top, w, h) is at least half
+/// on the display: an auto-hidden Dock slides it just past the display's edge (M1, macOS 27.3:
+/// y 900 hidden, 836 shown on a 900 pt display). Half way, so the pet fades in and out with the
+/// Dock's slide, not after it.
+fn on_screen(f: (f64, f64, f64, f64), edge: DockEdge, d: Rect, primary_h: f64) -> bool {
+    let (x, y, w, h) = f;
+    match edge {
+        DockEdge::Bottom => y + h / 2.0 < primary_h - d.y,
+        DockEdge::Left => x + w / 2.0 > d.x,
+        DockEdge::Right => x + w / 2.0 < d.max_x(),
+    }
+}
+
 /// The event tap, to switch it back on when the system turned it off (a slow callback).
 static TAP: AtomicUsize = AtomicUsize::new(0);
 /// The tap runs only while a Dock place is on (it wakes its thread on every mouse move).
@@ -251,6 +275,8 @@ pub struct DockPet {
     /// Not over a full-screen app (the second pet's panel is ordered in only then: ordering in
     /// brings a window to the Space shown).
     shown: bool,
+    /// The pet is shown with an auto-hidden Dock as last applied (None: apply again).
+    with_dock: Option<bool>,
     panel: Retained<NSPanel>,
     pet: PetLayer,
     guest: Option<Guests>,
@@ -296,6 +322,14 @@ pub fn start(mtm: MainThreadMarker, new_year: bool, side: Side) -> Option<DockPe
         if let Ok(mut g) = h.rest.lock() {
             // once, on the main thread (under 1 ms): the first layout needs it
             *g = menubar::dock_pid().and_then(ax::dock_rest);
+        }
+        // an auto-hidden Dock: on screen now? (the reader follows it from here)
+        if let (Some((_, y, _, lh)), Some(s)) = (
+            menubar::dock_pid().and_then(ax::dock_frame),
+            screens::screens(mtm).first(),
+        ) {
+            h.shown
+                .store(y + lh / 2.0 < primary_h - s.frame.y, Ordering::Relaxed);
         }
         h
     } else {
@@ -354,6 +388,7 @@ pub fn start(mtm: MainThreadMarker, new_year: bool, side: Side) -> Option<DockPe
         busy_until: 0,
         magnified: false,
         shown: true,
+        with_dock: None,
     };
     d.set_hover_area();
     d.player.x = d.bounds().home;
@@ -536,16 +571,23 @@ impl DockPet {
     fn set_hover_area(&self) {
         let l = &self.layout;
         let area = match l.place {
-            Placed::Dock { edge, .. } => self
-                .readings
-                .screens
-                .get(l.screen)
-                .map(|s| (edge, self.readings.dock.hover_depth(self.strip), s.frame)),
+            Placed::Dock { edge, .. } => self.readings.screens.get(l.screen).map(|s| {
+                // an auto-hidden Dock has no strip in the visible frame: its thickness
+                let thick = if l.vertical { l.zone.w } else { l.zone.h };
+                (
+                    edge,
+                    self.readings.dock.hover_depth(self.strip.max(thick)),
+                    s.frame,
+                )
+            }),
             _ => None,
         };
         if let Ok(mut a) = self.hover.area.lock() {
             *a = area;
         }
+        self.hover
+            .autohide
+            .store(self.readings.dock.autohide, Ordering::Relaxed);
     }
 
     /// The zone along the Dock in pixels, increasing away from the start: x, or y downwards.
@@ -742,6 +784,11 @@ impl DockPet {
             .collect()
     }
 
+    /// The pet is on screen (not hidden with an auto-hidden Dock): clicks reach it.
+    pub fn visible(&self) -> bool {
+        self.with_dock != Some(false)
+    }
+
     /// The pet on screen for clicks: its own frame.
     pub fn pet_rect(&self) -> NSRect {
         let l = &self.layout;
@@ -798,6 +845,7 @@ impl DockPet {
     /// A full-screen app (`screens::Cover`); the second pet comes back with its next frame.
     pub fn set_cover(&mut self, cover: Cover) {
         self.shown = cover == Cover::Shown;
+        self.with_dock = None; // shown with the Dock or not: again at the next frame
         screens::apply_cover(&self.panel, cover, true);
         if let Some(g) = &self.guest {
             screens::apply_cover(&g.panel, cover, false);
@@ -866,6 +914,17 @@ fn tick(d: &mut DockPet, mtm: MainThreadMarker, now: u64, base: Base) -> u64 {
         d.magnified = hovering;
         d.relayout(mtm, now, false);
     }
+    // an auto-hidden Dock (read with AX): the pet shows only while the Dock is on screen, and
+    // fades with it (§1.1); without AX it stays
+    let with_dock =
+        d.bar.is_none() || !d.readings.dock.autohide || d.hover.shown.load(Ordering::Relaxed);
+    if d.with_dock != Some(with_dock) {
+        d.with_dock = Some(with_dock);
+        screens::fade(&d.panel, if with_dock { 1.0 } else { 0.0 }, DOCK_FADE_S);
+        if !with_dock && let Some(g) = &d.guest {
+            g.panel.orderOut(None);
+        }
+    }
     let b = d.bounds();
     d.player.x = d.player.x.clamp(b.min_x, b.max_x);
     d.player.tick(now, base, &d.atlas, &b);
@@ -875,6 +934,7 @@ fn tick(d: &mut DockPet, mtm: MainThreadMarker, now: u64, base: Base) -> u64 {
         if g.layer
             .render(&d.atlas, d.player.guest, !d.player.mirror_all)
             && d.shown
+            && with_dock
         {
             g.panel.orderFrontRegardless();
         } else {
@@ -883,7 +943,8 @@ fn tick(d: &mut DockPet, mtm: MainThreadMarker, now: u64, base: Base) -> u64 {
     }
     let snow_ms = d.snow.as_mut().map_or(u64::MAX, |s| s.step(now));
     let due = d.player.next_due(&d.atlas).min(now.saturating_add(snow_ms));
-    let cap = if hovering {
+    let sliding = d.readings.dock.autohide && d.hover.shown.load(Ordering::Relaxed);
+    let cap = if hovering || sliding {
         HOVER_EVERY.as_millis() as u64
     } else if now < d.busy_until {
         500

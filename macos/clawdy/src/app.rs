@@ -1162,7 +1162,8 @@ impl App {
         }
         let rect = match &self.host {
             Host::TopBar(t) => t.pet_rect(),
-            Host::Dock(d) => Some(d.pet_rect()),
+            // hidden with an auto-hidden Dock: no clicks there
+            Host::Dock(d) => Some(d.pet_rect()).filter(|_| d.visible()),
         };
         match rect {
             Some(r) => {
@@ -1201,7 +1202,10 @@ impl App {
         match &self.bubble_text {
             // hidden while the list or the menu is open, the text kept (as on Windows)
             Some((_, until))
-                if unix_ms() < *until && (self.list.is_open() || self.menu.is_open()) =>
+                if unix_ms() < *until
+                    && (self.list.is_open()
+                        || self.menu.is_open()
+                        || matches!(&self.host, Host::Dock(d) if !d.visible())) =>
             {
                 self.bubble.hide();
             }
