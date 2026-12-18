@@ -1,4 +1,4 @@
-//! The controller (docs/macos.md §1, step 6): which place the pet lives in now, and the one
+//! The controller (docs/macos.md §1): which place the pet lives in now, and the one
 //! timer that drives it.
 //!
 //! - The user's place and sides come from `settings` (the first run saves the default for this
@@ -9,9 +9,12 @@
 //! - Checked again when the settings change (read every 5 s: a few keys), when displays or
 //!   their scaling change (`NSApplicationDidChangeScreenParametersNotification`, which also
 //!   restarts the place for the new geometry), when an app launches or quits (the Dock's room),
-//!   and every 30 s.
+//!   and every 30 s. A light/dark switch or a new wallpaper (the top bar's look) restarts it too;
+//!   a restart keeps the same pet (`Player::moved`).
 //! - The notch place comes with step 7 (on the M4); until then a chosen notch uses the top bar.
-//! - States (step 8): hook events from the socket (`hooks.rs`) and the process watcher
+//! - A locked screen pauses everything (`com.apple.screenIsLocked`), as on Windows.
+//! - Updates (PROTOCOL §7, `update.rs`): checked at start and every 24 h, and from the menu.
+//! - States: hook events from the socket (`hooks.rs`) and the process watcher
 //!   (`procs.rs`) feed `core::sessions::Store`; `core::behavior::Brain` turns that into the base
 //!   state and reminders (PROTOCOL §5). Both arrive on background threads and wake the main
 //!   thread through the main dispatch queue at once. `--demo` (or `--state <name>`) plays the
@@ -74,8 +77,8 @@ use objc2_service_management::{SMAppService, SMAppServiceStatus};
 
 /// Check the place again at least this often (ms).
 const CHECK_MS: u64 = 30_000;
-/// Read the settings this often (ms): for `defaults write` from a terminal; the app's own menu
-/// (step 11) will apply its changes at once.
+/// Read the settings this often (ms): for `defaults write` from a terminal (the app's own menu
+/// applies its changes at once).
 const SETTINGS_MS: u64 = 5_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -206,9 +209,10 @@ fn on_click(e: &NSEvent, ours: bool) {
     let p = NSEvent::mouseLocation();
     if let Some(w) = window.as_deref() {
         if a.menu.owns(w) {
-            let action = a.menu.clicked(p);
-            a.menu.close();
-            if let Some(action) = action {
+            // like a macOS menu: a row with an action runs it and closes the menu; a click on a
+            // group row, a separator or a disabled row keeps it open
+            if let Some(action) = a.menu.clicked(p) {
+                a.menu.close();
                 a.act(mtm, action);
             }
             return;
@@ -876,6 +880,10 @@ impl App {
                 "update {}: not installing a development build",
                 release.version
             ));
+            if manual {
+                let text = self.i18n.t("bubble.update.failed");
+                self.say(text);
+            }
             return;
         }
         self.update.busy = true;
@@ -1053,7 +1061,12 @@ impl App {
 /// Ticks, then schedules the next tick. A wake-up from an event starts a new timer chain and
 /// the older timer does nothing when it fires.
 fn wake(app: Rc<RefCell<App>>, mtm: MainThreadMarker) {
-    let delay_ms = tick(&mut app.borrow_mut(), mtm);
+    // a nested run loop (a system call inside a tick) may run a queued wake-up while the app is
+    // borrowed: then just try again in a moment instead of panicking
+    let delay_ms = match app.try_borrow_mut() {
+        Ok(mut a) => tick(&mut a, mtm),
+        Err(_) => 10,
+    };
     let generation = GEN.with(|g| {
         g.set(g.get() + 1);
         g.get()

@@ -270,7 +270,12 @@ impl Menu {
             return c.clicked(p);
         }
         match self.items.get(self.item_at(p)?)? {
-            Item::Entry { action, .. } => *action,
+            // a disabled row or a group row (it only opens its submenu) does nothing
+            Item::Entry {
+                action,
+                enabled: true,
+                ..
+            } => *action,
             _ => None,
         }
     }

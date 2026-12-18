@@ -1,6 +1,6 @@
 //! Clawdy for macOS: a pixel pet beside the notch, in the menu bar or beside the Dock that shows
-//! Claude's state (docs/macos.md). Step 8: the pet in its place, in the states of the user's Claude Code sessions (hooks)
-//! (real states come with the hooks, step 8).
+//! Claude's state (docs/macos.md): the states of the user's Claude Code sessions come from the
+//! hooks (`clawdy-hook` → socket).
 //!
 //! Run: `Clawdy [--place topbar|dock|notch] [--side left|right] [--state <name>] [--new-year]`
 //!      (the place and side come from the settings; the flags override them, unsaved;

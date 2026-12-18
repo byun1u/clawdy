@@ -74,6 +74,7 @@ jobs:
           rm "$RUNNER_TEMP/cert.p12"
           security set-key-partition-list -S apple-tool:,apple: -s -k "$kc_password" "$keychain"
           security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          security default-keychain -s "$keychain" # notarytool looks for its profile there
           echo "CLAWDY_SIGN_ID=$SIGN_ID" >> "$GITHUB_ENV"
           if [ -n "$APPLE_ID" ]; then
             xcrun notarytool store-credentials clawdy --apple-id "$APPLE_ID" \

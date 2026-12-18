@@ -62,6 +62,8 @@ enum Host {
 }
 
 pub struct TopBar {
+    /// When the next once-a-second check is due (the bar's look, Accessibility).
+    slow_at: u64,
     host: Host,
     pet: PetLayer,
     atlas: Atlas,
@@ -136,6 +138,7 @@ pub fn start(mtm: MainThreadMarker, new_year: bool) -> TopBar {
     };
 
     let mut top = TopBar {
+        slow_at: 0,
         host,
         pet,
         atlas,
@@ -233,7 +236,7 @@ fn make_panel(mtm: MainThreadMarker, left: f64, right: f64, y: f64, h: f64) -> R
     panel.setOpaque(false);
     panel.setBackgroundColor(Some(&NSColor::clearColor()));
     panel.setHasShadow(false);
-    // clicks reach the app menus under it (clicks on the pet itself come with the list, step 10)
+    // clicks reach the app menus under it (the pet's own clicks: the hit panel, app.rs)
     panel.setIgnoresMouseEvents(true);
     panel.setLevel(PANEL_LEVEL);
     // all Spaces, but not over fullscreen apps: no .fullScreenAuxiliary (§1.1)
@@ -556,7 +559,6 @@ impl TopBar {
         self.player.request(shot);
     }
 
-    /// Takes the pet out of the menu bar (the controller moves it elsewhere).
     /// The controller moves the pet to another place: this one's player goes along.
     pub fn take_player(&mut self) -> Player {
         std::mem::replace(&mut self.player, Player::new(false))
@@ -585,9 +587,15 @@ impl TopBar {
 }
 
 fn tick(t: &mut TopBar, mtm: MainThreadMarker, now: u64, base: Base) -> u64 {
-    t.follow_look(mtm);
+    // the bar's look and the Accessibility permission: at most once a second (each costs a
+    // system call; ticks come up to every frame)
+    let slow = now >= t.slow_at;
+    if slow {
+        t.slow_at = now + 1_000;
+        t.follow_look(mtm);
+    }
     // Accessibility granted later (the system prompt): start reading the bar
-    if t.bar.is_none() && t.strip_h > 0.0 && ax::trusted() {
+    if slow && t.bar.is_none() && t.strip_h > 0.0 && ax::trusted() {
         let bar = Bar::start();
         t.watch = bar.watch();
         t.bar = Some(bar);

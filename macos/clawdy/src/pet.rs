@@ -18,8 +18,7 @@ use objc2_quartz_core::{CALayer, CATransaction, kCAFilterNearest};
 use clawdy_core::anim::{Atlas, Player};
 use clawdy_core::scenes::Guest;
 
-/// One frame image: clip, frame, mirrored.
-/// clip, frame, mirrored, and the second pet's pose when its contact shadow is drawn
+/// One frame image: clip, frame, mirrored, and the second pet's pose when its contact shadow is drawn
 type ImageKey = (&'static str, usize, bool, Option<(&'static str, usize)>);
 /// Frame images kept (the default atlas has fewer; a 112-cell scene frame is 17 KB).
 const CACHE_MAX: usize = 128;
@@ -63,7 +62,7 @@ impl PetLayer {
 
     /// Shows the player's frame at its position when either changed; returns true when it did.
     pub fn render(&mut self, atlas: &Atlas, p: &Player) -> bool {
-        // The second pet of the vertical scenes (`p.guest`) gets its own window per place (step 9).
+        // The second pet of the vertical scenes (`p.guest`) has its own layer (`GuestLayer`).
         let shadow = p.guest.filter(|_| p.shadow).map(|g| (g.clip, g.frame));
         let key = (p.clip, p.frame, p.mirrored(), shadow);
         let pos = p.draw_pos(atlas);
@@ -119,7 +118,6 @@ impl PetLayer {
     }
 
     /// Forget the frame images (the atlas changed: theme, light bar, size).
-    #[allow(dead_code)]
     pub fn invalidate(&mut self) {
         self.cache.clear();
         self.last = None;
@@ -330,26 +328,32 @@ impl StepSnow {
     /// White flakes on a dark bar, blue-grey 2×2 on a light one.
     pub fn recolor(&mut self, light: bool) {
         self.light = light;
-        let (colors, size): (&[u32], f64) = if light {
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        for i in 0..self.flakes.len() {
+            self.paint(i);
+        }
+        CATransaction::commit();
+    }
+
+    /// One flake's colour and size (inside a transaction).
+    fn paint(&self, i: usize) {
+        let (colors, size): (&[u32], f64) = if self.light {
             (&[0x6F87A8, 0x4F6A8F], 2.0)
         } else {
             (&[0xF2F2F2], 1.0)
         };
-        CATransaction::begin();
-        CATransaction::setDisableActions(true);
-        for (_, _, v, l) in &self.flakes {
-            // as on Windows: the faster flakes are the nearer, darker ones
-            let c = colors[usize::from(*v >= 5.0) % colors.len()];
-            let f = |b: u32| ((c >> b) & 0xFF) as f64 / 255.0;
-            let color =
-                objc2_app_kit::NSColor::colorWithSRGBRed_green_blue_alpha(f(16), f(8), f(0), 1.0);
-            l.setBackgroundColor(Some(&color.CGColor()));
-            l.setBounds(CGRect::new(
-                CGPoint::new(0.0, 0.0),
-                CGSize::new(size * self.cell, size * self.cell),
-            ));
-        }
-        CATransaction::commit();
+        let (_, _, v, l) = &self.flakes[i];
+        // as on Windows: the faster flakes are the nearer, darker ones
+        let c = colors[usize::from(*v >= 5.0) % colors.len()];
+        let f = |b: u32| ((c >> b) & 0xFF) as f64 / 255.0;
+        let color =
+            objc2_app_kit::NSColor::colorWithSRGBRed_green_blue_alpha(f(16), f(8), f(0), 1.0);
+        l.setBackgroundColor(Some(&color.CGColor()));
+        l.setBounds(CGRect::new(
+            CGPoint::new(0.0, 0.0),
+            CGSize::new(size * self.cell, size * self.cell),
+        ));
     }
 
     fn rnd(&mut self) -> f64 {
@@ -390,7 +394,7 @@ impl StepSnow {
         self.at = now;
         let (w, h, cell) = (self.w, self.h, self.cell);
         let pixel = 1.0 / self.scale;
-        let mut respawned = false;
+        let mut respawned = Vec::new();
         for i in 0..self.flakes.len() {
             let (r1, r2, r3) = (self.rnd(), self.rnd(), self.rnd());
             let f = &mut self.flakes[i];
@@ -401,12 +405,18 @@ impl StepSnow {
             }
             if f.1 >= h - pixel {
                 *f = (r2 * w, 0.0, 3.0 + r3 * 4.0, f.3.clone());
-                respawned = true;
+                respawned.push(i);
             }
         }
-        if respawned && self.light {
-            self.recolor(true); // a new speed may change a flake's shade
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        if self.light {
+            // a new speed may change a flake's shade
+            for i in respawned {
+                self.paint(i);
+            }
         }
+        CATransaction::commit();
         self.place();
         60
     }

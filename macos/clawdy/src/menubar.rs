@@ -23,7 +23,9 @@ use objc2_app_kit::{
     NSRunningApplication, NSWorkspace, NSWorkspaceDidActivateApplicationNotification,
     NSWorkspaceDidLaunchApplicationNotification, NSWorkspaceDidTerminateApplicationNotification,
 };
-use objc2_foundation::{NSNotification, NSObjectProtocol, NSString};
+use objc2_foundation::{
+    NSNotification, NSNotificationCenter, NSNotificationName, NSObjectProtocol, NSString,
+};
 
 use crate::ax;
 
@@ -56,7 +58,55 @@ pub struct Bar {
 }
 
 /// Keeps the workspace observers registered while it lives.
-pub type Watch = Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>;
+pub type Watch = Observers;
+
+/// Notification observers that are removed when this is dropped (a dropped token alone does not
+/// unregister: the center keeps the block, and what it holds, alive).
+#[derive(Default)]
+pub struct Observers {
+    center: Option<Retained<NSNotificationCenter>>,
+    tokens: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
+}
+
+impl Observers {
+    /// One block per name in `center`, run on the posting thread (the main one for workspace
+    /// notifications).
+    pub fn new(
+        center: Retained<NSNotificationCenter>,
+        names: &[&NSNotificationName],
+        block: impl Fn() + Clone + 'static,
+    ) -> Observers {
+        let tokens = names
+            .iter()
+            .map(|name| {
+                let f = block.clone();
+                let rc = RcBlock::new(move |_n: NonNull<NSNotification>| f());
+                unsafe {
+                    center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &rc)
+                }
+            })
+            .collect();
+        Observers {
+            center: Some(center),
+            tokens,
+        }
+    }
+
+    pub fn clear(&mut self) {
+        if let Some(c) = &self.center {
+            for t in self.tokens.drain(..) {
+                let any: &objc2::runtime::AnyObject = t.as_ref();
+                unsafe { c.removeObserver(any) };
+            }
+        }
+    }
+}
+
+impl Drop for Observers {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
 
 impl Bar {
     /// Starts the reader thread (call once Accessibility is granted).
@@ -76,7 +126,6 @@ impl Bar {
 
     /// Reads again when an app launches, quits or comes to the front (main thread).
     pub fn watch(&self) -> Watch {
-        let center = NSWorkspace::sharedWorkspace().notificationCenter();
         let names = unsafe {
             [
                 NSWorkspaceDidLaunchApplicationNotification,
@@ -84,23 +133,14 @@ impl Bar {
                 NSWorkspaceDidActivateApplicationNotification,
             ]
         };
-        names
-            .into_iter()
-            .map(|name| {
-                let poke = self.poke.clone();
-                let block = RcBlock::new(move |_n: NonNull<NSNotification>| {
-                    let _ = poke.send(());
-                });
-                unsafe {
-                    center.addObserverForName_object_queue_usingBlock(
-                        Some(name),
-                        None,
-                        None,
-                        &block,
-                    )
-                }
-            })
-            .collect()
+        let poke = self.poke.clone();
+        Observers::new(
+            NSWorkspace::sharedWorkspace().notificationCenter(),
+            &names,
+            move || {
+                let _ = poke.send(());
+            },
+        )
     }
 
     /// Read again now (our own status item went away and the others moved back).

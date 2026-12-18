@@ -38,5 +38,10 @@ fi
 if [ -n "${CLAWDY_NOTARY_PROFILE:-}" ]; then
     notarize "$dmg"
     xcrun stapler staple "$dmg"
+    # Gatekeeper must accept what users download
+    xcrun stapler validate "$app"
+    xcrun stapler validate "$dmg"
+    spctl --assess --type execute --verbose "$app"
 fi
+codesign --verify --deep --strict "$app"
 ls -l "$zip" "$dmg"

@@ -17,15 +17,13 @@ use std::cell::Cell;
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
-use block2::RcBlock;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSColor, NSPanel, NSScreen, NSWindowCollectionBehavior,
     NSWindowStyleMask, NSWorkspace, NSWorkspaceDidLaunchApplicationNotification,
@@ -36,7 +34,7 @@ use objc2_core_graphics::{
     CGEvent, CGEventMask, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
     CGEventTapProxy, CGEventType,
 };
-use objc2_foundation::{NSNotification, NSObjectProtocol, NSPoint, NSRect, NSSize};
+use objc2_foundation::{NSPoint, NSRect, NSSize};
 
 use clawdy_core::anim::{Atlas, Bounds, Player, Shot};
 use clawdy_core::behavior::Base;
@@ -44,7 +42,7 @@ use clawdy_core::fit::{Span, knock_dir};
 
 use crate::ax;
 use crate::bubble::Toward;
-use crate::menubar::{self, Bar, Watch};
+use crate::menubar::{self, Bar, Observers, Watch};
 use crate::pet::{GuestLayer, PetLayer, StepSnow};
 use crate::placement::{self, Choice, DockEdge, Layout, PlaceKind, Placed, Readings, Rect, Side};
 use crate::screens;
@@ -75,6 +73,9 @@ struct Hover {
     rest: Arc<Mutex<Option<DockRest>>>,
     want_rest: Arc<AtomicBool>,
     thread: Arc<Mutex<Option<thread::Thread>>>,
+    /// The main display's height (bits of an f64): CoreGraphics counts y down from its top.
+    /// Set by every Dock place that starts (the display may have changed since the last one).
+    primary_h: Arc<AtomicU64>,
 }
 
 impl Hover {
@@ -82,17 +83,24 @@ impl Hover {
     /// The process's one reader and mouse tap (they outlive a Dock place that is switched off).
     fn shared(primary_h: f64) -> Hover {
         static SHARED: OnceLock<Hover> = OnceLock::new();
-        SHARED
+        let h = SHARED
             .get_or_init(|| {
                 let h = Hover::default();
-                h.start(primary_h);
-                h.watch_mouse(primary_h);
+                h.start();
+                h.watch_mouse();
                 h
             })
-            .clone()
+            .clone();
+        h.primary_h.store(primary_h.to_bits(), Ordering::Relaxed);
+        set_tap(true);
+        h
     }
 
-    fn start(&self, primary_h: f64) {
+    fn primary_h(&self) -> f64 {
+        f64::from_bits(self.primary_h.load(Ordering::Relaxed))
+    }
+
+    fn start(&self) {
         let me = self.clone();
         let handle = thread::Builder::new()
             .name("clawdy-dock-hover".into())
@@ -117,6 +125,7 @@ impl Hover {
                         .ok()
                         .and_then(|a| *a)
                         .is_some_and(|a| a.0 != DockEdge::Bottom);
+                    let primary_h = me.primary_h();
                     let ext = menubar::dock_pid()
                         .and_then(ax::dock_frame)
                         .map(|(x, y, w, h)| {
@@ -157,8 +166,8 @@ impl Hover {
 
     /// Watches mouse moves with a listen-only event tap on its own thread. An AppKit global
     /// monitor does not see moves over the Dock (the Dock takes them); the tap sees every move.
-    fn watch_mouse(&self, primary_h: f64) {
-        let ctx = Box::new((self.clone(), primary_h));
+    fn watch_mouse(&self) {
+        let ctx = Box::new(self.clone());
         let ctx = Box::into_raw(ctx) as usize; // lives as long as the app
         let _ = thread::Builder::new()
             .name("clawdy-dock-mouse".into())
@@ -183,7 +192,7 @@ impl Hover {
                 };
                 if let Some(rl) = CFRunLoop::current() {
                     rl.add_source(Some(&source), unsafe { kCFRunLoopCommonModes });
-                    CGEvent::tap_enable(&tap, true);
+                    CGEvent::tap_enable(&tap, TAP_WANTED.load(Ordering::Relaxed));
                     CFRunLoop::run();
                 }
             });
@@ -207,6 +216,17 @@ impl Hover {
 
 /// The event tap, to switch it back on when the system turned it off (a slow callback).
 static TAP: AtomicUsize = AtomicUsize::new(0);
+/// The tap runs only while a Dock place is on (it wakes its thread on every mouse move).
+static TAP_WANTED: AtomicBool = AtomicBool::new(false);
+
+/// Turns the mouse tap on (a Dock place started) or off (it stopped).
+fn set_tap(on: bool) {
+    TAP_WANTED.store(on, Ordering::Relaxed);
+    let tap = TAP.load(Ordering::Relaxed) as *const CFMachPort;
+    if let Some(tap) = unsafe { tap.as_ref() } {
+        CGEvent::tap_enable(tap, on);
+    }
+}
 
 /// Event tap callback: the mouse moved; passes the event on untouched.
 unsafe extern "C-unwind" fn on_mouse(
@@ -216,14 +236,13 @@ unsafe extern "C-unwind" fn on_mouse(
     ctx: *mut c_void,
 ) -> *mut CGEvent {
     if kind == CGEventType::TapDisabledByTimeout || kind == CGEventType::TapDisabledByUserInput {
-        let tap = TAP.load(Ordering::Relaxed) as *const CFMachPort;
-        if let Some(tap) = unsafe { tap.as_ref() } {
-            CGEvent::tap_enable(tap, true);
+        if TAP_WANTED.load(Ordering::Relaxed) {
+            set_tap(true);
         }
-    } else if let Some((hover, primary_h)) = unsafe { (ctx as *const (Hover, f64)).as_ref() } {
+    } else if let Some(hover) = unsafe { (ctx as *const Hover).as_ref() } {
         // CoreGraphics counts y down from the top of the main display
         let p = CGEvent::location(Some(unsafe { event.as_ref() }));
-        hover.mouse(NSPoint::new(p.x, primary_h - p.y));
+        hover.mouse(NSPoint::new(p.x, hover.primary_h() - p.y));
     }
     event.as_ptr()
 }
@@ -249,7 +268,7 @@ pub struct DockPet {
     /// The Dock's strip thickness at the last layout (the visible frame), to notice resizes.
     strip: f64,
     _watch: Watch,
-    _observers: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
+    _observers: Observers,
     /// An app launched or quit: read the layout again.
     dirty: Rc<Cell<bool>>,
     laid_out: u64,
@@ -427,24 +446,18 @@ fn strip_now(mtm: MainThreadMarker) -> f64 {
     bottom.max(left).max(right)
 }
 
-fn watch_apps(dirty: Rc<Cell<bool>>) -> Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>> {
-    let center = NSWorkspace::sharedWorkspace().notificationCenter();
+fn watch_apps(dirty: Rc<Cell<bool>>) -> Observers {
     let names = unsafe {
         [
             NSWorkspaceDidLaunchApplicationNotification,
             NSWorkspaceDidTerminateApplicationNotification,
         ]
     };
-    names
-        .into_iter()
-        .map(|name| {
-            let dirty = dirty.clone();
-            let block = RcBlock::new(move |_n: NonNull<NSNotification>| dirty.set(true));
-            unsafe {
-                center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block)
-            }
-        })
-        .collect()
+    Observers::new(
+        NSWorkspace::sharedWorkspace().notificationCenter(),
+        &names,
+        move || dirty.set(true),
+    )
 }
 
 fn make_panel(mtm: MainThreadMarker, zone: Rect) -> Retained<NSPanel> {
@@ -459,7 +472,7 @@ fn make_panel(mtm: MainThreadMarker, zone: Rect) -> Retained<NSPanel> {
     panel.setOpaque(false);
     panel.setBackgroundColor(Some(&NSColor::clearColor()));
     panel.setHasShadow(false);
-    // clicks reach what is under it (clicks on the pet come with the list, step 10)
+    // clicks reach what is under it (the pet's own clicks: the hit panel, app.rs)
     panel.setIgnoresMouseEvents(true);
     panel.setLevel(LEVEL);
     // all Spaces, not over fullscreen apps (§1.1: the Dock hides there too)
@@ -569,7 +582,7 @@ impl DockPet {
         }
         let l = placement::layout(&r, self.choice);
         if !matches!(l.place, Placed::Dock { .. }) {
-            return; // Settings (step 6) moves the pet elsewhere; here it stays
+            return; // the controller (app.rs) moves the pet elsewhere; here it stays
         }
         let old = self.layout;
         if l.pet != old.pet || l.vertical != old.vertical || l.place != old.place {
@@ -759,7 +772,6 @@ impl DockPet {
         }
     }
 
-    /// Takes the pet away from the Dock (the controller moves it elsewhere).
     /// The controller moves the pet to another place: this one's player goes along.
     pub fn take_player(&mut self) -> Player {
         std::mem::replace(&mut self.player, Player::new(false))
@@ -782,6 +794,7 @@ impl DockPet {
             *a = None;
         }
         self.hover.on.store(false, Ordering::Relaxed);
+        set_tap(false); // no mouse tap while the pet lives elsewhere
     }
 }
 

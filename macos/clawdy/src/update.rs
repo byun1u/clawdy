@@ -117,14 +117,16 @@ pub fn install(r: &Release) -> Result<PathBuf, String> {
 fn install_in(r: &Release, app: &Path, dir: &Path) -> Result<(), String> {
     let zip = dir.join(asset_name(&r.version));
     get(&r.url, "application/octet-stream", MAX_ZIP, &zip)?;
-    let bytes = std::fs::read(&zip).map_err(|e| format!("{}: {e}", zip.display()))?;
-    if bytes.len() as u64 != r.size {
-        return Err(format!("size {} instead of {}", bytes.len(), r.size));
+    // the size first (curl's limit needs a Content-Length), then the hash, read in parts
+    let len = std::fs::metadata(&zip)
+        .map_err(|e| format!("{}: {e}", zip.display()))?
+        .len();
+    if len != r.size || len > MAX_ZIP {
+        return Err(format!("size {len} instead of {}", r.size));
     }
-    if sha256(&bytes) != r.sha256 {
+    if sha256_file(&zip)? != r.sha256 {
         return Err("SHA-256 does not match".into());
     }
-    drop(bytes);
     put_in_place(&zip, app, dir)
 }
 
@@ -146,36 +148,53 @@ fn put_in_place(zip: &Path, app: &Path, dir: &Path) -> Result<(), String> {
         return Err("no Clawdy.app in the archive".into());
     }
     check_signature(app, &new)?;
-    // swap: the running app moves aside (it keeps running from there), the new one takes its
-    // place; the next start deletes the folder
-    let old = dir.join("old.app");
-    std::fs::rename(app, &old).map_err(|e| format!("move the old app: {e}"))?;
-    if let Err(e) = std::fs::rename(&new, app) {
-        let _ = std::fs::rename(&old, app);
-        return Err(format!("move the new app: {e}"));
-    }
-    Ok(())
+    // one atomic swap (same volume): there is always an app at `app`; the old one, still
+    // running, ends up in the folder, which the next start deletes
+    swap(&new, app)
 }
 
-/// The team identifier of a signed bundle (None when ad-hoc or self-signed).
-fn team(p: &Path) -> Option<String> {
+/// Exchanges two paths in one step (`renamex_np` with `RENAME_SWAP`).
+fn swap(a: &Path, b: &Path) -> Result<(), String> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|e| e.to_string());
+    let (a_c, b_c) = (c(a)?, c(b)?);
+    if unsafe { libc::renamex_np(a_c.as_ptr(), b_c.as_ptr(), libc::RENAME_SWAP) } == 0 {
+        Ok(())
+    } else {
+        Err(format!(
+            "swap the apps: {}",
+            std::io::Error::last_os_error()
+        ))
+    }
+}
+
+/// A value from `codesign -dv` (it prints the details on stderr).
+fn sign_info(p: &Path, key: &str) -> Option<String> {
     let out = Command::new("/usr/bin/codesign")
         .args([OsStr::new("-dv"), p.as_os_str()])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .output()
         .ok()?;
-    // codesign prints the details on stderr
+    let prefix = format!("{key}=");
     String::from_utf8_lossy(&out.stderr)
         .lines()
-        .find_map(|l| l.strip_prefix("TeamIdentifier="))
-        .map(str::to_string)
-        .filter(|t| t != "not set")
+        .find_map(|l| l.strip_prefix(prefix.as_str()).map(str::to_string))
 }
 
-/// The new app's signature must be valid; when this one has a team identifier (Developer ID),
-/// the new one must have the same.
+/// The team identifier of a signed bundle (None when ad-hoc or self-signed).
+fn team(p: &Path) -> Option<String> {
+    sign_info(p, "TeamIdentifier").filter(|t| t != "not set")
+}
+
+/// The new app's signature must be valid and name this app; when this one has a team
+/// identifier (Developer ID), the new one must have the same. Without one (ad-hoc builds before
+/// a Developer ID) the trust is the download's: from this project's releases over HTTPS, with
+/// GitHub's size and SHA-256 (as for the unsigned Windows installer).
 fn check_signature(current: &Path, new: &Path) -> Result<(), String> {
+    if sign_info(new, "Identifier").as_deref() != Some("io.github.byun1u.clawdy") {
+        return Err("not Clawdy's bundle identifier".into());
+    }
     run(
         "/usr/bin/codesign",
         &[
@@ -211,9 +230,14 @@ fn run(cmd: &str, args: &[&OsStr]) -> Result<(), String> {
 
 /// Starts the app at `app` a moment after this one quits.
 pub fn relaunch(app: &Path) {
+    // wait until this process is gone (else `open` would only bring it forward)
     let _ = Command::new("/bin/sh")
-        .args(["-c", "sleep 1; /usr/bin/open \"$0\""])
+        .args([
+            "-c",
+            "while /bin/kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; /usr/bin/open \"$0\"",
+        ])
         .arg(app)
+        .arg(std::process::id().to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -237,16 +261,36 @@ pub fn remove_old_work() {
     }
 }
 
+/// CommonCrypto's CC_SHA256_CTX (8 + 32 + 64 bytes).
+#[repr(C)]
+struct Sha256Ctx([u32; 26]);
+
 unsafe extern "C" {
     // CommonCrypto, in libSystem
-    fn CC_SHA256(data: *const u8, len: u32, md: *mut u8) -> *mut u8;
+    fn CC_SHA256_Init(c: *mut Sha256Ctx) -> i32;
+    fn CC_SHA256_Update(c: *mut Sha256Ctx, data: *const u8, len: u32) -> i32;
+    fn CC_SHA256_Final(md: *mut u8, c: *mut Sha256Ctx) -> i32;
 }
 
-fn sha256(data: &[u8]) -> [u8; 32] {
+/// SHA-256 of a file, read 1 MB at a time.
+fn sha256_file(p: &Path) -> Result<[u8; 32], String> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(p).map_err(|e| format!("{}: {e}", p.display()))?;
+    let mut ctx = Sha256Ctx([0; 26]);
+    let mut buf = vec![0u8; 1 << 20];
+    unsafe { CC_SHA256_Init(&mut ctx) };
+    loop {
+        let n = f
+            .read(&mut buf)
+            .map_err(|e| format!("{}: {e}", p.display()))?;
+        if n == 0 {
+            break;
+        }
+        unsafe { CC_SHA256_Update(&mut ctx, buf.as_ptr(), n as u32) };
+    }
     let mut out = [0u8; 32];
-    // callers pass at most MAX_ZIP (64 MB): the length fits in u32
-    unsafe { CC_SHA256(data.as_ptr(), data.len() as u32, out.as_mut_ptr()) };
-    out
+    unsafe { CC_SHA256_Final(out.as_mut_ptr(), &mut ctx) };
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -255,8 +299,13 @@ mod tests {
 
     #[test]
     fn sha256_matches_a_known_value() {
+        let dir = fresh_dir(&std::env::temp_dir()).unwrap();
+        let f = dir.join("t");
+        std::fs::write(&f, b"test").unwrap();
+        let got = sha256_file(&f).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
         assert_eq!(
-            Some(sha256(b"test")),
+            Some(got),
             clawdy_core::release::hex32(
                 "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
             )
@@ -290,7 +339,7 @@ mod tests {
         put_in_place(&zip, &app, &work).unwrap();
         assert!(app.join("Contents/MacOS/Clawdy").is_file());
         assert!(!app.join("Contents/old-marker").exists());
-        assert!(work.join("old.app/Contents/old-marker").exists());
+        assert!(work.join("new/Clawdy.app/Contents/old-marker").exists());
         // a broken archive changes nothing
         std::fs::write(&zip, b"not a zip").unwrap();
         let work2 = fresh_dir(&root).unwrap();

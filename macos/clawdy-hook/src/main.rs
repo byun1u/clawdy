@@ -18,8 +18,17 @@ const MAX_DEPTH: usize = 16;
 /// PROTOCOL §3: give up writing after this long.
 const SEND_TIMEOUT: Duration = Duration::from_millis(200);
 
+/// Never take longer than this, whatever blocks (a connect to a busy socket, a slow process
+/// table): Claude Code waits for hooks.
+const DEADLINE: Duration = Duration::from_millis(500);
+
 fn main() {
-    // Any failure: exit silently with 0.
+    // Any failure, even a panic: exit silently with 0 (the hook runs before `panic = "abort"`).
+    std::panic::set_hook(Box::new(|_| std::process::exit(0)));
+    std::thread::spawn(|| {
+        std::thread::sleep(DEADLINE);
+        std::process::exit(0);
+    });
     let _ = run();
 }
 

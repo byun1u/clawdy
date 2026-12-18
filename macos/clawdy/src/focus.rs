@@ -188,8 +188,9 @@ pub fn focus(target: Target) {
 
 fn focus_now(t: &Target) -> bool {
     if t.host == "vscode"
-        && let Some(cwd) = &t.cwd
+        && let Some(cwd) = t.cwd.as_ref().filter(|c| c.starts_with('/'))
     {
+        // an absolute path only: `open` would read one starting with `-` as an option
         return Command::new("/usr/bin/open")
             .args(["-a", "Visual Studio Code", cwd])
             .status()

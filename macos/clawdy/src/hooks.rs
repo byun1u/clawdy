@@ -50,6 +50,7 @@ pub fn serve(on_event: impl Fn(Event) + Send + 'static) -> Result<(), ServeError
         let _ = std::fs::remove_file(&path); // stale: nobody answers
     }
     let listener = UnixListener::bind(&path).map_err(ServeError::Io)?;
+    OWN_SOCKET.store(true, std::sync::atomic::Ordering::Relaxed);
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
         .map_err(ServeError::Io)?;
     std::thread::Builder::new()
@@ -78,8 +79,14 @@ fn peer_uid(s: &UnixStream) -> Option<u32> {
     (unsafe { libc::getpeereid(s.as_raw_fd(), &mut uid, &mut gid) } == 0).then_some(uid)
 }
 
-/// Removes the socket file when the app quits.
+/// This process made the socket (another Clawdy's must stay when a test window quits).
+static OWN_SOCKET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Removes the socket file when the app quits (only one this process made).
 pub fn close() {
+    if !OWN_SOCKET.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     if let Some(p) = socket_path() {
         let _ = std::fs::remove_file(p);
     }
