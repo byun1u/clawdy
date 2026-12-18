@@ -804,6 +804,14 @@ impl DockPet {
         }
     }
 
+    /// The pet's windows on every Space or on one (`screens::EVERY` / `FOLLOW`).
+    pub fn set_spaces(&self, every: bool) {
+        screens::set_spaces(&self.panel, every);
+        if let Some(g) = &self.guest {
+            screens::set_spaces(&g.panel, every);
+        }
+    }
+
     /// A desktop came to the front: the pet's windows go there.
     pub fn follow_space(&self) {
         screens::follow(&self.panel);

@@ -85,6 +85,9 @@ const COVER_FAST_FOR_MS: u64 = 2_000;
 /// Right after a click or an app switch: every frame (ms) for this long.
 const COVER_FRAME_MS: u64 = 16;
 const COVER_FRAME_FOR_MS: u64 = 500;
+/// After an app came to the front, the pet stays on this desktop this long (ms): long enough
+/// for a switch to the app's full-screen Space to end and be noticed.
+const PIN_MS: u64 = 1_500;
 /// A full-screen window still on the pet's Space this long after it pinned the pet hides it (ms).
 const COVER_SETTLE_MS: u64 = 1_000;
 /// Check the place again at least this often (ms).
@@ -330,6 +333,10 @@ struct App {
     cover: Cover,
     /// Since when `cover` is what it is (ms since start).
     cover_since: u64,
+    /// The pet's windows are on every Space (else on one, brought along: `screens::EVERY`).
+    every: bool,
+    /// Kept on this desktop until then (an app came to the front).
+    pinned_until: u64,
     /// When to look for a full-screen app again (ms since start).
     covered_at: u64,
     /// Look often until then (a Space or app switch just happened).
@@ -436,6 +443,8 @@ pub fn run(mtm: MainThreadMarker, over: Overrides) -> bool {
         space,
         cover: Cover::Shown,
         cover_since: 0,
+        every: false,
+        pinned_until: 0,
         covered_at: 0,
         cover_fast_until: 0,
         _observers: observers,
@@ -586,10 +595,17 @@ fn observe(
             &switched,
         )
     });
-    // an app came to the front: it may go full screen
+    // an app came to the front: it may go full screen, or take the user to its full-screen
+    // Space (the pet stays on this desktop for that, at once)
     for name in unsafe { [NSWorkspaceDidActivateApplicationNotification] } {
         let space = space.clone();
         let block = RcBlock::new(move |_n: NonNull<NSNotification>| {
+            if let Some(app) = APP.with(|a| a.borrow().clone())
+                && let Ok(mut a) = app.try_borrow_mut()
+            {
+                let now = a.now();
+                a.pin(now);
+            }
             space.set(true);
             poke();
         });
@@ -650,13 +666,47 @@ impl App {
             }
             screens::apply_cover(&self.hit, next, false);
         }
+        if next != Cover::Shown {
+            return;
+        }
+        // on a desktop: on every Space (they stay put while desktops switch), or on this one
+        // next to a full-screen Space and for a moment after an app came to the front
+        // (`screens::EVERY`), so the pet never shows in a full-screen Space
+        if switched {
+            self.pinned_until = 0;
+        }
+        let every = now >= self.pinned_until && screens::spaces().is_some_and(|s| !s.next_to_full);
+        self.set_spaces(every);
         // a desktop came to the front: the pet goes there
-        if switched && next == Cover::Shown {
+        if switched && !every {
             match &self.host {
                 Host::TopBar(t) => t.follow_space(),
                 Host::Dock(d) => d.follow_space(),
             }
             screens::follow(&self.hit);
+        }
+    }
+
+    /// The pet's windows on every Space or on this one.
+    fn set_spaces(&mut self, every: bool) {
+        if every == self.every {
+            return;
+        }
+        log(&format!("on every Space: {every}"));
+        self.every = every;
+        match &self.host {
+            Host::TopBar(t) => t.set_spaces(every),
+            Host::Dock(d) => d.set_spaces(every),
+        }
+        screens::set_spaces(&self.hit, every);
+    }
+
+    /// An app came to the front: it may take the user to its full-screen Space (the Space
+    /// notice comes only after the switch), so the pet stays on this desktop for a moment.
+    fn pin(&mut self, now: u64) {
+        if self.cover == Cover::Shown && screens::spaces().is_some_and(|s| s.any_full) {
+            self.pinned_until = now + PIN_MS;
+            self.set_spaces(false);
         }
     }
 
@@ -1201,6 +1251,9 @@ impl App {
         self.cover = Cover::Shown;
         screens::apply_cover(&self.hit, Cover::Shown, false);
         self.covered_at = 0;
+        // the new place's windows start on this Space: decide again at the next look
+        self.every = false;
+        screens::set_spaces(&self.hit, false);
         let now = self.now();
         match &mut self.host {
             Host::TopBar(t) => t.adopt(player, now),

@@ -385,10 +385,18 @@ The closest to Windows: the Dock is the taskbar, its icons are the taskbar icons
   (done 2026-12-18, every place, `screens::Cover`). A window on every Space
   (`.canJoinAllSpaces`) also shows in apps' full-screen Spaces, and macOS draws it there as a
   switch ends, 2–3 frames before any notice (screen recording at 60 fps, M1, macOS 27.3); no
-  window setting is "every desktop but not full-screen Spaces" (eight tried). So the pet's
-  windows live on one Space (`screens::FOLLOW`, `.moveToActiveSpace`) and are ordered in on
-  the Space shown when a desktop comes to the front, at once in the Space notification
-  (`App::look`); into an app's full-screen Space they never go. A full-screen window on the
+  window setting is "every desktop but not full-screen Spaces" (eight tried, every window level
+  too; adding a window to chosen Spaces through the WindowServer is refused on macOS 27). So
+  the pet's windows are on every Space (`screens::EVERY`: they stay put while desktops switch)
+  on a desktop with no full-screen Space next to it, and live on one Space
+  (`screens::FOLLOW`, ordered in on each desktop at the Space notification, `App::look`) on a
+  desktop next to one (Ctrl+arrow and swipes reach only a neighbour, with no notice before the
+  switch ends) and for 1.5 s after an app comes to the front (it may take the user to its
+  full-screen Space; that notice comes before the switch ends). The Space order comes from the
+  WindowServer (`screens::spaces`, `CGSCopyManagedDisplaySpaces`, not public API, looked up at
+  run time; without it always `FOLLOW`). Into an app's full-screen Space they never go. Leaving
+  a desktop next to a full-screen Space the pet slides out with it and shows on the next one
+  when the switch ends. A full-screen window on the
   pet's desktop (`screens::full_screen_app`: a layer-0 window of another app as big as the main
   display, about 0.5 ms, no permission; looked for every frame for 0.5 s and every 100 ms for
   2 s after a click or an app switch, else every 2 s) turns the pet invisible at once; once the

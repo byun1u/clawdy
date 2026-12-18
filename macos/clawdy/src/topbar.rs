@@ -610,6 +610,16 @@ impl TopBar {
         self.shown = cover == Cover::Shown;
     }
 
+    /// The pet's windows on every Space or on one (`screens::EVERY` / `FOLLOW`).
+    pub fn set_spaces(&self, every: bool) {
+        if let Host::Panel { panel, .. } = &self.host {
+            screens::set_spaces(panel, every);
+        }
+        if let Some((p, _, _)) = &self.snow_panel {
+            screens::set_spaces(p, every);
+        }
+    }
+
     /// A desktop came to the front: the pet's windows go there.
     pub fn follow_space(&self) {
         if let Host::Panel { panel, .. } = &self.host {

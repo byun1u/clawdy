@@ -280,14 +280,94 @@ pub fn full_screen_app(mtm: MainThreadMarker) -> bool {
     })
 }
 
-/// How the pet's windows meet Spaces: each lives on one Space and the app brings it to the
-/// Space shown when a desktop comes to the front (`follow`), never into an app's full-screen
-/// Space. A window on every Space (`.canJoinAllSpaces`) shows in those too: macOS draws it there
-/// as the switch ends, before any notice, for 2–3 frames (recorded at 60 fps on the M1, macOS
-/// 27.3); no setting is "every desktop but not full-screen Spaces".
+/// How the pet's windows meet Spaces. On every Space (`EVERY`) they stay put while desktops
+/// switch, as the user likes, but they also show in apps' full-screen Spaces: macOS draws them
+/// there as a switch ends, before any notice, for 2–3 frames (recorded at 60 fps on the M1,
+/// macOS 27.3). No setting is "every desktop but not full-screen Spaces" (eight tried, every
+/// window level too; adding a window to chosen Spaces is refused on macOS 27). So next to a
+/// full-screen Space, and from the moment an app comes to the front, they live on one Space
+/// (`FOLLOW`) and the app brings them to each desktop (`follow`), never into a full-screen one.
+pub const EVERY: NSWindowCollectionBehavior = NSWindowCollectionBehavior(
+    NSWindowCollectionBehavior::CanJoinAllSpaces.0
+        | NSWindowCollectionBehavior::Stationary.0
+        | NSWindowCollectionBehavior::IgnoresCycle.0,
+);
 pub const FOLLOW: NSWindowCollectionBehavior = NSWindowCollectionBehavior(
     NSWindowCollectionBehavior::MoveToActiveSpace.0 | NSWindowCollectionBehavior::IgnoresCycle.0,
 );
+
+/// The main display's Spaces as the WindowServer lists them: is any an app's full-screen Space,
+/// and is one next to the Space shown (Ctrl+arrow and swipes go to a neighbour, with no notice
+/// until they end). Not public API: looked up at run time; None without it.
+pub struct Spaces {
+    pub any_full: bool,
+    pub next_to_full: bool,
+}
+
+pub fn spaces() -> Option<Spaces> {
+    type MainConnection = unsafe extern "C" fn() -> i32;
+    type CopySpaces = unsafe extern "C" fn(i32) -> *const CFArray;
+    let find = |n: &std::ffi::CStr| unsafe { libc::dlsym(libc::RTLD_DEFAULT, n.as_ptr()) };
+    let (conn, copy) = (
+        find(c"CGSMainConnectionID"),
+        find(c"CGSCopyManagedDisplaySpaces"),
+    );
+    if conn.is_null() || copy.is_null() {
+        return None;
+    }
+    let conn: MainConnection = unsafe { std::mem::transmute(conn) };
+    let copy: CopySpaces = unsafe { std::mem::transmute(copy) };
+    let list = unsafe { copy(conn()) };
+    let list = std::ptr::NonNull::new(list.cast_mut())?;
+    // Copy rule: ours to release
+    let list = unsafe { objc2_core_foundation::CFRetained::from_raw(list) };
+    let displays: &NSArray<NSDictionary<NSString, AnyObject>> =
+        unsafe { &*(&*list as *const CFArray).cast() };
+    let id = |d: &NSDictionary<NSString, AnyObject>| {
+        d.objectForKey(&NSString::from_str("ManagedSpaceID"))
+            .and_then(|v| v.downcast::<NSNumber>().ok())
+            .map(|n| n.longLongValue())
+    };
+    let mut any_full = false;
+    let mut next_to_full = false;
+    for d in displays.iter() {
+        let current = d
+            .objectForKey(&NSString::from_str("Current Space"))
+            .and_then(|v| v.downcast::<NSDictionary>().ok())
+            .and_then(|c| {
+                let c: &NSDictionary<NSString, AnyObject> =
+                    unsafe { &*(&*c as *const NSDictionary).cast() };
+                id(c)
+            });
+        let Some(spaces) = d
+            .objectForKey(&NSString::from_str("Spaces"))
+            .and_then(|v| v.downcast::<NSArray>().ok())
+        else {
+            continue;
+        };
+        let spaces: &NSArray<NSDictionary<NSString, AnyObject>> =
+            unsafe { &*(&*spaces as *const NSArray).cast() };
+        let kinds: Vec<(Option<i64>, bool)> = spaces
+            .iter()
+            .map(|s| {
+                let full = s
+                    .objectForKey(&NSString::from_str("type"))
+                    .and_then(|v| v.downcast::<NSNumber>().ok())
+                    .is_some_and(|n| n.longLongValue() != 0);
+                (id(&s), full)
+            })
+            .collect();
+        any_full |= kinds.iter().any(|k| k.1);
+        if let Some(i) = kinds.iter().position(|k| k.0.is_some() && k.0 == current) {
+            let full = |j: Option<usize>| j.and_then(|j| kinds.get(j)).is_some_and(|k| k.1);
+            next_to_full |= full(i.checked_sub(1)) || full(Some(i + 1));
+        }
+    }
+    Some(Spaces {
+        any_full,
+        next_to_full,
+    })
+}
 
 /// The pet's windows and a full-screen app (app.rs): shown (`Shown`); invisible at once when a
 /// window as big as the display shows on the pet's desktop (`Pinned`); visible again once that
@@ -339,6 +419,11 @@ pub fn follow(w: &NSWindow) {
     if w.isVisible() {
         w.orderFrontRegardless();
     }
+}
+
+/// One of the pet's windows on every Space or on one (`EVERY` / `FOLLOW`).
+pub fn set_spaces(w: &NSWindow, every: bool) {
+    w.setCollectionBehavior(if every { EVERY } else { FOLLOW });
 }
 
 /// The `--print-screen` report (later also "Copy diagnostics"): no personal data.
