@@ -408,6 +408,9 @@ The closest to Windows: the Dock is the taskbar, its icons are the taskbar icons
   call-like borderless full-screen mode after a click (no frame over it). An auto-hiding Dock:
   step 5.
 
+- **Reduce Motion** (system setting): the UI fades (the pet back after a full-screen app, the
+  auto-hidden Dock) are instant; the pet's own animations stay (they are what it shows).
+
 ## 5. Architecture
 
 Rust, like Windows. AppKit, Core Animation and Core Graphics through the `objc2` crates
@@ -592,6 +595,10 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
      tilesize 16/28/64 on the fly, left Dock above and below the icons (tilesize 16). The user's
      Dock settings were restored from a backup afterwards.
    - Release, M1: 11 MB, CPU 0.12 % asleep.
+   - To check on other hardware (audit 2026-12-18): `DOCK_FLOOR` 5.5 pt, `DOCK_STRIP_EXTRA` 20,
+     `DOCK_MARGIN` 41 and the 0.41 × tile icon line were measured on the M1 (scale 2, tilesize
+     16–64). With AX the icons are read; these stay starting values and the fallback without
+     it. Check them on a scale-1 external display and on a Mac with another screen size.
    - Auto-hiding Dock (done 2026-12-18, needs AX): the Dock's list frame is past the display's
      edge while hidden (M1, macOS 27.3: y 900 on a 900 pt display, 836 shown). The Dock
      reader thread (the one for magnification) also runs while the mouse is near the edge and

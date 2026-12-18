@@ -15,9 +15,6 @@ pub const GAP: f64 = 4.0;
 pub const DOCK_FLOOR: f64 = 5.5;
 /// Rule 9: a bar thicker than this is an odd reading.
 const MAX_BAR: f64 = 60.0;
-/// A Dock's thickness when only its preferences are known (auto-hidden): icons plus padding.
-/// An estimate, to check against the visible frame on the Mac.
-const DOCK_PADDING: f64 = 16.0;
 /// Dock icons along the Dock (measured with AX on the M1, tilesize 40): each tile takes
 /// tilesize + 2, a separator 0.4725 × tilesize, and the list has 2.55 pt at each end.
 pub const DOCK_TILE_GAP: f64 = 2.0;
@@ -601,7 +598,8 @@ fn dock(r: &Readings, side: Side) -> Result<Layout, Option<Why>> {
                 "right" => DockEdge::Right,
                 _ => DockEdge::Bottom,
             };
-            (i, s, (edge, r.dock.tile_size + DOCK_PADDING))
+            // auto-hidden: no strip to read; the strip it has when shown (measured)
+            (i, s, (edge, r.dock.tile_size + DOCK_STRIP_EXTRA))
         }
         None => return Err(Some(Why::Unavailable)),
     };
@@ -1215,7 +1213,7 @@ mod tests {
         };
         r.dock.autohide = true;
         let l = layout(&r, choice(PlaceKind::Dock));
-        assert_eq!(l.zone.h, 56.0);
+        assert_eq!(l.zone.h, 60.0);
         // no Dock reading at all: the top bar
         r.dock.autohide = false;
         let l = layout(&r, choice(PlaceKind::Dock));

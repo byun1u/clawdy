@@ -109,10 +109,13 @@ On a side taskbar, when Claude needs your approval, the second Clawdy comes out 
 | Source | Covered | How |
 |---|---|---|
 | Claude Code in a terminal | ✅ | Claude Code hooks |
-| Claude Code in VS Code | ✅ | Claude Code hooks |
+| Claude Code in VS Code (and Cursor, Windsurf, VSCodium) | ✅ | Claude Code hooks |
 | Claude Desktop, **Code** tab | ✅ | Claude Code hooks |
 | Claude Desktop, **Chat** and **Design** | ⚠️ "answered, waiting for you" only, no "working" | Claude Desktop's notifications as Windows stored them (keep them on in Claude → Settings → Notifications). Opening Claude Desktop clears them from the list. |
-| Is Claude running at all | ✅ | process check |
+| Is Claude running at all | ✅ | process check (the native installer, npm, Claude Desktop) |
+| Claude Code over SSH, or inside WSL | ❌ | its hooks run on the other machine or in Linux, where Clawdy is not. Clawdy watches Claude Code on this computer only. |
+
+A moved Claude folder (`CLAUDE_CONFIG_DIR`) gets the hooks too, when the app can see the variable (on a Mac: set it with `launchctl setenv` too, apps started from the Dock do not get your shell's variables).
 
 **Privacy:** Clawdy never reads your prompts, files or answers. For Claude Desktop chats it reads only the title line of Claude's own notifications, locally. When you stop Claude mid-answer no hook runs, so while a session is working Clawdy looks at the last lines of its transcript file for Claude Code's "interrupted" marker; it keeps nothing of it. The hook passes only the event name, the session id, the folder, the transcript file's path, Claude's process id and the terminal tab id to Clawdy on your own machine, through a channel only your Windows account can use (see [PROTOCOL.md](docs/PROTOCOL.md)). None of it leaves your computer. The only thing Clawdy sends out is a question to GitHub, "what is the latest version?", when it starts and once a day, plus the download of a new version.
 

@@ -76,6 +76,7 @@ pub fn dock_prefs() -> DockPrefs {
         orientation: get("orientation")
             .and_then(|v| v.downcast::<NSString>().ok())
             .map_or("bottom".into(), |s| s.to_string()),
+        // no key: never changed; the strip (visible frame) or AX gives the real size anyway
         tile_size: num("tilesize").map_or(48.0, |n| n.doubleValue()),
         autohide: num("autohide").is_some_and(|n| n.boolValue()),
         magnification: num("magnification").is_some_and(|n| n.boolValue()),
@@ -402,7 +403,7 @@ pub fn apply_cover(w: &NSWindow, cover: Cover, show: bool) {
                     w.orderFrontRegardless();
                 }
                 let block = RcBlock::new(|ctx: NonNull<NSAnimationContext>| {
-                    unsafe { ctx.as_ref() }.setDuration(FADE_IN_S);
+                    unsafe { ctx.as_ref() }.setDuration(motion(FADE_IN_S));
                     w.animator().setAlphaValue(1.0);
                 });
                 NSAnimationContext::runAnimationGroup(&block);
@@ -414,10 +415,20 @@ pub fn apply_cover(w: &NSWindow, cover: Cover, show: bool) {
     }
 }
 
+/// A UI transition's length: none with the system's Reduce Motion (the pet's own animations stay:
+/// they are what it is for).
+fn motion(secs: f64) -> f64 {
+    if NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion() {
+        0.0
+    } else {
+        secs
+    }
+}
+
 /// Fades one of the pet's windows to `alpha` over `secs`.
 pub fn fade(w: &NSWindow, alpha: f64, secs: f64) {
     let block = RcBlock::new(|ctx: NonNull<NSAnimationContext>| {
-        unsafe { ctx.as_ref() }.setDuration(secs);
+        unsafe { ctx.as_ref() }.setDuration(motion(secs));
         w.animator().setAlphaValue(alpha);
     });
     NSAnimationContext::runAnimationGroup(&block);
