@@ -356,15 +356,18 @@ The closest to Windows: the Dock is the taskbar, its icons are the taskbar icons
   from `tilesize` and the number of items in `persistent-apps`, `persistent-others` and running
   apps; check the estimate against the AX frames on the Mac before relying on it.
 - **Zone**: the strip beside the Dock on the chosen side, from the Dock's end to the screen edge.
-  Home is next to the Dock (like Windows, where home is next to the icons).
+  Home is at the zone's far end, the screen's edge, as on Windows (next to the tray, or at the
+  taskbar's left end); mirrored left of the icons, as in the Windows left zone (the user chose
+  this 2026-12-18: the same facing as Windows, the wide scene opening towards the icons).
 - **Bottom Dock**: the pet stands on the screen's bottom edge and walks along the zone, as on the
   Windows horizontal taskbar.
 - **Side Dock** (left or right): Side = above or below the icons; the pet hops up and down the zone
   instead of walking, as on the Windows vertical taskbar (PROTOCOL §5.4).
 - **Knocked away**: a new Dock icon (an app that is not kept in the Dock starts) widens the Dock
-  into the pet's place → the `knocked` clip, same rules as PROTOCOL §5.4. Magnification while the
-  mouse is over the Dock is not a new icon: read the frames at rest and ignore growth that comes
-  back within a second.
+  into the pet's place → the `knocked` clip, same rules as PROTOCOL §5.4. Magnified icons that
+  reach the pet knock it too (the user asked for it). The mouse counts as over the Dock up to the
+  magnified icons' top (strip + `largesize` − `tilesize` + 8 pt): the mouse on a magnified icon's
+  top keeps the Dock magnified (M1: the Trash's top 76 pt up in a 60 pt strip).
 - **Needs permission scene**: the second pet comes out of the Dock icons nearest to the pet and
   hops over them onto its head, exactly as on Windows (PROTOCOL §5.4).
 - **Window**: borderless transparent `NSPanel` at the Dock's level (`CGWindowLevelForKey(.dockWindow)`),
@@ -378,7 +381,12 @@ The closest to Windows: the Dock is the taskbar, its icons are the taskbar icons
   (`core::anim::contact_shadow`, shared).
 - **Light/dark**: the Dock follows the system appearance; use the light-bar colours in light mode.
 - **Dock hides automatically, or a fullscreen app**: the pet is shown only while the Dock is shown
-  (§1.1); while shown it stands on the screen edge beside the Dock as usual.
+  (§1.1); while shown it stands on the screen edge beside the Dock as usual. Full-screen apps
+  (done 2026-12-18, every place): a layer-0 window of another app as big as the main display
+  (`screens::full_screen_app`, about 1 ms, no permission) hides the pet, its bubble, the list
+  and the menu; looked for on a Space or app switch and every 2 s (a call's own full-screen mode
+  switches nothing). Checked: a native full-screen window and a borderless one that hides the
+  Dock and the menu bar. An auto-hiding Dock: not done yet.
 
 ## 5. Architecture
 
@@ -597,8 +605,8 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
    beside a side Dock; it follows the pet while it walks. Focus / Do Not Disturb: no public API,
    so only away and snooze (the brain) hold bubbles back.
    - Scene per place, as on Windows: the drawn wide clip (112/84 cells) in the top bar and beside
-     a bottom Dock, opening away from the icons (right of the Dock it is mirrored; the status item
-     widens while a wide clip plays); on a side Dock the scripted hops with the second pet coming
+     a bottom Dock, opening towards the icons as on Windows (the home is at the zone's far end;
+     left of the Dock it is mirrored; the status item widens while a wide clip plays); on a side Dock the scripted hops with the second pet coming
      out of the Dock icons in its own panel (`GuestLayer`, icon centres from the Dock's extent).
    - Checked on the M1 with `--demo` states: bubbles in the top bar (panel and, with
      `CLAWDY_NO_AX=1`, status item) and both Dock sides; the scene on both Dock sides, in the
@@ -690,9 +698,13 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
       - a locked screen pauses everything (`com.apple.screenIsLocked` / `…Unlocked`).
       - Kept on purpose: knocks also from longer app menus, new status items and the magnified
         Dock (the user asked for both sides); no Do Not Disturb check (no public API).
-      - Not done (small): a hand cursor over the pet and the bubble; clicks on the pet's frame
-        rectangle rather than its drawn pixels; Esc does not close the list (its panel never
-        becomes key).
+      - Done after the user's check (2026-12-18): a hand cursor over the pet's drawn pixels, the
+        bubble, the list and the menu (`cursor.rs`; a background app may set the cursor only
+        with `SetsCursorInBackground`, looked up at run time, else the arrow stays); clicks count
+        on the pet's drawn pixels only (`PetLayer::drawn_at`); Esc closes the list and the menu
+        (a key monitor while one is open, needs Accessibility; not on Windows); the second pet's
+        frame images are cached; AppKit's running apps and the Dock's pid are read on the main
+        thread (`menubar::refresh_apps`) and the readers use that copy.
 12. ✅ (partly) Claude Desktop AX experiment (§6): the tree opens with `AXManualAccessibility`,
     chat links give the chat id; the reply-in-progress markers still need a live check with the user.
 13. Sign, notarize, DMG, README/site GIFs and screenshots for macOS (README.md and README.uk.md

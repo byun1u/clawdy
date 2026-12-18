@@ -32,6 +32,7 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{
     NSApplicationDidChangeScreenParametersNotification, NSScreen, NSWorkspace,
+    NSWorkspaceActiveSpaceDidChangeNotification, NSWorkspaceDidActivateApplicationNotification,
     NSWorkspaceDidLaunchApplicationNotification, NSWorkspaceDidTerminateApplicationNotification,
 };
 use objc2_foundation::{
@@ -57,6 +58,7 @@ use objc2_foundation::{NSPoint, NSRect, NSSize};
 
 use crate::ax;
 use crate::bubble::Bubble;
+use crate::cursor;
 use crate::demo::{STATE_MS, STATES};
 use crate::dock::{self, DockPet};
 use crate::focus::{self, Target};
@@ -75,6 +77,10 @@ use clawdy_core::i18n::Language;
 use objc2_app_kit::NSApplication;
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
 
+/// The Esc key's virtual key code.
+const ESC_KEY: u16 = 53;
+/// Look for a full-screen app this often (ms), besides a Space or app switch.
+const COVER_MS: u64 = 2_000;
 /// Check the place again at least this often (ms).
 const CHECK_MS: u64 = 30_000;
 /// Read the settings this often (ms): for `defaults write` from a terminal (the app's own menu
@@ -155,7 +161,7 @@ thread_local! {
 }
 
 /// The pet's click target: transparent, but it takes clicks (`ignoresMouseEvents` false).
-fn hit_panel(mtm: MainThreadMarker) -> Retained<NSPanel> {
+fn hit_panel(mtm: MainThreadMarker) -> (Retained<NSPanel>, Option<cursor::HandCursor>) {
     let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
         mtm.alloc(),
         NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1.0, 1.0)),
@@ -174,7 +180,17 @@ fn hit_panel(mtm: MainThreadMarker) -> Retained<NSPanel> {
             | NSWindowCollectionBehavior::Stationary
             | NSWindowCollectionBehavior::IgnoresCycle,
     );
-    panel
+    let hand = panel
+        .contentView()
+        .map(|v| cursor::hand(mtm, &v, Some(pet_at)));
+    (panel, hand)
+}
+
+/// A drawn pixel of the pet at screen point `p` (the hand cursor; clicks check it in `on_click`).
+fn pet_at(p: NSPoint) -> bool {
+    APP.with(|a| a.borrow().clone())
+        .and_then(|app| app.try_borrow().ok().map(|a| a.pet_drawn_at(p)))
+        .unwrap_or(false)
 }
 
 /// Mouse clicks: in our own windows (the pet, the list) and anywhere else (closes the list).
@@ -235,6 +251,8 @@ fn on_click(e: &NSEvent, ours: bool) {
                 Host::TopBar(t) => t.owns(mtm, w),
                 Host::Dock(_) => false,
             };
+        // only the drawn pixels are the pet (as on Windows): next to it is a click elsewhere
+        let on_pet = on_pet && a.pet_drawn_at(p);
         if on_pet && e.r#type() == NSEventType::LeftMouseDown {
             a.menu.close();
             if a.list.is_open() {
@@ -292,6 +310,12 @@ struct App {
     restart: Rc<Cell<bool>>,
     /// The screen is locked: everything pauses (PROTOCOL §5.3, as on Windows).
     locked: Rc<Cell<bool>>,
+    /// Another Space or app came to the front: look for a full-screen app now.
+    space: Rc<Cell<bool>>,
+    /// A full-screen app covers the main display: the pet hides with the Dock and the menu bar.
+    covered: bool,
+    /// When to look for a full-screen app again (ms since start).
+    covered_at: u64,
     _observers: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
     checked: u64,
     settings_read: u64,
@@ -320,6 +344,10 @@ struct App {
     /// A transparent panel over the pet that takes its clicks (the pet's own panel lets clicks
     /// through to the menus or apps under it).
     hit: Retained<NSPanel>,
+    /// Watches Esc while the list or the menu is open.
+    esc: Option<Retained<AnyObject>>,
+    /// The hand cursor over the pet's drawn pixels.
+    _hit_hand: Option<cursor::HandCursor>,
     /// Reminders wait until then (the list was opened, PROTOCOL §5.3).
     snooze_until: u64,
     _monitors: Vec<Retained<AnyObject>>,
@@ -357,8 +385,16 @@ pub fn run(mtm: MainThreadMarker, over: Overrides) -> bool {
     let dirty = Rc::new(Cell::new(false));
     let restart = Rc::new(Cell::new(false));
     let locked = Rc::new(Cell::new(false));
-    let observers = observe(dirty.clone(), restart.clone(), locked.clone());
+    let space = Rc::new(Cell::new(false));
+    let observers = observe(
+        dirty.clone(),
+        restart.clone(),
+        locked.clone(),
+        space.clone(),
+    );
     let state = over.state.unwrap_or(0);
+    cursor::allow_in_background();
+    let (hit, hit_hand) = hit_panel(mtm);
     let mut app = App {
         rx,
         tx: updates_tx,
@@ -373,7 +409,9 @@ pub fn run(mtm: MainThreadMarker, over: Overrides) -> bool {
         bubble_text: None,
         list: List::new(mtm),
         menu: Menu::new(mtm),
-        hit: hit_panel(mtm),
+        hit,
+        _hit_hand: hit_hand,
+        esc: None,
         snooze_until: 0,
         _monitors: monitors(),
         new_year,
@@ -384,6 +422,9 @@ pub fn run(mtm: MainThreadMarker, over: Overrides) -> bool {
         dirty,
         restart,
         locked,
+        space,
+        covered: false,
+        covered_at: 0,
         _observers: observers,
         checked: 0,
         settings_read: 0,
@@ -454,6 +495,7 @@ fn observe(
     dirty: Rc<Cell<bool>>,
     restart: Rc<Cell<bool>>,
     locked: Rc<Cell<bool>>,
+    space: Rc<Cell<bool>>,
 ) -> Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>> {
     let mut out = Vec::new();
     // the screen locks and unlocks (distributed notifications the login window posts)
@@ -512,6 +554,27 @@ fn observe(
             ws.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block)
         });
     }
+    // a full-screen Space or app may have come to the front
+    for name in unsafe {
+        [
+            NSWorkspaceActiveSpaceDidChangeNotification,
+            NSWorkspaceDidActivateApplicationNotification,
+        ]
+    } {
+        let space = space.clone();
+        let block = RcBlock::new(move |_n: NonNull<NSNotification>| {
+            space.set(true);
+            poke();
+        });
+        out.push(unsafe {
+            ws.addObserverForName_object_queue_usingBlock(
+                Some(name),
+                None,
+                Some(&NSOperationQueue::mainQueue()),
+                &block,
+            )
+        });
+    }
     out
 }
 
@@ -522,6 +585,13 @@ impl App {
 
     fn demo(&self) -> bool {
         self.over.demo || self.over.state.is_some()
+    }
+
+    fn pet_drawn_at(&self, p: NSPoint) -> bool {
+        match &self.host {
+            Host::TopBar(t) => t.drawn_at(p),
+            Host::Dock(d) => d.drawn_at(p),
+        }
     }
 
     fn request(&mut self, shot: Shot) {
@@ -645,6 +715,40 @@ impl App {
         self.snooze_until = unix_ms() + SNOOZE_MS;
         let rows = self.rows();
         self.list.open(mtm, rows, (x, y, toward), &self.i18n);
+        self.watch_esc();
+    }
+
+    /// Esc closes the list and the menu. They never take the keyboard (the app that has it keeps
+    /// it), so a key monitor runs while one is open (global keys need Accessibility; without it
+    /// only a click elsewhere closes them).
+    fn watch_esc(&mut self) {
+        if self.esc.is_some() {
+            return;
+        }
+        let block = RcBlock::new(|e: NonNull<NSEvent>| {
+            if unsafe { e.as_ref() }.keyCode() == ESC_KEY {
+                let close = || -> Option<()> {
+                    let app = APP.with(|a| a.borrow().clone())?;
+                    let mut a = app.try_borrow_mut().ok()?;
+                    a.list.close();
+                    a.menu.close();
+                    Some(())
+                };
+                close();
+            }
+        });
+        self.esc =
+            NSEvent::addGlobalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &block);
+    }
+
+    /// Stops the Esc monitor once the list and the menu are closed.
+    fn unwatch_esc(&mut self) {
+        if !self.list.is_open()
+            && !self.menu.is_open()
+            && let Some(m) = self.esc.take()
+        {
+            unsafe { NSEvent::removeMonitor(&m) };
+        }
     }
 
     /// The menu: three groups (where Clawdy lives with its side, theme, language), each a row
@@ -799,6 +903,7 @@ impl App {
         self.bubble.hide(); // back after the menu closes if its time is not over (Windows)
         let items = self.menu_items(mtm);
         self.menu.open(mtm, items, anchor);
+        self.watch_esc();
     }
 
     /// A menu entry was clicked: save the setting and apply it at once.
@@ -1089,9 +1194,33 @@ fn tick(a: &mut App, mtm: MainThreadMarker) -> u64 {
         a.bubble.hide();
         a.list.close();
         a.menu.close();
+        a.unwatch_esc();
         return 60_000;
     }
     let now = a.now();
+    // a full-screen app hides the Dock and the menu bar: the pet hides with them, as on Windows
+    // (a child of the taskbar); the sessions are still followed
+    if a.space.replace(false) || now >= a.covered_at {
+        a.covered_at = now + COVER_MS;
+        let covered = screens::full_screen_app(mtm);
+        if covered != a.covered {
+            log(&format!("full-screen app: {covered}"));
+            a.covered = covered;
+            match &mut a.host {
+                Host::TopBar(t) => t.set_hidden(covered),
+                Host::Dock(d) => d.set_hidden(covered),
+            }
+        }
+    }
+    if a.covered {
+        a.drain();
+        a.bubble.hide();
+        a.list.close();
+        a.menu.close();
+        a.hit.orderOut(None);
+        a.unwatch_esc();
+        return a.covered_at.saturating_sub(now).max(1);
+    }
     a.drain();
     if a.demo() && now - a.state_since >= STATE_MS {
         if a.over.state.is_none() {
@@ -1153,6 +1282,7 @@ fn tick(a: &mut App, mtm: MainThreadMarker) -> u64 {
         a.list.refresh(mtm, rows, &a.i18n);
     }
     a.menu.refresh(mtm);
+    a.unwatch_esc();
     let state_ms = if a.demo() {
         (a.state_since + STATE_MS).saturating_sub(now)
     } else {

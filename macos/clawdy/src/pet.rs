@@ -117,6 +117,32 @@ impl PetLayer {
         true
     }
 
+    /// Whether the frame shown now has a drawn pixel at `(x, y)` (the parent layer's points):
+    /// clicks and the hand cursor count only there, as on Windows (a layered window lets clicks
+    /// through its clear pixels).
+    pub fn drawn_at(&self, atlas: &Atlas, x: f64, y: f64) -> bool {
+        let Some(((clip_name, frame, mirror, _), _)) = self.last else {
+            return false;
+        };
+        let f = self.layer.frame();
+        let (col, row) = (
+            ((x - f.origin.x) / self.cell).floor(),
+            ((f.origin.y + f.size.height - y) / self.cell).floor(),
+        );
+        let clip = atlas.clip(clip_name);
+        if col < 0.0 || row < 0.0 || col >= clip.w as f64 || row >= clip.h as f64 {
+            return false;
+        }
+        let anchor = if mirror {
+            clip.w - atlas.fw as usize - clip.anchor
+        } else {
+            clip.anchor
+        } as i32;
+        let mut buf = vec![0u32; clip.w * clip.h];
+        atlas.draw(&mut buf, clip.w, clip_name, frame, anchor, 0, 1, mirror);
+        buf[row as usize * clip.w + col as usize] >> 24 != 0
+    }
+
     /// Forget the frame images (the atlas changed: theme, light bar, size).
     pub fn invalidate(&mut self) {
         self.cache.clear();
@@ -161,7 +187,12 @@ pub struct GuestLayer {
     zone_top: f64,
     cell: f64,
     last: Option<(Guest, bool)>,
+    /// Frame images by clip, frame, mirrored and the rows kept above the icon's cut line (a
+    /// scene replays the same few frames).
+    cache: HashMap<GuestKey, CFRetained<CGImage>>,
 }
+
+type GuestKey = (&'static str, usize, bool, Option<i32>);
 
 impl GuestLayer {
     pub fn new(cell: f64, x: f64, zone_top: f64) -> GuestLayer {
@@ -176,6 +207,7 @@ impl GuestLayer {
             zone_top,
             cell,
             last: None,
+            cache: HashMap::new(),
         }
     }
 
@@ -203,20 +235,30 @@ impl GuestLayer {
         } else {
             clip.anchor
         } as i32;
-        let mut buf = vec![0u32; clip.w * clip.h];
-        atlas.draw(&mut buf, clip.w, g.clip, g.frame, anchor, 0, 1, mirror);
-        if let Some(cut) = g.cut {
-            // behind the icon: nothing at or past the cut line
-            let from = ((cut - g.pos).clamp(0, clip.h as i32) as usize) * clip.w;
-            buf[from..].fill(0);
+        // behind the icon: nothing at or past the cut line
+        let rows = g.cut.map(|cut| (cut - g.pos).clamp(0, clip.h as i32));
+        let key = (g.clip, g.frame, mirror, rows);
+        if !self.cache.contains_key(&key) {
+            if self.cache.len() >= CACHE_MAX {
+                self.cache.clear();
+            }
+            let mut buf = vec![0u32; clip.w * clip.h];
+            atlas.draw(&mut buf, clip.w, g.clip, g.frame, anchor, 0, 1, mirror);
+            if let Some(rows) = rows {
+                buf[rows as usize * clip.w..].fill(0);
+            }
+            let Some(img) = image(&buf, clip.w, clip.h) else {
+                return true;
+            };
+            self.cache.insert(key, img);
         }
-        let Some(img) = image(&buf, clip.w, clip.h) else {
+        let Some(img) = self.cache.get(&key) else {
             return true;
         };
         let c = self.cell;
         CATransaction::begin();
         CATransaction::setDisableActions(true);
-        let contents: &AnyObject = unsafe { &*(&*img as *const CGImage).cast() };
+        let contents: &AnyObject = unsafe { &*(&**img as *const CGImage).cast() };
         unsafe { self.layer.setContents(Some(contents)) };
         self.layer.setFrame(CGRect::new(
             CGPoint::new(

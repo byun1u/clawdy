@@ -65,7 +65,8 @@ struct Hover {
     on: Arc<AtomicBool>,
     /// The icons' extent along the Dock in AppKit points, while magnified.
     extent: Arc<Mutex<Option<(f64, f64)>>>,
-    /// Where the mouse counts as over the Dock: (edge, strip thickness, display frame).
+    /// Where the mouse counts as over the Dock: (edge, depth from the display's edge, display
+    /// frame).
     area: Arc<Mutex<Option<(DockEdge, f64, Rect)>>>,
     /// The Dock at rest (AX list frame and one tile's width), read on request when the mouse is
     /// not over it: frames are exact at rest, unlike the tile-size setting (macOS shrinks a Dock
@@ -363,23 +364,21 @@ fn log(msg: &str) {
     }
 }
 
-/// Left of the icons on a bottom Dock: laptop clips and scenes mirrored (as the Windows left zone).
-/// The pet's home is next to the icons, so the wide clips (the needs-permission scene reaches
-/// 60 cells to one side) must open away from them: right of a bottom Dock's icons they are
-/// mirrored (the Windows left zone), left of them not.
+/// Mirrored as on Windows (PROTOCOL §5): left of a bottom Dock's icons (the Windows left zone),
+/// and on a left Dock (facing the desktop, as on a vertical Windows taskbar). The home is at the
+/// zone's far end, so the wide clips (the needs-permission scene reaches 60 cells to one side)
+/// open towards the icons, inside the zone, as on Windows.
 fn mirrored(l: &Layout) -> bool {
-    match l.place {
-        // a side Dock: facing the desktop, as on a vertical Windows taskbar (PROTOCOL §5.4)
+    matches!(
+        l.place,
         Placed::Dock {
             edge: DockEdge::Left,
             ..
-        } => true,
-        Placed::Dock {
-            side: Side::Right,
+        } | Placed::Dock {
+            side: Side::Left,
             edge: DockEdge::Bottom,
-        } => true,
-        _ => false,
-    }
+        }
+    )
 }
 
 /// A side Dock: a panel over the Dock's whole column for the second pet of the scenes, which
@@ -542,7 +541,7 @@ impl DockPet {
                 .readings
                 .screens
                 .get(l.screen)
-                .map(|s| (edge, self.strip, s.frame)),
+                .map(|s| (edge, self.readings.dock.hover_depth(self.strip), s.frame)),
             _ => None,
         };
         if let Ok(mut a) = self.hover.area.lock() {
@@ -571,6 +570,7 @@ impl DockPet {
         if fresh {
             self.readings = readings(mtm, self.bar.as_ref(), &self.hover);
             self.strip = strip_now(mtm);
+            self.set_hover_area(); // the magnified size may have changed
             if !self.hover.on.load(Ordering::Relaxed) {
                 self.hover.request_rest(); // used by the next layout (0.5 s while busy)
             }
@@ -764,6 +764,12 @@ impl DockPet {
         }
     }
 
+    /// A drawn pixel of the pet at screen point `p` (clicks and the hand cursor).
+    pub fn drawn_at(&self, p: NSPoint) -> bool {
+        let o = self.panel.frame().origin;
+        self.pet.drawn_at(&self.atlas, p.x - o.x, p.y - o.y)
+    }
+
     /// The side of the icons the pet is on now.
     pub fn side(&self) -> Side {
         match self.layout.place {
@@ -783,6 +789,19 @@ impl DockPet {
         p.atlas_changed(&self.atlas, now);
         self.player = p;
         self.player.x = self.bounds().home;
+    }
+
+    /// A full-screen app hides the Dock: the pet hides with it (its second pet comes back with
+    /// the next frame that has one).
+    pub fn set_hidden(&mut self, hidden: bool) {
+        if hidden {
+            self.panel.orderOut(None);
+            if let Some(g) = &self.guest {
+                g.panel.orderOut(None);
+            }
+        } else {
+            self.panel.orderFrontRegardless();
+        }
     }
 
     pub fn stop(&mut self) {

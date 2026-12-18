@@ -10,7 +10,7 @@ use objc2_core_foundation::{CFArray, CFString};
 use objc2_core_graphics::{
     CGDisplayIsBuiltin, CGWindowListCopyWindowInfo, CGWindowListOption, kCGNullWindowID,
     kCGWindowAlpha, kCGWindowBounds, kCGWindowIsOnscreen, kCGWindowLayer, kCGWindowName,
-    kCGWindowOwnerName,
+    kCGWindowOwnerName, kCGWindowOwnerPID,
 };
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSRect, NSString, NSUserDefaults};
 
@@ -73,6 +73,7 @@ pub fn dock_prefs() -> DockPrefs {
         tile_size: num("tilesize").map_or(48.0, |n| n.doubleValue()),
         autohide: num("autohide").is_some_and(|n| n.boolValue()),
         magnification: num("magnification").is_some_and(|n| n.boolValue()),
+        large_size: num("largesize").map_or(128.0, |n| n.doubleValue()),
     }
 }
 
@@ -223,6 +224,54 @@ pub fn system_windows(mtm: MainThreadMarker) -> Vec<SysWindow> {
         });
     }
     out
+}
+
+/// An app shows a window over the whole main display: its own full-screen Space, or a full-screen
+/// mode of its own (video calls, games, presentations). The Dock and the menu bar are hidden then,
+/// and the pet hides with them, as on Windows (a child of the taskbar). A normal window never
+/// covers the menu bar, so a layer-0 window as big as the display is full screen. Reading only:
+/// bounds, layers and owners need no permission. About 1 ms on the M1.
+pub fn full_screen_app(mtm: MainThreadMarker) -> bool {
+    let Some(main) = NSScreen::screens(mtm).firstObject() else {
+        return false;
+    };
+    let size = main.frame().size;
+    // kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements
+    let Some(list) = CGWindowListCopyWindowInfo(CGWindowListOption(1 | 16), kCGNullWindowID) else {
+        return false;
+    };
+    let list: &NSArray<NSDictionary<NSString, AnyObject>> =
+        unsafe { &*(&*list as *const CFArray).cast() };
+    let key = |k: &CFString| -> &NSString { unsafe { &*(k as *const CFString).cast() } };
+    let me = std::process::id() as i64;
+    list.iter().any(|w| {
+        let num = |k: &CFString| {
+            w.objectForKey(key(k))
+                .and_then(|v| v.downcast::<NSNumber>().ok())
+        };
+        if num(unsafe { kCGWindowLayer }).map_or(-1, |n| n.longLongValue()) != 0
+            || num(unsafe { kCGWindowOwnerPID }).map_or(me, |n| n.longLongValue()) == me
+            || num(unsafe { kCGWindowAlpha }).is_some_and(|n| n.doubleValue() <= 0.0)
+        {
+            return false;
+        }
+        let Some(b) = w
+            .objectForKey(key(unsafe { kCGWindowBounds }))
+            .and_then(|v| v.downcast::<NSDictionary>().ok())
+        else {
+            return false;
+        };
+        let field = |k: &str| {
+            b.objectForKey(&NSString::from_str(k))
+                .and_then(|v| v.downcast::<NSNumber>().ok())
+                .map_or(f64::NAN, |n| n.doubleValue())
+        };
+        // CoreGraphics bounds: from the main display's top left
+        field("X") <= 0.0
+            && field("Y") <= 0.0
+            && field("X") + field("Width") >= size.width
+            && field("Y") + field("Height") >= size.height
+    })
 }
 
 /// The `--print-screen` report (later also "Copy diagnostics"): no personal data.

@@ -2,6 +2,9 @@
 //! (`ax.rs`): the right edge of the frontmost app's menus, the left edge of the status items and
 //! the Dock's tile counts.
 //! The main thread only reads the latest values (`Bar::get`); nothing here blocks it.
+//! AppKit's list of running apps is kept up to date by the main thread's run loop, so the main
+//! thread reads it (`refresh_apps`, at the start and on every launch, quit or switch) and the
+//! background readers use that copy.
 //!
 //! Event-driven, to stay near 0 % CPU: an app launched, quit or came to the front (workspace
 //! notifications, `Bar::watch`) → read now; a launched app again 1 s and 5 s later (status items
@@ -11,6 +14,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -111,6 +115,7 @@ impl Drop for Observers {
 impl Bar {
     /// Starts the reader thread (call once Accessibility is granted).
     pub fn start() -> Bar {
+        refresh_apps();
         let (poke, rx) = mpsc::channel();
         let bar = Bar {
             edges: Arc::default(),
@@ -138,6 +143,7 @@ impl Bar {
             NSWorkspace::sharedWorkspace().notificationCenter(),
             &names,
             move || {
+                refresh_apps();
                 let _ = poke.send(());
             },
         )
@@ -153,17 +159,36 @@ impl Bar {
     }
 }
 
-/// (pid, frontmost) of every running app.
-fn running() -> Vec<(i32, bool)> {
+/// (pid, frontmost) of every running app, as the main thread last read them.
+static APPS: Mutex<Vec<(i32, bool)>> = Mutex::new(Vec::new());
+/// The Dock's pid, as the main thread last read it (0: none).
+static DOCK: AtomicI32 = AtomicI32::new(0);
+
+/// Reads the running apps and the Dock's pid for the background readers (main thread).
+pub fn refresh_apps() {
     let ws = NSWorkspace::sharedWorkspace();
     let front = ws.frontmostApplication().map(|a| a.processIdentifier());
-    ws.runningApplications()
+    let apps = ws
+        .runningApplications()
         .iter()
         .map(|a| {
             let pid = a.processIdentifier();
             (pid, Some(pid) == front)
         })
-        .collect()
+        .collect();
+    if let Ok(mut g) = APPS.lock() {
+        *g = apps;
+    }
+    let dock = NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(
+        "com.apple.dock",
+    ))
+    .firstObject()
+    .map_or(0, |a| a.processIdentifier());
+    DOCK.store(dock, Ordering::Relaxed);
+}
+
+fn running() -> Vec<(i32, bool)> {
+    APPS.lock().map(|g| g.clone()).unwrap_or_default()
 }
 
 fn run(edges: Arc<Mutex<Edges>>, rx: Receiver<()>) {
@@ -238,12 +263,9 @@ fn run(edges: Arc<Mutex<Edges>>, rx: Receiver<()>) {
     }
 }
 
+/// The Dock's pid (any thread; `refresh_apps` reads it).
 pub fn dock_pid() -> Option<i32> {
-    NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(
-        "com.apple.dock",
-    ))
-    .firstObject()
-    .map(|a| a.processIdentifier())
+    Some(DOCK.load(Ordering::Relaxed)).filter(|&p| p > 0)
 }
 
 fn put(items: &mut HashMap<i32, Vec<(f64, f64)>>, pid: i32, found: Vec<(f64, f64)>) {

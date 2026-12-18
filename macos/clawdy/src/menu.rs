@@ -102,6 +102,8 @@ fn height(i: &Item) -> f64 {
 }
 
 pub struct Menu {
+    /// The hand cursor over it (rows are clicked, as on Windows).
+    _hand: Option<crate::cursor::HandCursor>,
     panel: Retained<NSPanel>,
     /// Drawn into, over the glass.
     content: Retained<objc2_app_kit::NSView>,
@@ -138,7 +140,11 @@ impl Menu {
         );
         // the system's own backdrop: Liquid Glass on macOS 26+, the menu material on 15
         let content = crate::glass::install(mtm, &panel, RADIUS);
+        let hand = panel
+            .contentView()
+            .map(|v| crate::cursor::hand(mtm, &v, None));
         Menu {
+            _hand: hand,
             panel,
             content,
             items: Vec::new(),

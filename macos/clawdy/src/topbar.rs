@@ -543,6 +543,18 @@ impl TopBar {
         ))
     }
 
+    /// A drawn pixel of the pet at screen point `p` (clicks and the hand cursor). The status
+    /// item takes clicks anywhere on it, like every status item.
+    pub fn drawn_at(&self, p: NSPoint) -> bool {
+        match &self.host {
+            Host::Item { .. } => true,
+            Host::Panel { panel, .. } => {
+                let o = panel.frame().origin;
+                self.pet.drawn_at(&self.atlas, p.x - o.x, p.y - o.y)
+            }
+        }
+    }
+
     /// The status item's window (its clicks are the pet's).
     pub fn owns(&self, mtm: MainThreadMarker, w: &NSWindow) -> bool {
         match &self.host {
@@ -570,6 +582,24 @@ impl TopBar {
         p.atlas_changed(&self.atlas, now);
         self.player = p;
         self.player.x = self.bounds().home;
+    }
+
+    /// A full-screen app hides the menu bar: the panel place hides with it (a status item is in
+    /// the bar and hides by itself).
+    pub fn set_hidden(&mut self, hidden: bool) {
+        let panels = match &self.host {
+            Host::Panel { panel, .. } => Some(panel),
+            Host::Item { .. } => None,
+        }
+        .into_iter()
+        .chain(self.snow_panel.as_ref().map(|(p, _, _)| p));
+        for p in panels {
+            if hidden {
+                p.orderOut(None);
+            } else {
+                p.orderFrontRegardless();
+            }
+        }
     }
 
     pub fn stop(&mut self) {

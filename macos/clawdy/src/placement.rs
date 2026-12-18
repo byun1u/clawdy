@@ -158,6 +158,21 @@ pub struct DockPrefs {
     pub tile_size: f64,
     pub autohide: bool,
     pub magnification: bool,
+    /// The magnified icon size (`largesize`, points).
+    pub large_size: f64,
+}
+
+impl DockPrefs {
+    /// How far from the screen edge the mouse still magnifies the Dock: its strip, plus what
+    /// the magnified icons rise above it (the mouse on a magnified icon's top keeps the Dock
+    /// magnified, M1, macOS 27.3) and a margin.
+    pub fn hover_depth(&self, strip: f64) -> f64 {
+        if self.magnification {
+            strip + (self.large_size - self.tile_size).max(0.0) + 8.0
+        } else {
+            strip
+        }
+    }
 }
 
 /// The Dock icons' length along the Dock, from what the preferences and running apps say.
@@ -651,12 +666,13 @@ fn dock(r: &Readings, side: Side) -> Result<Layout, Option<Why>> {
         return Err(Some(Why::NoRoom));
     };
     let (a, b) = range(side);
-    // home: beside a bottom Dock next to the icons; beside a side Dock at the bottom of the
-    // zone, as on a vertical Windows taskbar (PROTOCOL §5.4; above the icons that is next to
-    // them, below them the screen's bottom)
+    // home: beside a bottom Dock at the zone's far end (the screen's edge), as on the Windows
+    // taskbar (next to the tray, or the taskbar's left end); beside a side Dock at the bottom
+    // of the zone, as on a vertical Windows taskbar (PROTOCOL §5.4; above the icons that is
+    // next to them, below them the screen's bottom)
     let home_along = match (side, vertical) {
-        (Side::Left, false) => b - pet_len,
-        (Side::Right, false) | (_, true) => a,
+        (Side::Right, false) => b - pet_len,
+        (Side::Left, false) | (_, true) => a,
     };
     let (zone, home) = match edge {
         DockEdge::Bottom => (
@@ -804,6 +820,7 @@ mod tests {
                 tile_size: 40.0,
                 autohide: false,
                 magnification: true,
+                large_size: 64.0,
             },
             status_left: Some(1100.0),
             menus_right: None,
@@ -1088,15 +1105,15 @@ mod tests {
             }
         );
         assert_eq!(l.zone, rect(944.0, 0.0, 496.0, 60.0));
-        // next to the icons, the pet sized from their line, feet where the glass ends (5.5)
-        assert_eq!(l.home, (944.0, 3.5));
+        // at the zone's far end (as on Windows), feet where the glass ends (5.5)
+        assert_eq!(l.home, (1440.0 - l.pet.w, 3.5));
         let left = Choice {
             dock_side: Side::Left,
             ..choice(PlaceKind::Dock)
         };
         let l = layout(&r, left);
         assert_eq!(l.zone, rect(0.0, 0.0, 496.0, 60.0));
-        assert_eq!(l.home.0, 496.0 - l.pet.w);
+        assert_eq!(l.home.0, 0.0);
     }
 
     #[test]
