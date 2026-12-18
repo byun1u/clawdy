@@ -392,7 +392,11 @@ The closest to Windows: the Dock is the taskbar, its icons are the taskbar icons
   window shows; once the app's own full-screen Space is shown they are visible again (the
   system keeps them out of it with no flash, and they slide back in with the desktop). Still on
   the pet's Space a second later, it is a mode of the app's own (a call, a game): ordered out,
-  back as soon as it ends. Never shown over either (the user found the second over a call odd). No bubble,
+  back as soon as it ends. Never shown over either (the user found the second over a call odd).
+  Where it was hidden or invisible it fades back in (0.25 s) once the check finds the app gone:
+  after a switch from a full-screen Space with Ctrl+arrow or a swipe (no notice before the
+  switch ends) the desktop slides in first and the pet fades in a moment later; switches
+  between desktops are unchanged (checked: desktop 1 → 2 → Claude Desktop full screen → 2 → 1). No bubble,
   list or menu meanwhile. Checked with screenshots every 0.2 s: native enter and exit, a
   borderless window that hides the Dock and the menu bar, a second desktop. An auto-hiding
   Dock: not done yet.

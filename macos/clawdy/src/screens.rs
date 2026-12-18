@@ -5,8 +5,12 @@
 
 use objc2::MainThreadMarker;
 use objc2::runtime::AnyObject;
+use std::ptr::NonNull;
+
+use block2::RcBlock;
 use objc2_app_kit::{
-    NSApplicationActivationPolicy, NSScreen, NSWindow, NSWindowCollectionBehavior, NSWorkspace,
+    NSAnimatablePropertyContainer, NSAnimationContext, NSApplicationActivationPolicy, NSScreen,
+    NSWindow, NSWindowCollectionBehavior, NSWorkspace,
 };
 use objc2_core_foundation::{CFArray, CFString};
 use objc2_core_graphics::{
@@ -291,6 +295,11 @@ pub enum Cover {
     Hidden,
 }
 
+/// How long the pet takes to fade back in where it was hidden or invisible (s): it comes back
+/// only once the check says the full-screen app is gone, after the desktop slid in, so it
+/// fades in instead of popping up. A desktop switch with the pet shown changes nothing.
+const FADE_IN_S: f64 = 0.25;
+
 /// Applies `cover` to one of the pet's windows; `show`: order it in again when shown.
 pub fn apply_cover(w: &NSWindow, cover: Cover, show: bool) {
     let every = NSWindowCollectionBehavior::CanJoinAllSpaces
@@ -300,9 +309,21 @@ pub fn apply_cover(w: &NSWindow, cover: Cover, show: bool) {
     match cover {
         Cover::Shown => {
             w.setCollectionBehavior(every);
-            w.setAlphaValue(1.0);
-            if show && !w.isVisible() {
-                w.orderFrontRegardless();
+            let hidden = !w.isVisible();
+            if hidden && !show {
+                w.setAlphaValue(1.0); // ordered in later by its owner
+                return;
+            }
+            if hidden || w.alphaValue() < 1.0 {
+                if hidden {
+                    w.setAlphaValue(0.0);
+                    w.orderFrontRegardless();
+                }
+                let block = RcBlock::new(|ctx: NonNull<NSAnimationContext>| {
+                    unsafe { ctx.as_ref() }.setDuration(FADE_IN_S);
+                    w.animator().setAlphaValue(1.0);
+                });
+                NSAnimationContext::runAnimationGroup(&block);
             }
         }
         Cover::Pinned => {
