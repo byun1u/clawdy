@@ -258,7 +258,19 @@ accessibility tree unless a screen reader is on). Sources:
     (the user has seen them). There is no `working` state for chats (toasts only arrive at the end).
   - Undocumented store: if the schema changes, the feature switches itself off silently.
   - `UserNotificationListener` was rejected: it needs package identity (MSIX / sparse package).
-- **macOS:** to be investigated (Notification Center has no public read API; see docs/macos.md).
+- **macOS (implemented 2026-12-18, needs the Accessibility permission):** Claude Desktop's web
+  content joins the accessibility tree when Clawdy sets `AXManualAccessibility` on its app element
+  (docs/macos.md §6). Every 2 s, only while Claude Desktop runs, a background thread reads the open
+  chat: a reply is in progress while the composer shows the **"Stop response"** button; the title
+  is the label of the "‹title›, rename session" button (English UI labels; another UI language →
+  no chat detection). The open chat only: macOS shows nothing of the others.
+  - "Stop response" appears → session `desktop-chat:<title>` → `working` (the pet types).
+  - It goes away → `waiting` from now until the chat's next reply, as a console session after
+    `Stop` (the user chose this over the Windows rule: a chat waits like a console does, even when
+    Claude Desktop is in front, and is not cleared when it comes to the front).
+  - Another chat opened while a reply runs → that session is dropped (its end is not seen).
+  - Claude Desktop quits → its chats are dropped, as a console session whose process ended.
+  - Titles stay in memory: never written to disk or logs.
 - Possible fallback (not implemented): Claude Desktop process activity → aggregate `working`.
 
 Opening: `claude://claude.ai/chat/{conversation-id}` when the id is known, otherwise just

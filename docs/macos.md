@@ -497,9 +497,11 @@ Ask for the Accessibility permission as in §1.2, when this feature is first use
   SQLite: `app`, `record`, `delivered`…) was readable from a terminal that has Full Disk Access;
   whether Clawdy can read it without that permission is not known, and it is undocumented.
   Claude Desktop's bundle id is `com.anthropic.claudefordesktop`.
-- Decision for now: no Claude Desktop chat detection on macOS until the streaming markers are
-  confirmed (an open question for the user); privacy rule if it ships: titles stay in memory,
-  nothing about chats is written to disk or logs.
+- Live check with the user (2026-12-18): while a reply streams the composer shows a
+  **"Stop response"** button (from send to the end; "Send message" before, "Retry" / "Read aloud"
+  after); the chat's title is the label of the "‹title›, rename session" button (a new chat is
+  "New chat" for a second first). Shipped (step 12): titles stay in memory, nothing about chats
+  is written to disk or logs.
 
 ## 7. Focusing the existing window
 
@@ -732,8 +734,12 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
         it); the second pet's
         frame images are cached; AppKit's running apps and the Dock's pid are read on the main
         thread (`menubar::refresh_apps`) and the readers use that copy.
-12. ✅ (partly) Claude Desktop AX experiment (§6): the tree opens with `AXManualAccessibility`,
-    chat links give the chat id; the reply-in-progress markers still need a live check with the user.
+12. ✅ Claude Desktop chats (§6, `desktop.rs`, PROTOCOL §6): with AX, the open chat's "Stop
+    response" button = a reply in progress (pet types), its end = waiting like a console session
+    (the user's rule); the title from "‹title›, rename session", in memory only. Checked live
+    with the user (2026-12-18): typing during the reply, waiting after; no title in the log.
+    Cost: the reader thread ≤ 0.05 s CPU a minute (the two toolbars are found once, then read
+    alone). Limits: the open chat only; English UI labels.
 13. Sign, notarize, DMG, README/site GIFs and screenshots for macOS (README.md and README.uk.md
     together; the site's macOS "coming soon" becomes a download).
     - Done (2026-12-18): self-update (PROTOCOL §7, `update.rs`, shared `core::release`; menu

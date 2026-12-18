@@ -15,6 +15,7 @@ mod app;
 mod ax;
 mod bubble;
 mod demo;
+mod desktop;
 mod dock;
 mod focus;
 mod glass;

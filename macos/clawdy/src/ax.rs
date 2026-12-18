@@ -36,7 +36,7 @@ pub fn ask() -> bool {
     unsafe { AXIsProcessTrustedWithOptions(Some(options.as_opaque())) }
 }
 
-fn attr(e: &AXUIElement, name: &str) -> Option<CFRetained<CFType>> {
+pub(crate) fn attr(e: &AXUIElement, name: &str) -> Option<CFRetained<CFType>> {
     let name = CFString::from_str(name);
     let mut out: *const CFType = std::ptr::null();
     let err = unsafe { e.copy_attribute_value(&name, NonNull::from(&mut out)) };
@@ -105,13 +105,13 @@ pub fn status_items(pid: i32) -> Vec<(f64, f64)> {
     bar_items(pid, "AXExtrasMenuBar")
 }
 
-fn element(a: &CFArray, i: usize) -> Option<CFRetained<AXUIElement>> {
+pub(crate) fn element(a: &CFArray, i: usize) -> Option<CFRetained<AXUIElement>> {
     let item = unsafe { a.value_at_index(i as _) }.cast::<CFType>();
     let item: &AXUIElement = unsafe { item.as_ref()? }.downcast_ref()?;
     Some(item.retain())
 }
 
-fn text(e: &AXUIElement, a: &str) -> Option<String> {
+pub(crate) fn text(e: &AXUIElement, a: &str) -> Option<String> {
     Some(attr(e, a)?.downcast_ref::<CFString>()?.to_string())
 }
 

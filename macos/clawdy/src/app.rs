@@ -58,6 +58,7 @@ use objc2_foundation::{NSPoint, NSRect, NSSize};
 use crate::ax;
 use crate::bubble::Bubble;
 use crate::demo::{STATE_MS, STATES};
+use crate::desktop;
 use crate::dock::{self, DockPet};
 use crate::focus::{self, Target};
 use crate::hooks;
@@ -132,6 +133,8 @@ pub struct Overrides {
 /// From the background threads to the main thread.
 enum Msg {
     Event(Event),
+    /// The open Claude Desktop chat (desktop.rs).
+    Chat(desktop::Chat),
     Procs(Snapshot),
     Update(UpdateNews),
 }
@@ -359,6 +362,8 @@ struct App {
     store: Store,
     /// Notices a turn the user interrupted (no hook runs then, PROTOCOL §1).
     interrupts: InterruptWatch,
+    /// Claude Desktop's open chat is read (desktop.rs; once Accessibility is granted).
+    desktop_watched: bool,
     interrupts_at: u64,
     brain: Brain,
     claude_running: bool,
@@ -426,6 +431,7 @@ pub fn run(mtm: MainThreadMarker, over: Overrides) -> bool {
         update: Updates::default(),
         store: Store::default(),
         interrupts: InterruptWatch::default(),
+        desktop_watched: false,
         interrupts_at: 0,
         brain: Brain::default(),
         claude_running: false,
@@ -751,6 +757,7 @@ impl App {
                     }
                 }
                 Msg::Update(news) => self.on_update(news),
+                Msg::Chat(chat) => self.on_chat(chat),
                 Msg::Procs(snap) => {
                     if snap.claude_running && !self.claude_running {
                         self.last_activity = unix_ms(); // Claude was just started: wake up
@@ -762,6 +769,55 @@ impl App {
                 }
             }
         }
+    }
+
+    /// The open Claude Desktop chat changed (PROTOCOL §6). Its title is never logged.
+    fn on_chat(&mut self, chat: desktop::Chat) {
+        let now = unix_ms();
+        let event = |name: &str, title: &str| Event {
+            event: name.into(),
+            session_id: format!("desktop-chat:{title}"),
+            cwd: Some(title.into()),
+            notification_type: None,
+            host: "desktop-chat".into(),
+            claude_pid: None,
+            transcript: None,
+            ts: now,
+        };
+        let e = match &chat {
+            desktop::Chat::Working(t) => {
+                log("Claude Desktop chat: working");
+                self.last_activity = now;
+                event("UserPromptSubmit", t)
+            }
+            // it waits for the user until the next message, as a console session does
+            desktop::Chat::Finished(t) => {
+                log("Claude Desktop chat: finished, waiting");
+                event("Stop", t)
+            }
+            desktop::Chat::Gone(t) => event("SessionEnd", t),
+            desktop::Chat::Quit => {
+                // Claude Desktop quit: its chats go, as a console session whose process ended
+                self.store.clear_host("desktop-chat");
+                return;
+            }
+        };
+        if self.store.apply(&e) == Some(OneShot::Done) {
+            self.request(Shot::Done);
+        }
+    }
+
+    /// Starts reading Claude Desktop's open chat once Accessibility is granted.
+    fn watch_desktop(&mut self) {
+        if self.desktop_watched || !ax::trusted() {
+            return;
+        }
+        self.desktop_watched = true;
+        let tx = self.tx.clone();
+        desktop::watch(move |chat| {
+            let _ = tx.send(Msg::Chat(chat));
+            poke();
+        });
     }
 
     /// The base state from the sessions (PROTOCOL §5.1) and the reminder to play (§5.3).
@@ -1353,6 +1409,7 @@ fn tick(a: &mut App, mtm: MainThreadMarker) -> u64 {
     }
     if now - a.settings_read >= SETTINGS_MS {
         a.settings_read = now;
+        a.watch_desktop(); // Accessibility may have been granted since
         let c = effective(settings::load(|| screens::screens(mtm)), &a.over);
         if (c.place, c.notch_side, c.dock_side)
             != (a.choice.place, a.choice.notch_side, a.choice.dock_side)
