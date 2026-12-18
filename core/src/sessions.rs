@@ -21,7 +21,46 @@ pub struct Event {
     pub claude_pid: Option<u32>,
     /// The session's transcript file (PROTOCOL §2), to notice an interrupted turn.
     pub transcript: Option<String>,
+    /// The terminal pane the session runs in (PROTOCOL §2 `term`), to bring it forward.
+    pub term: Term,
     pub ts: u64,
+}
+
+/// Where a session's terminal pane is (PROTOCOL §2 `term`); empty fields: unknown.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Term {
+    pub tty: Option<String>,
+    pub tmux_pane: Option<String>,
+    /// `TMUX`: the tmux server's socket, its pid and the session (`/tmp/tmux-501/default,123,0`).
+    pub tmux: Option<String>,
+    pub wezterm_pane: Option<String>,
+    pub kitty_window_id: Option<String>,
+    pub kitty_listen_on: Option<String>,
+    pub wt_session: Option<String>,
+}
+
+impl Term {
+    fn parse(v: &Value) -> Term {
+        let s = |k: &str| {
+            v.get(k)
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty() && s.len() < 512)
+                .map(str::to_owned)
+        };
+        Term {
+            tty: s("tty"),
+            tmux_pane: s("tmux_pane"),
+            tmux: s("tmux"),
+            wezterm_pane: s("wezterm_pane"),
+            kitty_window_id: s("kitty_window_id"),
+            kitty_listen_on: s("kitty_listen_on"),
+            wt_session: s("wt_session"),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        *self == Term::default()
+    }
 }
 
 impl Event {
@@ -39,6 +78,7 @@ impl Event {
                 .and_then(Value::as_u64)
                 .map(|p| p as u32),
             transcript: s("transcript").filter(|t| transcript_allowed(t)),
+            term: v.get("term").map(Term::parse).unwrap_or_default(),
             // a time from the future would make every real event after it look old
             ts: v.get("ts").and_then(Value::as_u64)?.min(future_limit()),
         })
@@ -171,6 +211,8 @@ pub struct Session {
     last_ts: u64,
     /// The transcript file, to notice an interrupted turn (PROTOCOL §1).
     transcript: Option<String>,
+    /// The terminal pane, as the latest event said.
+    pub term: Term,
 }
 
 impl Session {
@@ -291,6 +333,7 @@ impl Store {
                 working_since: None,
                 last_ts: 0,
                 transcript: None,
+                term: Term::default(),
             });
         if e.ts < s.last_ts {
             return None; // hooks run asynchronously: ignore a late, older event
@@ -304,6 +347,9 @@ impl Store {
         }
         if e.transcript.is_some() {
             s.transcript.clone_from(&e.transcript);
+        }
+        if !e.term.is_empty() {
+            s.term.clone_from(&e.term);
         }
         s.host.clone_from(&e.host);
 
@@ -439,6 +485,7 @@ mod tests {
             host: "cli".into(),
             claude_pid: Some(42),
             transcript: None,
+            term: Term::default(),
             ts,
         }
     }
@@ -542,6 +589,7 @@ mod tests {
             (e.event.as_str(), e.host.as_str(), e.claude_pid, e.ts),
             ("Stop", "desktop-code", Some(7), 5)
         );
+        assert_eq!(e.term.wt_session.as_deref(), Some("w"));
     }
 
     #[test]

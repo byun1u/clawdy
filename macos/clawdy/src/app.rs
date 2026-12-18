@@ -134,7 +134,7 @@ pub struct Overrides {
 
 /// From the background threads to the main thread.
 enum Msg {
-    Event(Event),
+    Event(Box<Event>),
     /// The open Claude Desktop chat (desktop.rs).
     Chat(desktop::Chat),
     Procs(Snapshot),
@@ -398,7 +398,7 @@ pub fn run(mtm: MainThreadMarker, over: Overrides) -> bool {
     let events = tx.clone();
     let updates_tx = tx.clone();
     match hooks::serve(move |e| {
-        let _ = events.send(Msg::Event(e));
+        let _ = events.send(Msg::Event(Box::new(e)));
         poke();
     }) {
         Ok(()) => {}
@@ -789,6 +789,7 @@ impl App {
             host: "desktop-chat".into(),
             claude_pid: None,
             transcript: None,
+            term: Default::default(),
             ts: now,
         };
         let e = match &chat {
@@ -898,6 +899,7 @@ impl App {
                     host: s.host.clone(),
                     claude_pid: s.pid,
                     cwd: s.cwd.clone(),
+                    term: s.term.clone(),
                 },
             })
             .collect()

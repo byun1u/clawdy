@@ -505,6 +505,18 @@ Ask for the Accessibility permission as in §1.2, when this feature is first use
 
 ## 7. Focusing the existing window
 
+**As built (2026-12-18, universal):** the host app is the outermost `.app` among the Claude Code
+process's ancestors (an editor's helper app counts as the editor), with the pid of its own
+process. tmux first: `select-window`/`select-pane` on the hook's `TMUX_PANE` (and `switch-client`
+when no client shows its session), run with the server's own binary and socket (`TMUX`), then the
+client's terminal. Terminal.app and iTerm2 by `tty` (AppleScript); WezTerm `wezterm cli
+activate-pane`; kitty `kitten @ focus-window` (needs its remote control); any other terminal or
+editor (VS Code, Cursor, Windsurf, VSCodium, Ghostty, Warp, Alacritty…): the window whose title has
+the session's folder is raised with Accessibility, then the app is activated; VS Code is no longer
+opened with `open -a … <folder>` (that could open a new window). Checked on the M1: Terminal.app
+(`--focus-pid`, a development flag); the others are not installed here and were checked by build
+only.
+
 | Host | How |
 |---|---|
 | Terminal.app | AppleScript: for each window/tab, compare `tty of tab` with the session's tty → `set selected tab`, `set index of window to 1`, `activate` |

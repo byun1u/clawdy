@@ -264,6 +264,7 @@ pub fn watch(target: usize, msg: u32) {
                 host: "desktop-chat".into(),
                 claude_pid: None,
                 transcript: None,
+                term: Default::default(),
                 ts: filetime_to_unix_ms(arrival),
             };
             let boxed = Box::into_raw(Box::new(event));

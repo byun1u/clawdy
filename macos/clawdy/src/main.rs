@@ -60,6 +60,19 @@ fn main() {
             settings_arg.as_deref(),
         ));
     }
+    // development: `--focus-pid <pid> [--cwd <dir>]` brings that process's window forward
+    if let Some(pid) = args
+        .iter()
+        .position(|a| a == "--focus-pid")
+        .and_then(|i| args.get(i + 1)?.parse().ok())
+    {
+        let cwd = args
+            .iter()
+            .position(|a| a == "--cwd")
+            .and_then(|i| args.get(i + 1).cloned());
+        println!("{}", focus::focus_pid(pid, cwd));
+        return;
+    }
     if flag("--print-screen") {
         print!("{}", screens::report(mtm));
         return;
