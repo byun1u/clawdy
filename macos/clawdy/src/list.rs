@@ -7,9 +7,8 @@
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSApplication, NSBackingStoreType, NSColor, NSEvent, NSFont, NSFontWeightRegular,
-    NSFontWeightSemibold, NSPanel, NSScreen, NSWindow, NSWindowCollectionBehavior,
-    NSWindowStyleMask,
+    NSApplication, NSColor, NSEvent, NSFont, NSFontWeightRegular, NSFontWeightSemibold, NSPanel,
+    NSScreen, NSWindow, NSWindowCollectionBehavior,
 };
 use objc2_core_foundation::{CFType, CGFloat, CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
@@ -81,8 +80,6 @@ fn rect(x: f64, y: f64, w: f64, h: f64) -> CGRect {
 }
 
 pub struct List {
-    /// The hand cursor over it (rows are clicked, as on Windows).
-    _hand: Option<crate::cursor::HandCursor>,
     panel: Retained<NSPanel>,
     /// Drawn into, over the glass.
     content: Retained<objc2_app_kit::NSView>,
@@ -97,13 +94,8 @@ pub struct List {
 
 impl List {
     pub fn new(mtm: MainThreadMarker) -> List {
-        let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
-            mtm.alloc(),
-            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(WIDTH, HEADER)),
-            NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
-            NSBackingStoreType::Buffered,
-            false,
-        );
+        // takes the keyboard while open (Esc closes it) without activating Clawdy
+        let panel = crate::glass::key_panel(mtm, NSSize::new(WIDTH, HEADER));
         unsafe { panel.setReleasedWhenClosed(false) };
         panel.setOpaque(false);
         panel.setBackgroundColor(Some(&NSColor::clearColor()));
@@ -117,11 +109,7 @@ impl List {
         );
         // the system's own backdrop: Liquid Glass on macOS 26+, the menu material on 15
         let content = crate::glass::install(mtm, &panel, RADIUS);
-        let hand = panel
-            .contentView()
-            .map(|v| crate::cursor::hand(mtm, &v, None));
         List {
-            _hand: hand,
             panel,
             content,
             rows: Vec::new(),
@@ -154,6 +142,7 @@ impl List {
         self.drawn = None;
         self.draw(mtm, t);
         self.panel.orderFrontRegardless();
+        self.panel.makeKeyWindow();
     }
 
     pub fn close(&mut self) {

@@ -7,8 +7,8 @@
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSApplication, NSBackingStoreType, NSColor, NSEvent, NSFont, NSImage, NSImageView, NSPanel,
-    NSScreen, NSTextField, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSApplication, NSColor, NSEvent, NSFont, NSImage, NSImageView, NSPanel, NSScreen, NSTextField,
+    NSWindow, NSWindowCollectionBehavior,
 };
 use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
@@ -102,8 +102,6 @@ fn height(i: &Item) -> f64 {
 }
 
 pub struct Menu {
-    /// The hand cursor over it (rows are clicked, as on Windows).
-    _hand: Option<crate::cursor::HandCursor>,
     panel: Retained<NSPanel>,
     /// Drawn into, over the glass.
     content: Retained<objc2_app_kit::NSView>,
@@ -120,13 +118,8 @@ pub struct Menu {
 
 impl Menu {
     pub fn new(mtm: MainThreadMarker) -> Menu {
-        let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
-            mtm.alloc(),
-            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(MIN_WIDTH, ROW)),
-            NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
-            NSBackingStoreType::Buffered,
-            false,
-        );
+        // takes the keyboard while open (Esc closes it) without activating Clawdy
+        let panel = crate::glass::key_panel(mtm, NSSize::new(MIN_WIDTH, ROW));
         unsafe { panel.setReleasedWhenClosed(false) };
         panel.setOpaque(false);
         panel.setBackgroundColor(Some(&NSColor::clearColor()));
@@ -140,11 +133,7 @@ impl Menu {
         );
         // the system's own backdrop: Liquid Glass on macOS 26+, the menu material on 15
         let content = crate::glass::install(mtm, &panel, RADIUS);
-        let hand = panel
-            .contentView()
-            .map(|v| crate::cursor::hand(mtm, &v, None));
         Menu {
-            _hand: hand,
             panel,
             content,
             items: Vec::new(),
@@ -175,6 +164,7 @@ impl Menu {
         self.open = true;
         self.draw(mtm);
         self.panel.orderFrontRegardless();
+        self.panel.makeKeyWindow();
     }
 
     pub fn close(&mut self) {

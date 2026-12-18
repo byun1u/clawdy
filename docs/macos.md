@@ -382,11 +382,18 @@ The closest to Windows: the Dock is the taskbar, its icons are the taskbar icons
 - **Light/dark**: the Dock follows the system appearance; use the light-bar colours in light mode.
 - **Dock hides automatically, or a fullscreen app**: the pet is shown only while the Dock is shown
   (§1.1); while shown it stands on the screen edge beside the Dock as usual. Full-screen apps
-  (done 2026-12-18, every place): a layer-0 window of another app as big as the main display
-  (`screens::full_screen_app`, about 1 ms, no permission) hides the pet, its bubble, the list
-  and the menu; looked for on a Space or app switch and every 2 s (a call's own full-screen mode
-  switches nothing). Checked: a native full-screen window and a borderless one that hides the
-  Dock and the menu bar. An auto-hiding Dock: not done yet.
+  (done 2026-12-18, every place, `screens::Cover`): a layer-0 window of another app as big as
+  the main display (`screens::full_screen_app`, about 1 ms, no permission), looked for on a
+  Space or app switch (every 150 ms for 2 s) and every 2 s. No window setting is "every desktop
+  but not other apps' full-screen Spaces" (tested on the M1, macOS 27.3: `.canJoinAllSpaces`
+  shows over them, `.transient` and the others stay on one desktop), so the pet's windows switch
+  from every desktop to this desktop only (`.transient`) as soon as such a window shows: the
+  system then keeps them out of the app's own full-screen Space with no flash, and they slide
+  back in with the desktop. A full-screen window still on the pet's Space a second later is a
+  mode of the app's own (a call, a game): the pet hides, back as soon as it ends. No bubble,
+  list or menu meanwhile. Checked with screenshots every 0.2 s: native enter and exit, a
+  borderless window that hides the Dock and the menu bar, a second desktop. An auto-hiding
+  Dock: not done yet.
 
 ## 5. Architecture
 
@@ -698,11 +705,12 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
       - a locked screen pauses everything (`com.apple.screenIsLocked` / `…Unlocked`).
       - Kept on purpose: knocks also from longer app menus, new status items and the magnified
         Dock (the user asked for both sides); no Do Not Disturb check (no public API).
-      - Done after the user's check (2026-12-18): a hand cursor over the pet's drawn pixels, the
-        bubble, the list and the menu (`cursor.rs`; a background app may set the cursor only
-        with `SetsCursorInBackground`, looked up at run time, else the arrow stays); clicks count
-        on the pet's drawn pixels only (`PetLayer::drawn_at`); Esc closes the list and the menu
-        (a key monitor while one is open, needs Accessibility; not on Windows); the second pet's
+      - Done after the user's check (2026-12-18): clicks count on the pet's drawn pixels only
+        (`PetLayer::drawn_at`); Esc closes the list and the menu (not on Windows): they are key
+        panels that take the keyboard without activating Clawdy (`glass::KeyPanel`, as in
+        Spotlight), so no permission is needed (a global key monitor needs the new "System &
+        App Protection Override" grant on macOS 27); no hand cursor (the user does not want
+        it); the second pet's
         frame images are cached; AppKit's running apps and the Dock's pid are read on the main
         thread (`menubar::refresh_apps`) and the readers use that copy.
 12. ✅ (partly) Claude Desktop AX experiment (§6): the tree opens with `AXManualAccessibility`,

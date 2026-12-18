@@ -3,10 +3,11 @@
 //! macOS 15. Our text and highlights are drawn in a layer-backed view on top of it.
 
 use objc2::rc::Retained;
-use objc2::{MainThreadMarker, available};
+use objc2::{MainThreadMarker, MainThreadOnly, available, define_class};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSGlassEffectView, NSPanel, NSView, NSVisualEffectBlendingMode,
-    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
+    NSAutoresizingMaskOptions, NSBackingStoreType, NSGlassEffectView, NSPanel, NSView,
+    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
+    NSWindowStyleMask,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 
@@ -40,4 +41,37 @@ pub fn install(mtm: MainThreadMarker, panel: &NSPanel, radius: f64) -> Retained<
     container.addSubview(&content);
     panel.setContentView(Some(&container));
     content
+}
+
+define_class!(
+    /// A borderless panel that can take the keyboard without making Clawdy the active app (a
+    /// borderless window cannot by default): while the list or the menu is open, Esc reaches us
+    /// with no permission, as in Spotlight. The app in front stays active and gets the keyboard
+    /// back when the panel closes.
+    #[unsafe(super(NSPanel))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "ClawdyKeyPanel"]
+    pub struct KeyPanel;
+
+    impl KeyPanel {
+        #[unsafe(method(canBecomeKeyWindow))]
+        fn can_become_key(&self) -> bool {
+            true
+        }
+    }
+);
+
+/// A borderless, non-activating panel that can become key (the list, the menu).
+pub fn key_panel(mtm: MainThreadMarker, size: NSSize) -> Retained<NSPanel> {
+    let panel = unsafe {
+        objc2::msg_send![
+            KeyPanel::alloc(mtm),
+            initWithContentRect: NSRect::new(NSPoint::new(0.0, 0.0), size),
+            styleMask: NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
+            backing: NSBackingStoreType::Buffered,
+            defer: false,
+        ]
+    };
+    let panel: Retained<KeyPanel> = panel;
+    Retained::into_super(panel)
 }

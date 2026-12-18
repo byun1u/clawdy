@@ -39,7 +39,7 @@ use crate::l10n;
 use crate::menubar::{Bar, Watch};
 use crate::pet::{PetLayer, StepSnow};
 use crate::placement::{GAP, Pet};
-use crate::screens;
+use crate::screens::{self, Cover};
 
 /// Walking widens the status item to about this many pet lengths (as the notch ear, §3).
 const WALK_PETS: f64 = 3.0;
@@ -543,7 +543,7 @@ impl TopBar {
         ))
     }
 
-    /// A drawn pixel of the pet at screen point `p` (clicks and the hand cursor). The status
+    /// A drawn pixel of the pet at screen point `p` (clicks). The status
     /// item takes clicks anywhere on it, like every status item.
     pub fn drawn_at(&self, p: NSPoint) -> bool {
         match &self.host {
@@ -584,9 +584,18 @@ impl TopBar {
         self.player.x = self.bounds().home;
     }
 
-    /// A full-screen app hides the menu bar: the panel place hides with it (a status item is in
-    /// the bar and hides by itself).
-    pub fn set_hidden(&mut self, hidden: bool) {
+    /// The pet's window is on the Space shown now (the status item: always, the bar hides it
+    /// with the full-screen app).
+    pub fn on_active_space(&self) -> bool {
+        match &self.host {
+            Host::Panel { panel, .. } => panel.isOnActiveSpace(),
+            Host::Item { .. } => true,
+        }
+    }
+
+    /// A full-screen app (`screens::Cover`): the panel place and its snow (a status item is in
+    /// the bar and hides with it).
+    pub fn set_cover(&mut self, cover: Cover) {
         let panels = match &self.host {
             Host::Panel { panel, .. } => Some(panel),
             Host::Item { .. } => None,
@@ -594,11 +603,7 @@ impl TopBar {
         .into_iter()
         .chain(self.snow_panel.as_ref().map(|(p, _, _)| p));
         for p in panels {
-            if hidden {
-                p.orderOut(None);
-            } else {
-                p.orderFrontRegardless();
-            }
+            crate::screens::apply_cover(p, cover, true);
         }
     }
 

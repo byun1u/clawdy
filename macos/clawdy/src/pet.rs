@@ -118,7 +118,7 @@ impl PetLayer {
     }
 
     /// Whether the frame shown now has a drawn pixel at `(x, y)` (the parent layer's points):
-    /// clicks and the hand cursor count only there, as on Windows (a layered window lets clicks
+    /// clicks count only there, as on Windows (a layered window lets clicks
     /// through its clear pixels).
     pub fn drawn_at(&self, atlas: &Atlas, x: f64, y: f64) -> bool {
         let Some(((clip_name, frame, mirror, _), _)) = self.last else {

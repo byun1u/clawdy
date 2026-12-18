@@ -5,7 +5,9 @@
 
 use objc2::MainThreadMarker;
 use objc2::runtime::AnyObject;
-use objc2_app_kit::{NSApplicationActivationPolicy, NSScreen, NSWorkspace};
+use objc2_app_kit::{
+    NSApplicationActivationPolicy, NSScreen, NSWindow, NSWindowCollectionBehavior, NSWorkspace,
+};
 use objc2_core_foundation::{CFArray, CFString};
 use objc2_core_graphics::{
     CGDisplayIsBuiltin, CGWindowListCopyWindowInfo, CGWindowListOption, kCGNullWindowID,
@@ -272,6 +274,38 @@ pub fn full_screen_app(mtm: MainThreadMarker) -> bool {
             && field("X") + field("Width") >= size.width
             && field("Y") + field("Height") >= size.height
     })
+}
+
+/// The pet's windows and a full-screen app (app.rs). No window setting keeps a window on every
+/// desktop but out of other apps' full-screen Spaces (checked on the M1, macOS 27.3), so the pet
+/// switches: on every desktop (`Shown`); kept on this desktop while a full-screen window shows
+/// (`Pinned`: the system leaves it out of the app's full-screen Space, with no flash, and slides
+/// it back in with the desktop); hidden over a full-screen mode on the desktop itself (`Hidden`:
+/// a call, a game).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Cover {
+    Shown,
+    Pinned,
+    Hidden,
+}
+
+/// Applies `cover` to one of the pet's windows; `show`: order it in again when shown.
+pub fn apply_cover(w: &NSWindow, cover: Cover, show: bool) {
+    let every = NSWindowCollectionBehavior::CanJoinAllSpaces
+        | NSWindowCollectionBehavior::Stationary
+        | NSWindowCollectionBehavior::IgnoresCycle;
+    match cover {
+        Cover::Shown => {
+            w.setCollectionBehavior(every);
+            if show && !w.isVisible() {
+                w.orderFrontRegardless();
+            }
+        }
+        Cover::Pinned => w.setCollectionBehavior(
+            NSWindowCollectionBehavior::Transient | NSWindowCollectionBehavior::IgnoresCycle,
+        ),
+        Cover::Hidden => w.orderOut(None),
+    }
 }
 
 /// The `--print-screen` report (later also "Copy diagnostics"): no personal data.

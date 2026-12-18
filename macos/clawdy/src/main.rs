@@ -14,7 +14,6 @@
 mod app;
 mod ax;
 mod bubble;
-mod cursor;
 mod demo;
 mod dock;
 mod focus;

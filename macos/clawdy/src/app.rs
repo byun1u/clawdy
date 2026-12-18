@@ -58,7 +58,6 @@ use objc2_foundation::{NSPoint, NSRect, NSSize};
 
 use crate::ax;
 use crate::bubble::Bubble;
-use crate::cursor;
 use crate::demo::{STATE_MS, STATES};
 use crate::dock::{self, DockPet};
 use crate::focus::{self, Target};
@@ -69,7 +68,7 @@ use crate::menu::{Action, Item, Menu};
 use crate::placement::Why;
 use crate::placement::{self, Choice, PlaceKind, Placed, Side};
 use crate::procs::{self, Snapshot};
-use crate::screens;
+use crate::screens::{self, Cover};
 use crate::settings;
 use crate::topbar::{self, TopBar};
 use crate::update;
@@ -81,6 +80,11 @@ use objc2_service_management::{SMAppService, SMAppServiceStatus};
 const ESC_KEY: u16 = 53;
 /// Look for a full-screen app this often (ms), besides a Space or app switch.
 const COVER_MS: u64 = 2_000;
+/// After a Space or app switch: look this often (ms) for this long.
+const COVER_FAST_MS: u64 = 150;
+const COVER_FAST_FOR_MS: u64 = 2_000;
+/// A full-screen window still on the pet's Space this long after it pinned the pet hides it (ms).
+const COVER_SETTLE_MS: u64 = 1_000;
 /// Check the place again at least this often (ms).
 const CHECK_MS: u64 = 30_000;
 /// Read the settings this often (ms): for `defaults write` from a terminal (the app's own menu
@@ -161,7 +165,7 @@ thread_local! {
 }
 
 /// The pet's click target: transparent, but it takes clicks (`ignoresMouseEvents` false).
-fn hit_panel(mtm: MainThreadMarker) -> (Retained<NSPanel>, Option<cursor::HandCursor>) {
+fn hit_panel(mtm: MainThreadMarker) -> Retained<NSPanel> {
     let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
         mtm.alloc(),
         NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1.0, 1.0)),
@@ -180,20 +184,11 @@ fn hit_panel(mtm: MainThreadMarker) -> (Retained<NSPanel>, Option<cursor::HandCu
             | NSWindowCollectionBehavior::Stationary
             | NSWindowCollectionBehavior::IgnoresCycle,
     );
-    let hand = panel
-        .contentView()
-        .map(|v| cursor::hand(mtm, &v, Some(pet_at)));
-    (panel, hand)
-}
-
-/// A drawn pixel of the pet at screen point `p` (the hand cursor; clicks check it in `on_click`).
-fn pet_at(p: NSPoint) -> bool {
-    APP.with(|a| a.borrow().clone())
-        .and_then(|app| app.try_borrow().ok().map(|a| a.pet_drawn_at(p)))
-        .unwrap_or(false)
+    panel
 }
 
 /// Mouse clicks: in our own windows (the pet, the list) and anywhere else (closes the list).
+/// Esc in the open list or menu (they take the keyboard while open) closes them.
 fn monitors() -> Vec<Retained<AnyObject>> {
     let mask = NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown;
     let local = RcBlock::new(|e: NonNull<NSEvent>| -> *mut NSEvent {
@@ -207,6 +202,23 @@ fn monitors() -> Vec<Retained<AnyObject>> {
         out.push(m);
     }
     if let Some(m) = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(mask, &global) {
+        out.push(m);
+    }
+    let keys = RcBlock::new(|e: NonNull<NSEvent>| -> *mut NSEvent {
+        if unsafe { e.as_ref() }.keyCode() != ESC_KEY {
+            return e.as_ptr();
+        }
+        if let Some(app) = APP.with(|a| a.borrow().clone())
+            && let Ok(mut a) = app.try_borrow_mut()
+        {
+            a.list.close();
+            a.menu.close();
+        }
+        std::ptr::null_mut() // handled
+    });
+    if let Some(m) = unsafe {
+        NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &keys)
+    } {
         out.push(m);
     }
     out
@@ -312,10 +324,16 @@ struct App {
     locked: Rc<Cell<bool>>,
     /// Another Space or app came to the front: look for a full-screen app now.
     space: Rc<Cell<bool>>,
-    /// A full-screen app covers the main display: the pet hides with the Dock and the menu bar.
-    covered: bool,
+    /// A full-screen app and the pet's windows (`screens::Cover`).
+    cover: Cover,
+    /// Since when `cover` is what it is (ms since start).
+    cover_since: u64,
+    /// Pinned, the pet left the Space shown: an app's own full-screen Space.
+    cover_native: bool,
     /// When to look for a full-screen app again (ms since start).
     covered_at: u64,
+    /// Look often until then (a Space or app switch just happened).
+    cover_fast_until: u64,
     _observers: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
     checked: u64,
     settings_read: u64,
@@ -344,10 +362,6 @@ struct App {
     /// A transparent panel over the pet that takes its clicks (the pet's own panel lets clicks
     /// through to the menus or apps under it).
     hit: Retained<NSPanel>,
-    /// Watches Esc while the list or the menu is open.
-    esc: Option<Retained<AnyObject>>,
-    /// The hand cursor over the pet's drawn pixels.
-    _hit_hand: Option<cursor::HandCursor>,
     /// Reminders wait until then (the list was opened, PROTOCOL §5.3).
     snooze_until: u64,
     _monitors: Vec<Retained<AnyObject>>,
@@ -393,8 +407,7 @@ pub fn run(mtm: MainThreadMarker, over: Overrides) -> bool {
         space.clone(),
     );
     let state = over.state.unwrap_or(0);
-    cursor::allow_in_background();
-    let (hit, hit_hand) = hit_panel(mtm);
+    let hit = hit_panel(mtm);
     let mut app = App {
         rx,
         tx: updates_tx,
@@ -410,8 +423,6 @@ pub fn run(mtm: MainThreadMarker, over: Overrides) -> bool {
         list: List::new(mtm),
         menu: Menu::new(mtm),
         hit,
-        _hit_hand: hit_hand,
-        esc: None,
         snooze_until: 0,
         _monitors: monitors(),
         new_year,
@@ -423,8 +434,11 @@ pub fn run(mtm: MainThreadMarker, over: Overrides) -> bool {
         restart,
         locked,
         space,
-        covered: false,
+        cover: Cover::Shown,
+        cover_since: 0,
+        cover_native: false,
         covered_at: 0,
+        cover_fast_until: 0,
         _observers: observers,
         checked: 0,
         settings_read: 0,
@@ -715,40 +729,6 @@ impl App {
         self.snooze_until = unix_ms() + SNOOZE_MS;
         let rows = self.rows();
         self.list.open(mtm, rows, (x, y, toward), &self.i18n);
-        self.watch_esc();
-    }
-
-    /// Esc closes the list and the menu. They never take the keyboard (the app that has it keeps
-    /// it), so a key monitor runs while one is open (global keys need Accessibility; without it
-    /// only a click elsewhere closes them).
-    fn watch_esc(&mut self) {
-        if self.esc.is_some() {
-            return;
-        }
-        let block = RcBlock::new(|e: NonNull<NSEvent>| {
-            if unsafe { e.as_ref() }.keyCode() == ESC_KEY {
-                let close = || -> Option<()> {
-                    let app = APP.with(|a| a.borrow().clone())?;
-                    let mut a = app.try_borrow_mut().ok()?;
-                    a.list.close();
-                    a.menu.close();
-                    Some(())
-                };
-                close();
-            }
-        });
-        self.esc =
-            NSEvent::addGlobalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &block);
-    }
-
-    /// Stops the Esc monitor once the list and the menu are closed.
-    fn unwatch_esc(&mut self) {
-        if !self.list.is_open()
-            && !self.menu.is_open()
-            && let Some(m) = self.esc.take()
-        {
-            unsafe { NSEvent::removeMonitor(&m) };
-        }
     }
 
     /// The menu: three groups (where Clawdy lives with its side, theme, language), each a row
@@ -903,7 +883,6 @@ impl App {
         self.bubble.hide(); // back after the menu closes if its time is not over (Windows)
         let items = self.menu_items(mtm);
         self.menu.open(mtm, items, anchor);
-        self.watch_esc();
     }
 
     /// A menu entry was clicked: save the setting and apply it at once.
@@ -1155,6 +1134,10 @@ impl App {
             }
         };
         self.host = start_host(mtm, w, self.new_year);
+        // the new place's windows are on every desktop: look at a full-screen app again
+        self.cover = Cover::Shown;
+        screens::apply_cover(&self.hit, Cover::Shown, false);
+        self.covered_at = 0;
         let now = self.now();
         match &mut self.host {
             Host::TopBar(t) => t.adopt(player, now),
@@ -1194,31 +1177,73 @@ fn tick(a: &mut App, mtm: MainThreadMarker) -> u64 {
         a.bubble.hide();
         a.list.close();
         a.menu.close();
-        a.unwatch_esc();
         return 60_000;
     }
     let now = a.now();
     // a full-screen app hides the Dock and the menu bar: the pet hides with them, as on Windows
-    // (a child of the taskbar); the sessions are still followed
-    if a.space.replace(false) || now >= a.covered_at {
-        a.covered_at = now + COVER_MS;
-        let covered = screens::full_screen_app(mtm);
-        if covered != a.covered {
-            log(&format!("full-screen app: {covered}"));
-            a.covered = covered;
-            match &mut a.host {
-                Host::TopBar(t) => t.set_hidden(covered),
-                Host::Dock(d) => d.set_hidden(covered),
+    // (a child of the taskbar); the sessions are still followed (`screens::Cover`). A window as
+    // big as the display pins the pet to this desktop at once (an app going to its own
+    // full-screen Space is still on ours as its animation starts); still on our Space a second
+    // later, it is a full-screen mode on the desktop itself and the pet hides. After a Space or
+    // app switch, look often for a moment.
+    if a.space.replace(false) {
+        a.covered_at = now;
+        a.cover_fast_until = now + COVER_FAST_FOR_MS;
+    }
+    if now >= a.covered_at {
+        a.covered_at = now
+            + if now < a.cover_fast_until {
+                COVER_FAST_MS
+            } else {
+                COVER_MS
+            };
+        let full = screens::full_screen_app(mtm);
+        let on_space = || match &a.host {
+            Host::TopBar(t) => t.on_active_space(),
+            Host::Dock(d) => d.on_active_space(),
+        };
+        // pinned and then off the Space shown: the app went to its own full-screen Space (the
+        // system hides the pet there); never hide it ourselves then, or it would blink while
+        // the desktop slides back in
+        if a.cover == Cover::Pinned && !on_space() {
+            a.cover_native = true;
+        }
+        let next = match (a.cover, full) {
+            (_, false) => Cover::Shown,
+            (Cover::Shown, true) => Cover::Pinned,
+            (Cover::Pinned, true)
+                if !a.cover_native && on_space() && now >= a.cover_since + COVER_SETTLE_MS =>
+            {
+                Cover::Hidden
             }
+            (Cover::Pinned, true) => {
+                if !a.cover_native {
+                    a.covered_at = a.covered_at.min(a.cover_since + COVER_SETTLE_MS);
+                }
+                Cover::Pinned
+            }
+            (c, true) => c,
+        };
+        if next != a.cover {
+            log(&format!("full-screen app: {next:?}"));
+            a.cover = next;
+            a.cover_since = now;
+            a.cover_native = false;
+            match &mut a.host {
+                Host::TopBar(t) => t.set_cover(next),
+                Host::Dock(d) => d.set_cover(next),
+            }
+            screens::apply_cover(&a.hit, next, false);
         }
     }
-    if a.covered {
-        a.drain();
+    if a.cover != Cover::Shown {
+        // no bubble, list or menu over a full-screen app
         a.bubble.hide();
         a.list.close();
         a.menu.close();
-        a.hit.orderOut(None);
-        a.unwatch_esc();
+    }
+    if a.cover == Cover::Hidden {
+        a.drain();
         return a.covered_at.saturating_sub(now).max(1);
     }
     a.drain();
@@ -1282,7 +1307,6 @@ fn tick(a: &mut App, mtm: MainThreadMarker) -> u64 {
         a.list.refresh(mtm, rows, &a.i18n);
     }
     a.menu.refresh(mtm);
-    a.unwatch_esc();
     let state_ms = if a.demo() {
         (a.state_since + STATE_MS).saturating_sub(now)
     } else {
@@ -1300,7 +1324,10 @@ fn tick(a: &mut App, mtm: MainThreadMarker) -> u64 {
         .bubble_text
         .as_ref()
         .map_or(u64::MAX, |(_, until)| until.saturating_sub(unix_ms()) + 1);
+    // the next look for a full-screen app (often right after a Space or app switch)
+    let cover_ms = a.covered_at.saturating_sub(now);
     host_ms
+        .min(cover_ms)
         .min(state_ms)
         .min(settings_ms)
         .min(list_ms)

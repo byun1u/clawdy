@@ -44,8 +44,6 @@ pub struct Bubble {
     /// Device pixels per point of the display it is on.
     scale: CGFloat,
     size: (CGFloat, CGFloat),
-    /// The hand cursor over it (a click opens the list).
-    _hand: Option<crate::cursor::HandCursor>,
 }
 
 fn rgb(c: u32) -> Retained<NSColor> {
@@ -90,11 +88,7 @@ impl Bubble {
         unsafe { text.setFont(Some(font)) };
         text.setFontSize(FONT);
         unsafe { text.setAlignmentMode(kCAAlignmentCenter) };
-        let hand = panel
-            .contentView()
-            .map(|v| crate::cursor::hand(mtm, &v, None));
         Bubble {
-            _hand: hand,
             panel,
             shape,
             text,

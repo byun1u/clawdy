@@ -45,7 +45,7 @@ use crate::bubble::Toward;
 use crate::menubar::{self, Bar, Observers, Watch};
 use crate::pet::{GuestLayer, PetLayer, StepSnow};
 use crate::placement::{self, Choice, DockEdge, Layout, PlaceKind, Placed, Readings, Rect, Side};
-use crate::screens;
+use crate::screens::{self, Cover};
 
 /// Just above the Dock's own window level (20), below the menu bar.
 const LEVEL: isize = 21;
@@ -764,7 +764,7 @@ impl DockPet {
         }
     }
 
-    /// A drawn pixel of the pet at screen point `p` (clicks and the hand cursor).
+    /// A drawn pixel of the pet at screen point `p` (clicks).
     pub fn drawn_at(&self, p: NSPoint) -> bool {
         let o = self.panel.frame().origin;
         self.pet.drawn_at(&self.atlas, p.x - o.x, p.y - o.y)
@@ -791,16 +791,16 @@ impl DockPet {
         self.player.x = self.bounds().home;
     }
 
-    /// A full-screen app hides the Dock: the pet hides with it (its second pet comes back with
-    /// the next frame that has one).
-    pub fn set_hidden(&mut self, hidden: bool) {
-        if hidden {
-            self.panel.orderOut(None);
-            if let Some(g) = &self.guest {
-                g.panel.orderOut(None);
-            }
-        } else {
-            self.panel.orderFrontRegardless();
+    /// The pet's window is on the Space shown now.
+    pub fn on_active_space(&self) -> bool {
+        self.panel.isOnActiveSpace()
+    }
+
+    /// A full-screen app (`screens::Cover`); the second pet comes back with its next frame.
+    pub fn set_cover(&mut self, cover: Cover) {
+        screens::apply_cover(&self.panel, cover, true);
+        if let Some(g) = &self.guest {
+            screens::apply_cover(&g.panel, cover, false);
         }
     }
 
