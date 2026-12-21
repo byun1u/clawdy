@@ -519,8 +519,9 @@ mod tests {
         let odd = Path::new("/Users/a$b`c/Clawdy.app/Contents/MacOS/clawdy-hook");
         assert_eq!(command_path(&guarded(odd)), odd);
         // as a shell runs it: success and no output with the helper missing; the helper runs
-        // (and gets the hook's stdin) when it is there
-        if cfg!(unix) {
+        // when it is there
+        #[cfg(unix)]
+        {
             let dir = std::env::temp_dir().join(format!("clawdy guard {}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();

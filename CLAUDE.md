@@ -77,4 +77,6 @@ macos/                Cargo workspace for the macOS app: clawdy (app), clawdy-ho
 ## Machines
 Windows parts are built on Windows; macOS parts on a Mac (`git pull`, then follow `docs/macos.md`).
 A change to `core/` must keep both apps building: on a Mac, check Windows with
-`cargo check --target x86_64-pc-windows-msvc --all-targets` in `windows/` (tests run on Windows CI).
+`cargo check --target x86_64-pc-windows-msvc --all-targets` in `windows/` and in `core/` (core's own
+tests are compiled and run on Windows CI too: a test that is Unix-only needs `#[cfg(unix)]`, not
+`if cfg!(unix)`).
