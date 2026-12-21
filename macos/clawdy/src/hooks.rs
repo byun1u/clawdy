@@ -139,17 +139,23 @@ fn in_trash() -> bool {
     })
 }
 
-/// A development build: the bundle next to the Cargo workspace (`macos/build/Clawdy.app`) or a
-/// `target` folder. It never updates itself.
+/// A development build. It never updates itself and keeps no hooks.
 pub fn dev_build() -> bool {
-    std::env::current_exe().is_ok_and(|exe| {
-        exe.to_string_lossy().contains("/target/")
-            || exe
-                .ancestors()
-                .find(|a| a.extension().is_some_and(|e| e == "app"))
-                .and_then(|app| app.parent()?.parent())
-                .is_some_and(|ws| ws.join("Cargo.toml").is_file())
-    })
+    std::env::current_exe().is_ok_and(|exe| is_dev_build(&exe))
+}
+
+/// `exe` was built here and never installed: it lies under the `target` folder of a Cargo
+/// workspace, or in the bundle `bundle.sh` makes next to one (`macos/build/Clawdy.app`). A
+/// folder that is only named `target` (a user called so) is not one, as on Windows.
+fn is_dev_build(exe: &Path) -> bool {
+    let workspace = |dir: &Path| dir.join("Cargo.toml").is_file();
+    exe.ancestors().skip(1).any(|dir| {
+        dir.file_name().is_some_and(|name| name == "target") && dir.parent().is_some_and(workspace)
+    }) || exe
+        .ancestors()
+        .find(|a| a.extension().is_some_and(|e| e == "app"))
+        .and_then(|app| app.parent()?.parent())
+        .is_some_and(workspace)
 }
 
 /// A copy users run, wherever it is (`/Applications`, `~/Applications`, another folder), not
@@ -253,5 +259,31 @@ pub fn command(install: bool, settings: Option<&Path>) -> i32 {
 fn log(msg: &str) {
     if std::env::var_os("CLAWDY_LOG").is_some() {
         eprintln!("clawdy hooks: {msg}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_cargo_workspace_makes_a_dev_build() {
+        // this workspace's own `target` folder and the bundle `bundle.sh` makes beside it (the
+        // files themselves need not exist)
+        let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        assert!(is_dev_build(
+            &workspace.join("target/aarch64-apple-darwin/release/Clawdy")
+        ));
+        assert!(is_dev_build(
+            &workspace.join("build/Clawdy.app/Contents/MacOS/Clawdy")
+        ));
+        // installed, also for a user whose name is "target"
+        for installed in [
+            "/Applications/Clawdy.app/Contents/MacOS/Clawdy",
+            "/Users/someone/Applications/Clawdy.app/Contents/MacOS/Clawdy",
+            "/Users/target/Applications/Clawdy.app/Contents/MacOS/Clawdy",
+        ] {
+            assert!(!is_dev_build(Path::new(installed)), "{installed}");
+        }
     }
 }

@@ -449,6 +449,8 @@ switching Do Not Disturb on: no bubble; off again: the bubble.
   One run of the snow state out of three took 1.65 % and 127 MB instead: not found why (the
   walk of Claude Desktop's window after its keyboard focus moved is the likely cause, this
   session's long page being in it); to look at when it shows again.
+  Measured again by thread on 2026-12-21 (§10.1 C): the thread that looks for Claude Desktop
+  was most of the load at rest and is not any more (the panel asleep: 0.23 %).
 - **Frame times** (the same day, `CLAWDY_FRAMES=1`: each frame shown is logged with its time and
   compared with the atlas): typing, 459 frames: shown longer than the atlas says by +0.003 ms
   on average, median +0.20 ms, 95 % within 1.6 ms, the worst two −16.5 and +19.6 ms; three
@@ -692,8 +694,8 @@ The app's modules (`macos/clawdy/src/`):
 | `glass` | The system backdrop of the list and the menu (Liquid Glass on macOS 26+, the menu material on 15); `ClawdyKeyPanel`, a panel that can take the keyboard |
 | `focus` | Bring the **existing** session window forward (§7) |
 | `hooks` | The Unix socket server (`clawdy.sock` in the user's temporary folder, `socket_path`); keeping our hooks in Claude's settings (`core::hooks_install`) |
-| `procs` | Is Claude running, which session processes are alive: every process's path every 3 s on a thread (`proc_listallpids` + `proc_pidpath`), as on Windows |
-| `desktop` | Claude Desktop's open chat through Accessibility (§6), every 2 s while Claude Desktop runs |
+| `procs` | Is Claude running, which session processes are alive: the process numbers every 3 s on a thread, their paths until a Claude is found (`proc_listallpids` + `proc_pidpath`), as on Windows; a session's own process must still be Claude Code (`claude_process`) |
+| `desktop` | Claude Desktop's open chat through Accessibility (§6), every 2 s while Claude Desktop runs (Launch Services is asked for it by its bundle id) |
 | `settings` | `UserDefaults` (`io.github.byun1u.clawdy`): `place`, `dockSide` (only the Dock has a side), `theme`, `language`. Start at login is `SMAppService`, set from the menu in `app.rs` |
 | `l10n` | The UI language: the Language setting, else Ukrainian when the system's first language is Ukrainian, else English (`core::i18n`) |
 | `update` | PROTOCOL §7 on a worker thread: HTTPS through the system's `curl`, size and SHA-256 check, `codesign` check, the in-place swap, restart |
@@ -704,10 +706,16 @@ The app's modules (`macos/clawdy/src/`):
 - Reads stdin JSON, builds the message from PROTOCOL §2. `host`: walks up the parent processes
   with `proc_pidinfo` (at most 16 levels); an ancestor inside Claude Desktop's app →
   `desktop-code`, inside VS Code or an editor built on it → `vscode`, else `cli`. Claude Code is
-  found by its executable's path (`core::procs`).
-- `term`: `TERM_PROGRAM`, `TERM_SESSION_ID`, `ITERM_SESSION_ID`, `TMUX_PANE`, `TMUX`,
-  `WEZTERM_PANE`, `KITTY_WINDOW_ID`, `KITTY_LISTEN_ON`. Also the **tty** of `claude_pid` (from
-  `proc_pidinfo`): Terminal.app and iTerm2 can find a tab by tty.
+  found by its executable's path (`core::procs`). Claude Desktop's app is `Claude.app`, or any
+  app whose `Contents/MacOS` holds a file named `Claude` **as written** (the folder is read):
+  since 2.1.353 the native installer runs Claude Code from a bundle of its own,
+  `~/.local/share/claude/versions/bundles/<version>@…/claude.app/Contents/MacOS/claude`, and on
+  the Mac's volume, which ignores case, that `claude` answered for `Claude`: every terminal
+  session was `desktop-code` (found and fixed 2026-12-21, §10.1).
+- `term`: `TMUX_PANE`, `TMUX`, `WEZTERM_PANE`, `KITTY_WINDOW_ID`, `KITTY_LISTEN_ON`. Also the
+  **tty** of `claude_pid` (from `proc_pidinfo`): Terminal.app and iTerm2 can find a tab by tty,
+  so `TERM_PROGRAM`, `TERM_SESSION_ID` and `ITERM_SESSION_ID` are not sent (they were until
+  2026-12-21, and nothing read them).
 - Sends one line to `clawdy.sock` (write timeout 200 ms) and gives up after 500 ms in any case
   (`DEADLINE`). Always exits 0, no output, < 20 ms in total (measured: §10 step 8).
 
@@ -900,7 +908,8 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
      `~/.local/share/claude/versions/2.1.352`, whose process name is the version, not
      `claude`); host from an ancestor in `Claude.app` (desktop-code) or VS Code; `tty` of the
      Claude process (`/dev/ttys000`) for focusing (step 10). Median 3.9 ms, p95 4.9 ms, exit 0,
-     no output, no prompt or tool content (checked).
+     no output, no prompt or tool content (checked). (Since Claude Code 2.1.353 its path is
+     another, inside a bundle of its own, and the host rule had to change: §10.1.)
    - Processes every 3 s on a thread (~1 ms; 5 s until 2026-12-21, Windows had 3): Claude
      running, sessions whose process died.
    - Hooks: `--install-hooks` / `--uninstall-hooks [--settings <path>]` (without a path: every
@@ -1078,116 +1087,253 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
       permission is lost on every update, because an ad-hoc signature changes with each build).
     - Not done yet: README/site for macOS (needs the first real release and its media).
 
-### 10.1 Task for the next Mac session (written on the Windows PC, 2026-12-21)
+### 10.1 The Mac session of 2026-12-21 (the task written on the Windows PC, and what was found)
 
 **What happened.** The Mac work ran on Windows for the first time, was reviewed whole by three
 independent reviews, tested through the interface in every taskbar position and theme, and
 fixed. Much of that changed code the Mac shares: `core/` (sessions, behavior, hooks_install,
-i18n), the macOS helper and one call in `app.rs`. From the PC it is formatted, linted and
-type-checked for the Mac (`cargo clippy --target aarch64-apple-darwin --all-targets -- -D
-warnings` in `macos/` and for `clawdy-core`); **none of it has run on a Mac.** The record of the
-day is docs/windows.md, "Checked on the Windows PC (2026-12-21)" (what was found, fixed,
-measured, and what is known and not changed). PROTOCOL changed in §1 (settings file), §2
-(`agent`, `ts`, `term`, `host`), §3 (the helper's limits), §4 ("who asked"), §5.1, §5.3 (the
-ladder, "not seen"), §6 and §7 (retry after a failed download): read these first.
+i18n), the macOS helper and one call in `app.rs`. From the PC it was formatted, linted and
+type-checked for the Mac; none of it had run on a Mac. The record of that day is
+docs/windows.md, "Checked on the Windows PC (2026-12-21)". PROTOCOL changed there in §1
+(settings file), §2 (`agent`, `ts`, `term`, `host`), §3 (the helper's limits), §4 ("who asked"),
+§5.1, §5.3 (the ladder, "not seen"), §6 and §7 (retry after a failed download).
 
-Do the parts in this order. Tick a box when it is done and write what was seen under it, as
-docs/windows.md does.
+The same night all of it ran on the MacBook Air M1 (macOS 27.3, Claude Code 2.1.354). The
+boxes below are the PC's list; under each is what was seen. What the Mac found on its own is
+in "Found on the Mac", and it changed PROTOCOL again: §1 (the backup's access rights), §2
+(`host` and `claude_pid` with Claude Code's own bundle; three `term` fields gone), §4 (the
+process must still be Claude Code, on macOS too), §5.3 (the hooks while the screen is locked).
 
-**A. Build and tests (before anything else)**
+**How it was run.** macOS has one socket per user, so there is no pipe of its own for a test
+as on Windows. Instead `macos/build/Clawdy.app` was moved aside for the time (the user's own
+sessions' hooks, which point at it, then do nothing) and a signed copy of the bundle ran from
+a temporary folder, under a `target` folder of a stand-in Cargo workspace (a development
+build: it keeps no hooks and never updates). It heard only the test's own events: a real
+Claude Code session (`claude --setting-sources project --settings <test hooks> --model haiku
+--permission-mode manual`, in a pseudo-terminal a script typed into; its hooks noted the names
+of the input's fields and passed the input to the new helper), or lines written to the socket
+with a `ts` in the past (a session that "has waited 4 min 50 s" gets its 5 min reminder 10 s
+later). The user's `~/.claude/settings.json` was not touched: hooks were installed into
+copies (`--settings <path>`, and for the app's own pass `HOME` pointed at a test folder for
+a copy of the bundle outside any workspace). States were read from `CLAWDY_LOG`, pictures
+from screenshots. Where "away" would have held a reminder back, a posted mouse move stood in
+for the user; where "away" was wanted, the Mac was left alone for 5 min.
 
-- [ ] `git pull`, then in `macos/`: `cargo fmt --check`, `cargo clippy --all-targets --locked --
-      -D warnings`, `cargo test --locked`, and for the shared crate `cargo clippy --all-targets
-      --locked -p clawdy-core -- -D warnings`, `cargo test --locked -p clawdy-core`. On Windows
-      `core` has 90 tests; on the Mac one more runs, and it has **never run anywhere**:
-      `hooks_install::tests::a_private_settings_file_stays_private` (Unix-only). If it fails,
-      fix that first.
-- [ ] The Windows side still builds from the Mac: `cargo check --target x86_64-pc-windows-msvc
-      --all-targets` in `windows/` and in `core/`.
-- [ ] `macos/bundle.sh`, start the app, the pet shows in both places (top bar, next to the Dock).
-- [ ] CI: the first run of `macos.yml` after this push. It has a new step (lint of `core/`) and
-      its release job now shares a `concurrency` group (`release-<tag>`) with the Windows one.
+**A. Build and tests**
 
-**B. Behaviour to check on the Mac** (what to do, what must be seen)
+- [x] `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test
+      --locked` in `macos/`, and the same two for `clawdy-core`: green at the first run
+      (`macos/` 19 tests, `core` 91: the one more than on Windows,
+      `hooks_install::tests::a_private_settings_file_stays_private`, passed). After the day's
+      changes: `macos/` 22, the helper its first test, `core` 91.
+- [x] The Windows side from the Mac: `cargo check --target x86_64-pc-windows-msvc
+      --all-targets` in `windows/` and in `core/`, before and after the changes, and `cargo
+      clippy` for `core` with that target: clean.
+- [x] `macos/bundle.sh` (signed "Clawdy Dev"), the app started: the pet in the top bar (the
+      panel left of the status items) and next to the Dock, right and left, with the New Year
+      look and the snow. Seen on screenshots.
+- [x] CI: `macos.yml` on `0416113` is green (57 s), the new step "Lint shared logic (core/)"
+      among them. Its release job did not run (no tag): the `concurrency` group it shares with
+      the Windows one is still untried.
 
-- [ ] **Who asked** (the owner's decision; PROTOCOL §2 `agent`, §4). The helper sends `agent`
-      (`agent_id` of the hook's JSON) and only the asker's events end `attention`. On Windows a
-      real `claude -p` session showed that a subagent's `PreToolUse`, `PostToolUse`,
-      `SubagentStart` and `SubagentStop` carry `agent_id` and the main agent's do not (Claude
-      Code 2.1.353). On the Mac: in a real session start a subagent that works for a while (the
-      Agent tool) and let the main agent ask for a permission meanwhile. The pet must keep the
-      needs-permission scene and its reminders until the answer, and type after it. Then the
-      other way round (the subagent asks, the main agent works on).
-- [ ] **The ladder** (PROTOCOL §5.3, `core::behavior`). Two sessions waiting, the older for
-      over 5 min; a new turn in the newer one, Esc: no wave at once (the older one's past
-      reminders are not played again), its next reminder on time. Then answer both, wait, let
-      one finish again: its 5 min reminder comes with the bubble.
-- [ ] **An old interruption marker** (PROTOCOL §1). Esc in a turn: idle within about 2 s, as
-      before. Quit Clawdy, start it, type a new prompt in that same session: the pet types and
-      does not go idle (a marker more than 10 s older than the turn is ignored).
-- [ ] **The settings file** (`core::hooks_install::write_like`). `chmod 600
-      ~/.claude/settings.json`, remove one Clawdy hook by hand, start the app, wait for the
-      hooks pass: the hook is back, `ls -l` still shows `-rw-------`, no
-      `settings.json.clawdy-tmp-*` beside it. A file that starts with a byte order mark is
-      read and written back without it.
-- [ ] **The helper** (`macos/clawdy-hook`): the time (`ts`) is read first in `main`, before the
-      process table; the line has `"agent"`. Its run time must be what it was
-      (`tools/mac/measure.sh` or the timing used in §2).
-- [ ] **Texts**: the return greeting with one chat waiting reads "Waiting for you 25 min" (no
-      "· 1 chats"), with several "… · 2 chats" (`I18n::returned`, new key `bubble.return.one`
-      in both languages); a session whose `host` the app has no name for is listed as a
-      terminal.
-- [ ] Nothing else of `macos/` should notice: `sessions::interrupted` is gone (tests use
-      `interruption`), `hooks_install::install`, `uninstall`, `default_settings_path` and five
-      constants of `behavior` are private (nothing in `macos/` used them), a `claude_pid`
-      above `u32::MAX` is none.
+**B. Behaviour**
 
-**C. Measure**
+- [x] **Who asked.** A real session, twice. (1) The main agent starts a background subagent
+      (12 × `sleep 4`) and asks for `touch`: its `PermissionRequest` has no `agent_id`; the
+      subagent's 12 pairs of `PreToolUse` / `PostToolUse` and its `SubagentStop` carry its id.
+      The pet: the scene and the bubble at the request, then guarding for 62 s through all of
+      them, until the answer; then typing, then waiting. (2) The subagent asks
+      (`PermissionRequest` with its `agent_id`; the `Notification` 6 s later has none and
+      changes nothing), the main agent runs 10 × `sleep 4`: guarding for 49 s through all of
+      them. Seen there and new: the main agent then finished, and its `Stop` ended the wait
+      for the answer as PROTOCOL §4 says, with the subagent's dialog still open: the pet
+      stood "waiting", not "needs permission" (part E). Also seen: after a background
+      subagent ends, Claude Code starts a turn on its own with `UserPromptSubmit`, as its
+      hooks reference says; and after each `Stop` one more `SubagentStop` comes, from an agent
+      that sent no `SubagentStart` (ignored: the session is `waiting`).
+- [x] **The ladder.** Lines on the socket. A stopped "9 min ago": one wave with its bubble
+      at once (its 5 min step). B stopped: the ladder anew. A new turn in B, then the marker
+      written to its transcript: `Waiting(Walk)` 1.0 s later and no reminder in the next
+      48 s. A's 10 min reminder came 60.0 s after the app got A's line (due: 60 s), with the
+      bubble. Then both answered, B's wait became the last ladder and went, and A stopped
+      "4 min 50 s ago" (older than B's wait): its 5 min wave with the bubble 10.0 s later.
+- [x] **An old interruption marker.** The real session. Esc during `sleep 60`: the marker
+      was in the transcript 0.10 s later and the pet was idle 1.55 s after Esc. Clawdy quit,
+      started again 12 s later; a new prompt in that session 28 s after the marker: typing
+      for 16.8 s until `Stop`, never idle.
+- [x] **The settings file.** On copies. `--install-hooks --settings <path>`: a `-rw-------`
+      file with one of our hooks removed has 14 again and is still `-rw-------`; a file with
+      a byte order mark, CRLF and mode 640 is read, written back without the mark with its
+      mode, the user's own hook kept; a second install gives the same bytes; uninstall leaves
+      the user's hook alone; no `settings.json.clawdy-tmp-*` after any of them. The app's own
+      pass (a copy of the bundle outside any workspace, `HOME` at a test folder, a copy of
+      the real file whose hooks point at a helper that is gone): `Ok(true)`, then `Ok(false)`
+      for the second pass of the start (one at a time): 14 hooks at its own helper, the
+      user's 3 other hook commands kept, the mode kept. **Found:** the backup of a
+      `-rw-------` file was `-rw-r--r--` (below).
+- [x] **The helper.** `ts` is read first (in a line caught on the socket it was 3–5 ms after
+      the moment before the process was started); the line has `"agent"` (the subagent's id,
+      `null` for the main agent), no prompt and no tool content. Run time, process start
+      included, 300 runs each in turn with the app listening: 4.46 ms median (4.84 at the
+      90th percentile, 5.02 at the 95th) against 4.40 (4.76, 4.89) for the helper of
+      `315cc3d`; `/usr/bin/true` takes 2.00 ms the same way. Exit code 0 and nothing printed
+      in every run. (Step 8's 3.9 ms was measured another way.)
+- [x] **Texts.** `core`'s tests in both languages, and live: with one chat "Waiting for you
+      25 min", with two "Waiting for you 25 min · 2 chats" (each after 5 min without input);
+      a row whose `host` is `made-up` reads "Terminal".
+- [x] Nothing else of `macos/` noticed: it builds and lints clean.
 
-- [ ] Load by thread, as on Windows that day. There the animation and the snow were never the
-      cost (0.1 % of a core); a whole read of the taskbar every 1.5 s was (0.54 % out of 0.70 %),
-      in 0.1.6 too. It is now made only when the taskbar may have changed (0.2–0.4 % in all).
-      Look the same way at the Mac's periodic reads: the Dock (`dock.rs`, 30 s), the
-      Accessibility reads of the menu bar, the Claude Desktop read (2 s), the process list (3 s).
-      Activity Monitor's CPU time per thread, or `tools/mac/measure.sh`.
+**C. Measured: the load by thread**
 
-**D. Found by the review on the macOS side: fix, or bring to the owner**
+`tools/mac/threads.py <pid> <seconds>` (new: every thread's CPU time, by its name) beside
+`rusage.py`, 20 s after the start, over 40 s, the Mac left alone, Claude Desktop not running,
+730 processes. % of one core:
 
-- [ ] `app.rs` `tick` returns before `decide` while a full-screen app covers the pet (and for a
-      status item over a full-screen Space). So the brain and the interruption watch do not run
-      then: an absence that begins and ends there is never greeted as a return, and an
-      interrupted turn is not noticed until the pet is seen again. PROTOCOL §5.3 says the base
-      state follows the sessions as always and a return is greeted when the pet is seen
-      (Windows does: it calls `decide` with `unseen` set).
-- [ ] With `CLAWDY_LOG` set, `focus.rs` prints the whole target, and for a Claude Desktop chat
-      that is its title; PROTOCOL §6 says titles are never logged. Windows had the same and now
-      logs the host and the process id only.
-- [ ] The helper sends `term_program`, `term_session_id` and `iterm_session_id`; the app reads
-      none of them (`core::sessions::Term::parse`). Use them or stop sending them, and make
-      PROTOCOL §2 say which.
-- [ ] While the screen is locked the 10 min hooks pass is paused on macOS (`upkeep` is not
-      reached) and runs on Windows. Pick one and write it into PROTOCOL §5.3.
-- [ ] Comments with a wrong fact: `procs.rs` (its head and near line 114) and `app.rs` near
-      line 1793 say "every 5 s", the constant is 3 s; `list.rs` line 1 cites PROTOCOL §4 for
-      the list (it is §5.4, and §5.3 for the snooze); `desktop.rs` near line 141 says "waiting
-      or idle: the main thread decides", the main thread always sends `Stop`.
-- [ ] To consider: `procs::Snapshot::pids` holds every process on the Mac. On Windows a dead
-      Claude's process number went to another program soon enough to keep a session "working"
-      for good while a tool ran (fixed there: only processes that can be Claude Code are kept).
-      macOS hands numbers out in order up to 99999, so it is far rarer; the same rule closes it.
-      `Store::has_process` (new in `core`) is used by Windows only; macOS reads Node's arguments.
+| State (Default theme unless said) | whole app, before → after | `clawdy-desktop` | main | `clawdy-procs` | `clawdy-menubar` | drawing (unnamed) |
+|---|---|---|---|---|---|---|
+| Dock, asleep | 0.70 → 0.25 | 0.46 → 0.006 | 0.16 | 0.05 | 0.004 | 0.02 |
+| Dock, the real states (idle) | 0.70 → 0.23 | 0.46 → 0.006 | 0.15 | 0.05 | 0.002 | 0.02 |
+| top bar panel, asleep | 0.65 → 0.23 | 0.39 → 0.006 | 0.12 | 0.04 | 0.05 | 0.02 |
+| top bar panel, typing | 1.07 → 0.70 | 0.39 → 0.005 | 0.49 | 0.05 | 0.04 | 0.11 |
+| top bar panel, asleep, New Year snow | 1.36 → 0.98 | 0.40 → 0.005 | 0.69 | 0.05 | 0.05 | 0.19 |
+| Dock, asleep, New Year snow | 1.59 (before only) | 0.42 | 0.88 | 0.06 | 0.002 | 0.22 |
+| status item (no Accessibility), asleep | 0.47 (no such thread) | none | 0.29 | 0.04 | none | 0.14 |
 
-**E. The owner's decisions, not to be made alone**
+- **What it showed, as on Windows that day: a periodic read, not the picture.** With
+  Accessibility granted, the thread that reads Claude Desktop's open chat took 0.39–0.46 % of
+  a core in every state, more than all the rest of the app at rest, and that with Claude
+  Desktop **not running**: to find it, the thread read the path of every process (9 ms for
+  730) every 2 s, for as long as it was not found.
+- **Fixed** (`desktop::find_app`): Launch Services is asked for the app by its bundle id. One
+  question took 12 µs, and a thread without a run loop saw an app come and go at its next
+  look (a small program, TextEdit started and quit). The thread now takes 0.006 %; the app at
+  rest 0.23–0.25 % instead of 0.65–0.70 %. Wake-ups, energy and memory (14–16 MB a minute
+  after the start, 14 MB after 10 min) are as they were. Checked with Claude Desktop started for it: found
+  ("1 window(s), 0 chat(s) read"), 0.02 % for the thread while its window shows no chat,
+  dropped when it quit.
+- **What is left at rest:** the main thread 0.12–0.16 % (the tick, the look for a full-screen
+  app every 2 s, the settings every 5 s), the process list every 3 s 0.05 % (1.6 ms a time),
+  the status items every 2 s 0.05 % (the top bar only), the drawing 0.02 %. The Dock's own
+  read every 30 s is 0.004 %. The snow adds 0.75 % (0.57 on the main thread, 0.17 drawing),
+  typing 0.46 %. Nothing else stood out, and none of it was changed: the frames and their
+  times are what they were.
 
+**D. Found by the review on the macOS side**
+
+- [x] `tick` returned before `decide` while a full-screen window covered the pet on its own
+      desktop, and for a status item over a full-screen Space. Fixed: the brain runs there
+      too, with `unseen` set, as on Windows; the pet's own picture still waits. (The New
+      Year beanie does not fall while unseen: asked for then, the clip would play as the pet
+      comes back.) Checked with the pet as a status item under TextEdit in full screen: a
+      turn that began and was interrupted there was `Working`, then `Idle` 1.4 s after the
+      marker (the build as pushed logged neither until the pet was seen); 5 min without
+      input, two chats waiting, then a mouse move: no reminder in 5 s under the app, and
+      "Waiting for you 25 min · 2 chats" about a second after full screen was left.
+- [x] `focus.rs` logged the whole target, a Claude Desktop chat's title in it. Now the host
+      and the process id only.
+- [x] The helper no longer sends `term_program`, `term_session_id` and `iterm_session_id`:
+      nothing read them (Terminal and iTerm2 are found by the tty), and what is not needed is
+      not sent (PROTOCOL §2).
+- [x] The hooks pass while the screen is locked: it runs, on both systems (PROTOCOL §5.3).
+      The sessions are followed while locked, and the hooks are what lets them be. On macOS
+      the pass moved from `upkeep` to where the process list comes in (`drain`), as on
+      Windows: also reached while locked or covered. Checked unlocked, on a copy of the
+      settings: a hook removed by hand 6 s after the start was back 10 min 6 s after the
+      start, the file still `-rw-------`. Not tried under a real lock (it needs the password
+      to end) nor a posted one (`com.apple.screenIsLocked` would tell every other app the
+      screen is locked): the locked branch calls the same `drain`.
+- [x] The comments: `procs.rs` and `app.rs` say 3 s; `list.rs` cites PROTOCOL §5.4 and §5.3;
+      `desktop.rs` says the chat waits.
+- [x] `procs::claude_process`: a session lives only while its process number still belongs
+      to a Claude Code executable or `node` (PROTOCOL §4), asked for the sessions' own
+      processes when a process list comes (one path each; the list itself still holds every
+      number). It matters here: an app started during this session got the number 212, so
+      the numbers do go round on a working Mac. Checked: a session with a tool running whose
+      number belongs to `sleep` is dropped 2.5 s later; one of a live Claude Code is kept.
+
+**Found on the Mac** (each has a test)
+
+- **Every terminal session was `desktop-code`.** Since 2.1.353 the native installer runs
+  Claude Code from a bundle of its own
+  (`~/.local/share/claude/versions/bundles/<version>@…/claude.app/Contents/MacOS/claude`).
+  The helper took an ancestor for Claude Desktop when its app's `Contents/MacOS` had a file
+  `Claude`, and on a volume that ignores case `claude` is that file. So the list said
+  "Claude · Code" and a click on the row brought Claude Desktop forward, or started it. Now
+  the name is read from the folder as written (`in_claude_desktop`). A real session reads
+  `cli` again.
+- **A click on a row would have opened Claude Code's bundle.** `focus.rs` took the first
+  `.app` among the session's ancestors for the terminal: now Claude Code's own bundle, which
+  it would have opened (a new Claude Code with no terminal), leaving the tab where it was.
+  `outer_app` skips Claude Code itself. Checked with `--focus-pid` on this session's own
+  process: Finder in front before, Terminal after, with the tab of that tty selected and no
+  new process.
+- **The backup of a private settings file was readable by everyone**: `settings.json.clawdy-bak`
+  of a `-rw-------` file (it can hold tokens) was written `-rw-r--r--`. It gets the file's
+  access rights now, as the new file does (`private_like`; PROTOCOL §1).
+- **`dev_build` took any path with `/target/` for a development build** (a user named
+  "target" would get no hooks and no updates): only the `target` folder of a Cargo workspace
+  now, and the bundle beside one, as on Windows that day.
+- **The load, as on Windows that day, was a periodic read and not the picture** (part C):
+  looking for Claude Desktop among all processes every 2 s.
+
+**E. The owner's decisions**
+
+Four of the five were made the next day (§10.2). Still open:
 - The next `v*` tag publishes `Clawdy-X.Y.Z-macOS.zip` and the `.dmg` beside the Windows
   installer (`macos.yml` has a release job), while both READMEs say the macOS app is in testing
   with no release yet. Either the tag ships the Mac app (then the READMEs change), or that job
   is held back.
-- A permission request while two tools of the **main** agent run at once: the other tool's end
-  still makes the pet type (Claude Code gives `PermissionRequest` no id of its tool call).
-- A lock and "away": the brain does not run while the screen is locked, so a return after a
-  lock is not greeted as one. PROTOCOL §5.3 says only "everything paused".
-- Windows only: the widest-scene rule for a narrow zone (docs/windows.md, "Known, not changed").
+
+**Not done that night**
+
+- The lock (above). A session inside tmux, iTerm2, VS Code or Claude Desktop's Code tab with
+  the new Claude Code: only Terminal.app was at hand; `outer_app` and `in_claude_desktop` are
+  tested with their paths.
+- The M4: everything above is from the M1.
+
+### 10.2 The owner's decisions of 2026-12-22 (made, built and checked on the M1)
+
+PROTOCOL changed first: §1, §2 (`tool`), §4 ("who asked", a request and the end of the turn),
+§5.3 (a lock is an absence), §5.4 ("Side"). All the logic is in `core` (97 tests, 6 of them
+new); each app got a few lines. Checked as in §10.1 (a copy of the bundle, the real one moved
+aside; a real Claude Code 2.1.354 session with Haiku, or hook inputs through the real helper).
+
+- **A background subagent's request stands when the main agent finishes** (the owner: change).
+  Before, `Stop` ended every request, so the pet stood "waiting" with the dialog open. Now it
+  goes on guarding, and when the request ends by that subagent's own event the session waits
+  since the `Stop` (it does not "work": a background subagent does not wake a session that
+  waits). What was looked at first, with a real session: a refused background subagent sends
+  its `SubagentStop`, and Claude Code then starts a turn of its own (`UserPromptSubmit`), so
+  a request does not stay for good. A subagent the main agent waits for is another matter: it
+  runs inside the main agent's Agent call, and refused it sends nothing more (seen once, with
+  `WebFetch`): there the main agent's `Stop` still ends the request. The two are told apart
+  by the tool calls that run (`Session::in_background`).
+  Checked with a real session: the request, then `Stop` 3.7 s later, the pet guarding for
+  31 s until the answer, then "waiting" at once (the subagent's `PostToolUse`), the turn
+  Claude Code starts, "waiting" again. Refused: `Stop` 19 ms after the request, guarding for
+  21.7 s, then "waiting" (`SubagentStop`). The subagent inside a call: its events as seen,
+  through the real helper: guarding through the Agent call's end, "waiting" at `Stop`.
+  (Claude Code 2.1.354 started every subagent in the background when asked not to, so that
+  last case could not be had from a real session again.)
+- **Two tools of one agent at once, one asks** (the owner: change). The helpers send `tool`:
+  a 64-bit hash of the hook's `tool_name` and `tool_input` (`core::sessions::tool_key`). Seen
+  with a real session: a `PermissionRequest` has no `tool_use_id`, but its name and input,
+  and so its hash, are those of the call's `PreToolUse` and `PostToolUse`. The end of another
+  call no longer answers a request. Checked through the real helper: `Read` and `WebFetch`
+  begin, `WebFetch` asks (its input's keys in another order), `Read` ends: still guarding;
+  `WebFetch` ends: typing. Haiku would not make two calls in one message when asked, so not
+  from a real session. The helper's run time: 4.45 ms median against 4.40 for the helper of
+  `0416113` with a small tool input, 6.21 against 5.84 with one of 210 KB (200 runs each).
+- **A lock is an absence** (the owner: change). `Brain::locked`, called while the screen is
+  locked: at the unlock, with something waiting, the return greeting, however short the lock.
+  A test in `core`; **not tried on a real lock** (it needs the password to end). To try by
+  hand: let a chat wait a few minutes, lock, unlock: a wave and "Waiting for you N min".
+- **Windows: the side with room for the widest scene** (the owner: change; when the other
+  side has no room either, the pet stays where it is; no room at all, no pet).
+  `core::fit::takes_other_side` and `widest_scene`, a test with the PC's numbers (104 px and
+  505 px at 200 %); `windows/clawdy` type-checks and lints for Windows from the Mac. **Not
+  run on Windows**: docs/windows.md has what to check. The Mac keeps its own rule (a Dock
+  side without room for every animation is not offered, §1).
 
 ## 11. Acceptance checklist
 - [ ] Every Mac: 2 places, top bar by default.

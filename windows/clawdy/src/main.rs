@@ -8,7 +8,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 // Platform-free logic shared with the macOS app (../core).
-use clawdy_core::fit::{knock_dir, pet_size, pet_top};
+use clawdy_core::fit::{knock_dir, pet_size, pet_top, takes_other_side, widest_scene};
 use clawdy_core::{anim, behavior, hooks_install, i18n, scenes, sessions};
 
 mod bubble;
@@ -784,6 +784,8 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             with_app(|app| match wp {
                 WTS_SESSION_LOCK => {
                     app.paused = true;
+                    // a lock is an absence (PROTOCOL §5.3): the unlock is greeted as a return
+                    app.brain.locked();
                     if let Some(b) = app.bubble.as_mut() {
                         b.hide();
                     }
@@ -955,12 +957,28 @@ impl App {
         self.layout = Some(layout.clone());
         let previous_side = self.placed_side;
 
-        // The chosen side; with no room there, the other one ("left" exists only with centered
-        // icons). The pet hides only when neither side has room.
-        let (zone, placed) = match (self.side, layout.left_zone, layout.right_zone) {
-            (Side::Left, Some(left), _) => (Some(left), Side::Left),
-            (_, _, Some(right)) => (Some(right), Side::Right),
-            (_, left, None) => (left, Side::Left),
+        // the biggest pet that fits the taskbar's thickness
+        let horizontal = layout.edge.horizontal();
+        let thickness = if horizontal {
+            layout.taskbar.height()
+        } else {
+            layout.taskbar.width()
+        };
+        let (compact, scale) = pet_size(thickness, horizontal, self.pixel_scale());
+
+        // The side (PROTOCOL §5.4 "Side"; "left" exists only with centered icons): the chosen
+        // one when it has room for the widest scene, else the other when that one has; when
+        // neither has, the pet stays where it is. It hides only when neither has room for it.
+        let (chosen, other, opposite) = match self.side {
+            Side::Left => (layout.left_zone, layout.right_zone, Side::Right),
+            Side::Right => (layout.right_zone, layout.left_zone, Side::Left),
+        };
+        let on_other = self.pet.is_some() && self.placed_side == opposite;
+        let need = widest_scene(compact, scale, horizontal);
+        let (zone, placed) = match takes_other_side(chosen, other, need, on_other) {
+            Some(false) => (chosen, self.side),
+            Some(true) => (other, opposite),
+            None => (None, self.placed_side),
         };
         // Home, facing and the mirrored drawing follow the zone the pet really is in; on a
         // vertical taskbar it faces the desktop.
@@ -975,7 +993,7 @@ impl App {
             self.relocate = true;
         }
         eprintln!(
-            "layout: centered={} left={:?} right={:?} -> zone={:?}",
+            "layout: centered={} left={:?} right={:?} widest scene={need} -> zone={:?}",
             layout.centered, layout.left_zone, layout.right_zone, zone
         );
         let Some(zone) = zone else {
@@ -1013,14 +1031,6 @@ impl App {
                 LAYOUT_WANTED.store(true, Ordering::SeqCst); // try again with the next layout
             }
         }
-        // the biggest pet that fits the taskbar's thickness
-        let horizontal = layout.edge.horizontal();
-        let thickness = if horizontal {
-            layout.taskbar.height()
-        } else {
-            layout.taskbar.width()
-        };
-        let (compact, scale) = pet_size(thickness, horizontal, self.pixel_scale());
         if compact != self.compact {
             self.compact = compact;
             self.atlas = Atlas::load_for(self.new_year, compact, self.light_bar);

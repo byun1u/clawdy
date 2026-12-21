@@ -1,6 +1,7 @@
 //! Claude Desktop chats (PROTOCOL §6, docs/macos.md §6; needs Accessibility): Claude Desktop's
 //! web content joins the accessibility tree once `AXManualAccessibility` is set on its app
-//! element. Every 2 s, only while Claude Desktop runs, this thread reads the open chat: a reply is
+//! element. Every 2 s, only while Claude Desktop runs (asked of Launch Services, `find_app`),
+//! this thread reads the open chat: a reply is
 //! in progress while the composer shows the "Stop response" button; the title is the label of the
 //! "‹title›, rename session" button, in whatever language Claude Desktop shows: the labels come
 //! from its own translations. Only changes go to the main thread. Titles stay in memory.
@@ -12,8 +13,10 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use objc2_app_kit::NSRunningApplication;
 use objc2_application_services::AXUIElement;
 use objc2_core_foundation::{CFArray, CFBoolean, CFRetained, CFString, CFType, Type};
+use objc2_foundation::NSString;
 
 use crate::ax;
 
@@ -138,7 +141,7 @@ fn asar_files(path: &std::path::Path, folder: &str) -> Vec<String> {
 pub enum Chat {
     /// A reply started in the chat with this title.
     Working(String),
-    /// The reply in this chat ended (waiting or idle: the main thread decides).
+    /// The reply in this chat ended: the chat waits for the user (the main thread sends `Stop`).
     Finished(String),
     /// This chat is no longer followed: another chat opened mid-reply.
     Gone(String),
@@ -159,12 +162,10 @@ fn run(on_chat: impl Fn(Chat)) {
     let mut labels = Labels::english();
     // the chats whose reply is in progress, by title, and when the app was last told so
     let mut working: HashMap<String, Instant> = HashMap::new();
-    // processes looked at that are not Claude Desktop (their Info.plist is not read again)
-    let mut others: HashMap<i32, u64> = HashMap::new();
     let mut logged = false;
     loop {
         if pid.is_none_or(|p| unsafe { libc::kill(p, 0) } != 0) {
-            let found = find_pid(&mut others);
+            let found = find_app();
             let found_pid = found.as_ref().map(|f| f.0);
             if found_pid != pid {
                 reader = Reader::default();
@@ -225,63 +226,25 @@ fn run(on_chat: impl Fn(Chat)) {
     }
 }
 
-/// Claude Desktop's process and its app folder: the main executable of an app whose bundle id
-/// is Claude Desktop's, whatever the folder is called.
-/// `others`: the processes already found to be something else (kept to those still running):
-/// their `Info.plist` is not read again every 2 s while Claude Desktop is not running.
-fn find_pid(others: &mut HashMap<i32, u64>) -> Option<(i32, std::path::PathBuf)> {
-    let n = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
-    let mut pids = vec![0i32; (n.max(0) as usize) + 64];
-    let n = unsafe {
-        libc::proc_listallpids(
-            pids.as_mut_ptr().cast(),
-            (pids.len() * std::mem::size_of::<i32>()) as i32,
-        )
-    };
-    pids.truncate(n.max(0) as usize);
-    others.retain(|p, _| pids.contains(p));
-    let mut buf = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-    for p in pids.into_iter().filter(|&p| p > 0) {
-        let len = unsafe { libc::proc_pidpath(p, buf.as_mut_ptr().cast(), buf.len() as u32) };
-        // not readable now (it is starting, or it is not ours to look at): asked again
-        let Some(path) = buf
-            .get(..len.max(0) as usize)
-            .filter(|b| !b.is_empty())
-            .and_then(|b| std::str::from_utf8(b).ok())
-        else {
-            continue;
-        };
-        // looked at before, and still the same program (a process may become another one)
-        let seen = {
-            use std::hash::{Hash, Hasher};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            path.hash(&mut h);
-            h.finish()
-        };
-        if others.get(&p) == Some(&seen) {
-            continue;
-        }
-        // the app's own executable (`X.app/Contents/MacOS/X`), not a helper inside it, nor a
-        // helper app nested inside it (`Claude.app/Contents/Frameworks/Claude Helper.app`)
-        let app = path
-            .split_once(".app/Contents/MacOS/")
-            .filter(|(app, exe)| !exe.contains('/') && !app.contains(".app/"))
-            .map(|(app, _)| std::path::PathBuf::from(format!("{app}.app")));
-        let Some(app) = app else {
-            others.insert(p, seen);
-            continue;
-        };
-        let Ok(plist) = std::fs::read(app.join("Contents/Info.plist")) else {
-            continue;
-        };
-        // the exact id (a helper's is `….helper`)
-        let id = format!(">{BUNDLE_ID}<");
-        if plist.windows(id.len()).any(|w| w == id.as_bytes()) {
-            return Some((p, app));
-        }
-        others.insert(p, seen);
-    }
-    None
+/// Claude Desktop's process and its app folder, as Launch Services has them: the app with
+/// Claude Desktop's bundle id, whatever its folder is called (its helper apps have ids of
+/// their own). One question, 12 µs on the M1, and a thread without a run loop is told the
+/// truth: an app that came and one that went were each seen at the next look (both measured,
+/// 2026-12-21). Until then every process's path was read here: 9 ms with 730 processes, every
+/// 2 s for as long as Claude Desktop was not running, 0.4 % of a core, more than all the rest
+/// of the app at rest (docs/macos.md §10.1 C).
+fn find_app() -> Option<(i32, std::path::PathBuf)> {
+    // AppKit hands out objects that wait for a pool to be let go: this thread never ends,
+    // so one of its own for each look
+    objc2::rc::autoreleasepool(|_| {
+        let apps = NSRunningApplication::runningApplicationsWithBundleIdentifier(
+            &NSString::from_str(BUNDLE_ID),
+        );
+        let app = apps.firstObject()?;
+        let pid = app.processIdentifier();
+        let folder = app.bundleURL()?.path()?.to_string();
+        (pid > 0).then(|| (pid, std::path::PathBuf::from(folder)))
+    })
 }
 
 /// Every window of Claude Desktop, each with its own toolbars (a chat per window).

@@ -1,7 +1,7 @@
 //! Fitting the pet to its bar: the pet's size and its top within the bar, and the knock rule
 //! (PROTOCOL §5.4). Pure functions in pixels, shared by both apps.
 
-use crate::anim::{COMPACT, FULL};
+use crate::anim::{COMPACT, FULL, WIDEST};
 
 /// A range along the taskbar in physical screen pixels (x for a horizontal taskbar, y for a
 /// vertical one), `left` inclusive, `right` exclusive.
@@ -31,6 +31,44 @@ pub fn pet_size(thickness: i32, horizontal: bool, ui_scale: i32) -> (bool, i32) 
         }
     }
     (true, 1)
+}
+
+/// The room the pet's widest scene takes along the taskbar, in pixels (PROTOCOL §5.4 "Side"):
+/// the needs-permission scene on a horizontal taskbar; on a vertical one, where that scene is
+/// played over the icons, the pet's own frame.
+pub fn widest_scene(compact: bool, scale: i32, horizontal: bool) -> i32 {
+    let cells = match (horizontal, compact) {
+        (true, false) => WIDEST.0,
+        (true, true) => WIDEST.1,
+        (false, false) => FULL.1,
+        (false, true) => COMPACT.1,
+    };
+    cells * scale
+}
+
+/// Which side of the taskbar's icons the pet takes (PROTOCOL §5.4 "Side"). `chosen` is the zone
+/// on the user's side and `other` the one opposite (None: no zone there, or one too small for
+/// a pet), `need` the room the widest scene takes, `on_other`: the pet stands on the other side
+/// now. Some(true): the other side; None: no room for a pet on either.
+pub fn takes_other_side(
+    chosen: Option<Span>,
+    other: Option<Span>,
+    need: i32,
+    on_other: bool,
+) -> Option<bool> {
+    let fits = |zone: Option<Span>| zone.is_some_and(|z| z.width() >= need);
+    if fits(chosen) {
+        Some(false)
+    } else if fits(other) {
+        Some(true)
+    } else if on_other && other.is_some() {
+        // neither holds the widest scene: the pet stays where it is
+        Some(true)
+    } else if chosen.is_some() {
+        Some(false)
+    } else {
+        other.map(|_| true)
+    }
 }
 
 /// Top of the pet's frame in a taskbar `bar_h` pixels high: centred, or, on a taskbar lower
@@ -104,5 +142,45 @@ mod tests {
         assert_eq!(knock_dir(zone(500, 900), zone(460, 900), 500, 52), 0);
         // nor a whole re-layout (the taskbar moved: Explorer first reports one big zone)
         assert_eq!(knock_dir(zone(6, 2554), zone(1859, 2296), 2502, 52), 0);
+    }
+
+    #[test]
+    fn the_side_with_room_for_the_widest_scene() {
+        let zone = |w: i32| Some(Span { left: 0, right: w });
+        // the scene's width: the full pet at 100 % and 200 %, the compact one, a side taskbar
+        assert_eq!(widest_scene(false, 1, true), 112);
+        assert_eq!(widest_scene(false, 2, true), 224);
+        assert_eq!(widest_scene(true, 1, true), 84);
+        assert_eq!(widest_scene(true, 1, false), 28);
+        // the chosen side has room: there, wherever the pet is now
+        assert_eq!(
+            takes_other_side(zone(500), zone(600), 224, false),
+            Some(false)
+        );
+        assert_eq!(
+            takes_other_side(zone(224), zone(600), 224, true),
+            Some(false)
+        );
+        // measured on the PC at 200 %: 104 px on the chosen side, 505 on the other
+        assert_eq!(
+            takes_other_side(zone(104), zone(505), 224, false),
+            Some(true)
+        );
+        // neither has room for the scene: the pet stays where it is
+        assert_eq!(
+            takes_other_side(zone(104), zone(150), 224, false),
+            Some(false)
+        );
+        assert_eq!(
+            takes_other_side(zone(104), zone(150), 224, true),
+            Some(true)
+        );
+        // the side it is on has no room for a pet any more: the one that has
+        assert_eq!(takes_other_side(zone(104), None, 224, true), Some(false));
+        assert_eq!(takes_other_side(None, zone(104), 224, false), Some(true));
+        // "left" with left-aligned icons: no such zone
+        assert_eq!(takes_other_side(None, zone(600), 224, false), Some(true));
+        // no room at all: no pet
+        assert_eq!(takes_other_side(None, None, 224, false), None);
     }
 }

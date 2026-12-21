@@ -1,4 +1,5 @@
-//! The list of waiting sessions (docs/macos.md §1 "Click", PROTOCOL §4): our own panel on the
+//! The list of waiting sessions (docs/macos.md §1 "Click"; PROTOCOL §5.4 for its rows and
+//! clicks, §5.3 for the snooze that opening it starts): our own panel on the
 //! system glass (`glass.rs`) in the light/dark theme, with the menu's metrics (`menu.rs`) and the
 //! Windows list's colours: 280 pt wide, a 24 pt header, 40 pt rows (a status dot, the title and
 //! the host, "waiting 5 min" on the right). A click on a row brings that session's existing

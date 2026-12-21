@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clawdy_core::procs::{is_claude_code, is_claude_code_node};
+use clawdy_core::sessions::tool_key;
 use serde_json::{Value, json};
 
 const MAX_STDIN: u64 = 1 << 20;
@@ -60,10 +61,9 @@ fn run(ts: u64) -> Option<()> {
         "claude_pid": claude_pid,
         // set by Claude Code when the hook runs inside a subagent (PROTOCOL §2)
         "agent": hook.get("agent_id"),
+        // which tool call a tool event or a permission request is about: a hash, no content
+        "tool": tool_key(&hook),
         "term": {
-            "term_program": env("TERM_PROGRAM"),
-            "term_session_id": env("TERM_SESSION_ID"),
-            "iterm_session_id": env("ITERM_SESSION_ID"),
             "tmux_pane": env("TMUX_PANE"),
             "tmux": env("TMUX"),
             "wezterm_pane": env("WEZTERM_PANE"),
@@ -152,10 +152,17 @@ fn ancestry() -> (Option<u32>, &'static str) {
 }
 
 /// Inside Claude Desktop's app, whatever its folder is called (its executable is `Claude`).
+/// Not Claude Code's own bundle (`claude.app/Contents/MacOS/claude`, the native installer since
+/// 2.1.353): on a volume that ignores case, as the Mac's is, a file named `claude` answers for
+/// `Claude`, so the name is read from the folder, as it is written.
 fn in_claude_desktop(p: &str) -> bool {
     p.contains("/Claude.app/")
         || p.split_once(".app/Contents/").is_some_and(|(app, _)| {
-            std::path::Path::new(&format!("{app}.app/Contents/MacOS/Claude")).is_file()
+            std::fs::read_dir(format!("{app}.app/Contents/MacOS")).is_ok_and(|entries| {
+                entries
+                    .flatten()
+                    .any(|e| e.file_name().as_encoded_bytes() == b"Claude")
+            })
         })
 }
 
@@ -246,4 +253,41 @@ fn tty(pid: u32) -> Option<String> {
     }
     let name = unsafe { CStr::from_ptr(name) }.to_str().ok()?;
     Some(format!("/dev/{name}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claude_codes_own_bundle_is_not_claude_desktop() {
+        let dir = std::env::temp_dir().join(format!("clawdy-hook-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let make = |exe: &str| {
+            let exe = dir.join(exe);
+            std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+            std::fs::write(&exe, "").unwrap();
+            exe.to_string_lossy().into_owned()
+        };
+        // Claude Code as the native installer lays it out since 2.1.353: on a volume that
+        // ignores case its `claude` is also found under the name `Claude`
+        let code = make("versions/bundles/2.1.354@b8af/claude.app/Contents/MacOS/claude");
+        assert!(!in_claude_desktop(&code));
+        // Claude Desktop under another folder name, and a helper app nested in it
+        let desktop = make("Apps/Claude 2.app/Contents/MacOS/Claude");
+        assert!(in_claude_desktop(&desktop));
+        let nested =
+            "Apps/Claude 2.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper";
+        assert!(in_claude_desktop(&make(nested)));
+        // by its usual name no file is looked at
+        assert!(in_claude_desktop(
+            "/Applications/Claude.app/Contents/Resources/x/claude"
+        ));
+        // a terminal, an editor, a plain program
+        assert!(!in_claude_desktop(&make(
+            "Apps/Terminal.app/Contents/MacOS/Terminal"
+        )));
+        assert!(!in_claude_desktop("/bin/zsh"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

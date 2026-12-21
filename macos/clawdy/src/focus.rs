@@ -22,6 +22,7 @@
 use std::ffi::{CStr, c_int};
 use std::process::Command;
 
+use clawdy_core::procs::is_claude_code;
 use clawdy_core::sessions::Term;
 use objc2_application_services::AXUIElement;
 use objc2_core_foundation::{CFArray, CFBoolean, CFString};
@@ -104,6 +105,18 @@ struct HostApp {
     pid: Option<i32>,
 }
 
+/// The outermost `.app` an executable lies in. None for a program outside any app, and for
+/// Claude Code itself: since 2.1.353 the native installer runs it from a bundle of its own
+/// (`…/claude.app/Contents/MacOS/claude`), which is not the terminal or editor a session runs
+/// in. Taken for one, the session's row opened that bundle (a new Claude Code, with no
+/// terminal) and its own tab stayed where it was.
+fn outer_app(p: &str) -> Option<&str> {
+    if is_claude_code(p) {
+        return None;
+    }
+    p.find(".app/").map(|i| &p[..i + 4])
+}
+
 fn host_app(pid: u32) -> Option<HostApp> {
     let mut pid = pid as i32;
     let mut found: Option<HostApp> = None;
@@ -112,8 +125,7 @@ fn host_app(pid: u32) -> Option<HostApp> {
             break;
         }
         let p = path(pid);
-        if let Some(i) = p.find(".app/") {
-            let outer = &p[..i + 4];
+        if let Some(outer) = outer_app(&p) {
             let main = p.strip_prefix(outer).is_some_and(|rest| {
                 rest.strip_prefix("/Contents/MacOS/")
                     .is_some_and(|exe| !exe.contains('/'))
@@ -365,7 +377,12 @@ pub fn focus(target: Target) {
         .spawn(move || {
             let done = focus_now(&target);
             if std::env::var_os("CLAWDY_LOG").is_some() {
-                eprintln!("clawdy focus: {target:?} -> {done}");
+                // not the whole target: a Claude Desktop chat's `cwd` is its title, and titles
+                // are never logged (PROTOCOL §6)
+                eprintln!(
+                    "clawdy focus: {} (pid {:?}) -> {done}",
+                    target.host, target.claude_pid
+                );
             }
         });
 }
@@ -395,4 +412,28 @@ fn focus_now(t: &Target) -> bool {
         return false;
     };
     focus_host(pid, tty(pid), t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claude_codes_own_bundle_is_not_the_host_app() {
+        // the native installer since 2.1.353
+        let code = "/Users/me/.local/share/claude/versions/bundles/2.1.354@b8af.fb97/claude.app/Contents/MacOS/claude";
+        assert_eq!(outer_app(code), None);
+        assert_eq!(outer_app("/Users/me/.local/bin/claude"), None);
+        assert_eq!(outer_app("/bin/zsh"), None);
+        // a terminal, and a helper app nested in an editor: the editor
+        assert_eq!(
+            outer_app("/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"),
+            Some("/System/Applications/Utilities/Terminal.app")
+        );
+        let helper = "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Plugin).app/Contents/MacOS/Code Helper (Plugin)";
+        assert_eq!(
+            outer_app(helper),
+            Some("/Applications/Visual Studio Code.app")
+        );
+    }
 }

@@ -1,7 +1,8 @@
 //! Is Claude running, and are the sessions' processes alive (PROTOCOL §4–5.1), read on a
-//! background thread every 5 s: every process's path once (`proc_listallpids` + `proc_pidpath`,
-//! ~1 ms on the M1). Claude Code however it was installed (`core::procs`); Claude Desktop is an
-//! app whose executable is `Claude`.
+//! background thread every 3 s: the process numbers, and the processes' paths until a Claude is
+//! found (`proc_listallpids` + `proc_pidpath`, ~1 ms on the M1 for all of them). Claude Code
+//! however it was installed (`core::procs`); Claude Desktop is an app whose executable is
+//! `Claude`.
 
 use std::collections::HashSet;
 
@@ -15,6 +16,8 @@ const EVERY: Duration = Duration::from_secs(3);
 pub struct Snapshot {
     /// Claude Code (CLI, VS Code, Claude Desktop's Code tab) or Claude Desktop runs.
     pub claude_running: bool,
+    /// Every process number in use. Whether one is still a session's Claude Code is asked
+    /// apart, for the sessions' own (`claude_process`).
     pub pids: HashSet<u32>,
     /// When it was taken (Unix ms): a session heard from after that is not judged by it.
     pub taken: u64,
@@ -68,6 +71,25 @@ pub fn snapshot() -> Snapshot {
     snap
 }
 
+/// The process with this number is one the hook helper can name as a session's Claude Code
+/// (PROTOCOL §2 `claude_pid`, §4): a Claude Code executable, or `node` (an old npm release).
+/// A number alone is not enough: macOS gives a dead process's number to another program once
+/// the numbers went round (they go up to 99999), and a session whose Claude died in the middle
+/// of a tool would be kept working by a stranger for good. Asked only for the sessions' own
+/// processes, when a snapshot comes: one path read each.
+pub fn claude_process(pid: u32) -> bool {
+    let mut buf = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    let len = unsafe { libc::proc_pidpath(pid as i32, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    if len <= 0 {
+        return false;
+    }
+    can_be_claude_code(&String::from_utf8_lossy(&buf[..len as usize]))
+}
+
+fn can_be_claude_code(path: &str) -> bool {
+    is_claude_code(path) || path.rsplit('/').next() == Some("node")
+}
+
 /// A process's command line (`KERN_PROCARGS2`: argc, the executable path, then the arguments),
 /// joined by spaces; readable for the user's own processes, no permission needed.
 fn proc_args(pid: i32) -> Option<String> {
@@ -111,7 +133,7 @@ fn proc_args(pid: i32) -> Option<String> {
     Some(text.join(" "))
 }
 
-/// Takes a snapshot every 5 s on its own thread and hands it over.
+/// Takes a snapshot every 3 s (`EVERY`) on its own thread and hands it over.
 pub fn watch(on_snapshot: impl Fn(Snapshot) + Send + 'static) {
     let _ = std::thread::Builder::new()
         .name("clawdy-procs".into())
@@ -121,4 +143,25 @@ pub fn watch(on_snapshot: impl Fn(Snapshot) + Send + 'static) {
                 std::thread::sleep(EVERY);
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_claude_code_process_keeps_a_session() {
+        assert!(can_be_claude_code(
+            "/Users/me/.local/share/claude/versions/bundles/2.1.354@b8af.fb97/claude.app/Contents/MacOS/claude"
+        ));
+        assert!(can_be_claude_code("/opt/homebrew/bin/node"));
+        // a stranger that got the number of a Claude that died
+        assert!(!can_be_claude_code("/bin/zsh"));
+        assert!(!can_be_claude_code(
+            "/Applications/Claude.app/Contents/MacOS/Claude"
+        ));
+        // this test's own process is alive and is not Claude Code; a number nobody has is none
+        assert!(!claude_process(std::process::id()));
+        assert!(!claude_process(u32::MAX));
+    }
 }

@@ -363,7 +363,11 @@ pub fn apply_to_file(path: &Path, command: Option<&str>) -> Result<bool, Install
                 .create_new(true)
                 .open(&backup)
             {
-                Ok(mut f) => std::io::Write::write_all(&mut f, text.as_bytes())?,
+                Ok(mut f) => {
+                    // a copy of a file its owner alone may read is not for others either
+                    private_like(&f, path)?;
+                    std::io::Write::write_all(&mut f, text.as_bytes())?;
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(e) => return Err(e.into()),
             }
@@ -397,14 +401,21 @@ pub fn apply_to_file(path: &Path, command: Option<&str>) -> Result<bool, Install
 fn write_like(tmp: &Path, text: &[u8], like: &Path) -> std::io::Result<()> {
     use std::io::Write;
     let mut file = std::fs::File::create(tmp)?;
+    private_like(&file, like)?;
+    file.write_all(text)?;
+    file.sync_all()
+}
+
+/// Gives the new, still empty `file` the access rights of `like` (the settings file it is
+/// written for, or a copy of). Nothing when `like` is not there.
+fn private_like(file: &std::fs::File, like: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     if let Ok(meta) = std::fs::metadata(like) {
         file.set_permissions(meta.permissions())?;
     }
     #[cfg(not(unix))]
-    let _ = like; // Windows: a new file takes the folder's access rights, as the old one did
-    file.write_all(text)?;
-    file.sync_all()
+    let _ = (file, like); // Windows: a new file takes the folder's access rights, as the old one did
+    Ok(())
 }
 
 /// The JSON in a settings file's text: without the byte order mark some Windows editors put
@@ -524,6 +535,9 @@ mod tests {
             mode, 0o600,
             "the file its owner alone could read is open to others"
         );
+        let backup = dir.join("settings.json.clawdy-bak");
+        let mode = std::fs::metadata(&backup).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "its backup is open to others");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

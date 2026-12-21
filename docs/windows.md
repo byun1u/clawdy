@@ -191,6 +191,9 @@ a test where it is logic):
 - A permission prompt replaced by typing while two tools **of the main agent** run at once and
   one of them asks: Claude Code gives `PermissionRequest` no `tool_use_id`, so the other
   tool's end cannot be told from the answer. (For subagents this is fixed, below.)
+  **Changed on 2026-12-22** (the owner's decision): the helpers send a hash of the tool's name
+  and input (`tool`), the same for a call's `PreToolUse`, its `PermissionRequest` and its
+  `PostToolUse`. To check on the PC: the list at the end of "To check on the Windows PC".
 - A session that goes on without a prompt (a background task wakes Claude) and stops again:
   by the hooks reference `UserPromptSubmit` "also fires on turns Claude Code starts on its
   own", so the session works and then waits anew, as after a typed prompt. Not watched live;
@@ -206,10 +209,15 @@ a test where it is logic):
   next tag. (The two release jobs no longer run at the same time: one `concurrency` group.)
 - A lock: the brain does not run while the screen is locked, so a return after Win+L is not
   greeted as a return, and updates wait (PROTOCOL §5.3 says only "everything paused").
+  **Changed on 2026-12-22** (the owner's decision): a lock is an absence, the unlock is
+  greeted as a return when something waits (`Brain::locked`). Updates still wait.
 - With many taskbar icons and a big scale the chosen side can be narrower than the widest
   scene: at 200 % here the right zone was 104 px (the pet at ×2 fits exactly, cannot walk, and
   the needs-permission scene is 224 px wide) while the left one was 505 px. The pet stays on
   the chosen side as long as it has 24 px. The owner's open decision (the widest-clip rule).
+  **Decided on 2026-12-22**: the pet takes the other side when the chosen one has no room for
+  the widest scene and the other has; when neither has, it stays where it is; with no room
+  at all there is no pet (PROTOCOL §5.4 "Side", `core::fit::takes_other_side`).
 
 **Fixed that evening, the owner's decision: a permission prompt replaced by typing.** While
 the main agent waited for an answer, a subagent working beside it in the same session sent
@@ -476,6 +484,46 @@ The macOS work moved shared code into `core/` and changed it. These were checked
         when the window comes to the front). Windows only sees the toasts, so it cannot know
         the user answered a chat; it needs the window read through UI Automation first.
 
+- [ ] **Changed on the Mac the night of 2026-12-21** (the Mac's run of everything the PC wrote
+      that day: docs/macos.md §10.1). Little of it reaches Windows, and nothing needs the PC
+      beyond a green CI run:
+      - `core::hooks_install`: the backup `settings.json.clawdy-bak` gets the settings file's
+        access rights (`private_like`). On Windows nothing changes: a new file takes the
+        folder's rights, as before.
+      - `core::procs`: a comment and a test for Claude Code's new place on macOS (a bundle of
+        its own since 2.1.353). To look at once on the PC: does the native installer put
+        `claude.exe` somewhere new there too? `is_claude_code` knows `claude.exe` by its name
+        wherever it lies, so nothing is expected to break.
+      - PROTOCOL §5.3: the hooks pass goes on while the screen is locked. Windows already
+        did; macOS does now. §4: the process must still be Claude Code on macOS too (Windows'
+        rule of that day). §2: the macOS helper sends three `term` fields fewer.
+      - Seen on the Mac with a real session, the same on both systems: the main agent's
+        `Stop` ended "needs permission" while a background subagent's dialog was still open.
+        Decided and changed the next day (the item below).
+
+- [ ] **The owner's four decisions of 2026-12-22** (built on the Mac, PROTOCOL §2, §4, §5.3,
+      §5.4; the logic is in `core` with tests, the Windows side only type-checked and linted
+      from the Mac: none of this has run on Windows):
+      - *Side*: at 200 % with many icons (the right zone under 224 px, the left one wider),
+        "Right of the icons" chosen: the pet must be on the left, the log line says
+        `widest scene=224`. Close windows until the right zone holds the scene: it goes back
+        to the right. With both zones too narrow it stays where it is; start the app in that
+        state: it is on the chosen side. A vertical taskbar: as before (the pet's own frame
+        is what must fit there).
+      - *Lock*: a session waiting for a few minutes, Win+L, unlock: a wave and "Waiting for
+        you N min" (the return greeting), then idle. With nothing waiting: nothing.
+      - *Helper*: the line has `"tool"` (16 hex digits) for `PreToolUse`, `PostToolUse`,
+        `PostToolUseFailure` and `PermissionRequest`, null for the others; the run time is
+        what it was (on the Mac 4.45 ms against 4.40, and 6.2 against 5.8 with a 210 KB tool
+        input).
+      - *Two tools at once*: through the helper, as on the Mac: `PreToolUse` of two tools of
+        one session, `PermissionRequest` of the second, `PostToolUse` of the first: the pet
+        goes on guarding; `PostToolUse` of the second: it types.
+      - *A background subagent asks, the main agent finishes*: in a real session ask for a
+        background subagent that runs a command needing a permission, and let the main agent
+        stop: the scene and the guard stay while the dialog is open; after the answer the
+        session waits (docs/macos.md §10.2 has what was seen on the Mac).
+
 Answered from the Mac on 2026-12-19, no PC needed: the Windows CI run on `d20ad21` is green (fmt,
 clippy, tests, release build, installer); the release binaries carry the same icons, version info
 and manifest as v0.1.6; the old and the new `Player` gave the same frame, position and mirroring
@@ -541,8 +589,11 @@ Free zones = the gaps between the bounding boxes of all **buttons**, inside the 
 - **Right zone** = from the right edge of the last non-tray button to the left edge of the first tray button.
 - **Left zone** = from the taskbar's left edge (or the right edge of a left-side button such as Widgets)
   to the first button of the centered group. Only when `TaskbarAl` ≠ 0.
-- A zone narrower than 24 px is no room. The pet uses the side the user picked; with no room there,
-  the other side; it hides only when neither has room (so its menu stays reachable while it can).
+- A zone narrower than 24 px is no room. The pet uses the side the user picked when it has room
+  for the widest scene (the needs-permission scene at the pet's scale: 112 px at 100 %, 224 px
+  at 200 %); else the other side when that one has; when neither has, it stays where it is; it
+  hides only when neither has 24 px (PROTOCOL §5.4 "Side"; until 2026-12-22 the chosen side was
+  kept as long as it had 24 px).
 
 `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarAl`: 0 = left, 1 or missing = center.
 

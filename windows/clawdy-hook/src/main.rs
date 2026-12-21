@@ -11,6 +11,7 @@ use std::ptr::{null, null_mut};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use clawdy_core::procs::{is_claude_code_node, is_claude_desktop_exe, is_vscode_like_exe};
+use clawdy_core::sessions::tool_key;
 use serde_json::{Value, json};
 use windows_sys::Wdk::System::Threading::{
     NtQueryInformationProcess, ProcessCommandLineInformation,
@@ -82,6 +83,8 @@ fn run(ts: u64) -> Option<()> {
         "claude_pid": claude_pid,
         // set by Claude Code when the hook runs inside a subagent (PROTOCOL §2)
         "agent": hook.get("agent_id"),
+        // which tool call a tool event or a permission request is about: a hash, no content
+        "tool": tool_key(&hook),
         "term": {
             "wt_session": env("WT_SESSION"),
             "tmux_pane": env("TMUX_PANE"),

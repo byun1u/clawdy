@@ -35,8 +35,9 @@ Public, open source (MIT), unofficial fan project. Read before working:
 - Click → popup list of waiting sessions with "waiting N min"; click a row → focus the **existing**
   window/tab, never open a new one.
 - Windows: pet lives in the taskbar's free area, left or right of the icons (user setting), shifts
-  around Widgets/search/tray; "left" only when icons are centered (`TaskbarAl`); with no room on the chosen side it takes the
-  other one. Main monitor only.
+  around Widgets/search/tray; "left" only when icons are centered (`TaskbarAl`); when the chosen side has no room for the
+  widest scene it takes the other one, when neither has it stays where it is, with no room at all it is not shown
+  (PROTOCOL §5.4 "Side", decided 2026-12-22). Main monitor only.
 - macOS: two places, picked in Settings (docs/macos.md §1): top bar (default), next to the Dock
   (left or right of its icons). No place beside the notch (tried on the M4 and dropped by the user,
   docs/macos.md §3); on a notched Mac the pet never goes under the camera (the notch is read from

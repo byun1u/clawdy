@@ -5,7 +5,9 @@
 //!
 //! Claude Code runs as:
 //! - the native installer's binary: `~/.local/share/claude/versions/2.1.352` (named by version)
-//!   or `…/claude`;
+//!   or `…/claude`; on macOS since 2.1.353 in a bundle of its own,
+//!   `…/claude/versions/bundles/2.1.354@…/claude.app/Contents/MacOS/claude` (an app to macOS,
+//!   so what looks for a session's terminal or for Claude Desktop must not stop at it);
 //! - npm: the native binary copied or linked over the package's `bin/claude.exe` (also on macOS),
 //!   or, followed through a link, `…/@anthropic-ai/claude-code-<platform>/claude`;
 //! - Windows: `claude.exe`;
@@ -59,6 +61,9 @@ mod tests {
     fn every_way_claude_code_is_installed() {
         assert!(is_claude_code(
             "/Users/me/.local/share/claude/versions/2.1.352"
+        ));
+        assert!(is_claude_code(
+            "/Users/me/.local/share/claude/versions/bundles/2.1.354@b8af.fb97/claude.app/Contents/MacOS/claude"
         ));
         assert!(is_claude_code("/Users/me/.local/bin/claude"));
         assert!(is_claude_code(

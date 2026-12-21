@@ -33,7 +33,7 @@ forwards one event line to the running Clawdy app.
 | `PostCompact` | — | the compaction is over: a session that was `working` before it goes on working; one that was not in a turn (`/compact` at the prompt) is `idle` again |
 | `PermissionRequest` | `*` | → `attention` (Claude needs an approval) |
 | `Notification` | — | `notification_type` = `permission_prompt` / `elicitation_dialog` → `attention`; other types ignored |
-| `Stop` | — | → `waiting` (Claude finished and waits for the user); start the waiting clock |
+| `Stop` | — | → `waiting` (Claude finished and waits for the user); start the waiting clock. A background subagent's request for a permission stands (§4): the session stays `attention` |
 | `StopFailure` | — | → `waiting` |
 | `SessionEnd` | — | session removed |
 
@@ -70,7 +70,8 @@ Rules for editing `settings.json` (both platforms):
   (keep key order, 2-space indent).
 - Our entries are recognised **only** by the command containing `clawdy-hook`. Re-running the
   installer replaces our entries (no duplicates); uninstall removes only them.
-- Write a backup `settings.json.clawdy-bak` before the first change.
+- Write a backup `settings.json.clawdy-bak` before the first change. On macOS it gets the file's
+  access rights, as the new file does (below).
 - If `~/.claude` does not exist yet, do nothing. The app looks again at its start, when Claude
   starts and every 10 min, one pass at a time (installed copies only, not dev builds).
 - If the file is not valid JSON, or valid JSON of another shape (root not an object, `hooks` not an
@@ -97,6 +98,7 @@ One UTF-8 JSON object per line, terminated by `\n`. Unknown fields must be ignor
   "host": "cli",
   "claude_pid": 12345,
   "agent": null,
+  "tool": "9c1f6a0e53b2d477",
   "term": { "wt_session": "…", "tmux_pane": null, "tmux": null, "wezterm_pane": null, "kitty_window_id": null, "kitty_listen_on": null, "tty": null },
   "transcript": "C:\\Users\\me\\.claude\\projects\\D--Work-Projects-foo\\6f1c….jsonl",
   "ts": 1765843200000
@@ -106,15 +108,17 @@ One UTF-8 JSON object per line, terminated by `\n`. Unknown fields must be ignor
 | Field | Source |
 |---|---|
 | `event`, `session_id`, `cwd`, `notification_type` | copied from the hook stdin JSON (`hook_event_name` → `event`) |
-| `host` | from the ancestor processes of the helper: Claude Desktop → `desktop-code`; VS Code → `vscode`; otherwise `cli`. The list names a host it does not know as a terminal |
-| `claude_pid` | the nearest ancestor Claude Code process (`core::procs`: the native installer's binary, npm's `bin/claude.exe` or its platform package's `claude`, Windows `claude.exe`, an old npm release under Node by its command line): used to drop the session when the process dies and to find its terminal window |
+| `host` | from the ancestor processes of the helper: Claude Desktop → `desktop-code`; VS Code → `vscode`; otherwise `cli`. The list names a host it does not know as a terminal. macOS: Claude Desktop is an app whose executable is named `Claude`, as written. Claude Code's own bundle (`claude.app/Contents/MacOS/claude`, below) is not it, though a volume that ignores case answers for that name |
+| `claude_pid` | the nearest ancestor Claude Code process (`core::procs`: the native installer's binary, on macOS since 2.1.353 inside a bundle of its own, `…/claude/versions/bundles/<version>@…/claude.app/Contents/MacOS/claude`; npm's `bin/claude.exe` or its platform package's `claude`, Windows `claude.exe`, an old npm release under Node by its command line): used to drop the session when the process dies and to find its terminal window |
 | `agent` | `agent_id` from the hook stdin JSON: Claude Code sets it when the hook runs inside a subagent (an id it makes up, like `agent-abc123`); absent or null for the main agent. Only to tell who asks for a permission from who merely works on (§4). A value of 128 characters or more is dropped |
-| `term` | env vars that identify the terminal tab: Windows `WT_SESSION`; macOS `WEZTERM_PANE`, `KITTY_WINDOW_ID`, `KITTY_LISTEN_ON` (its helper also sends `TERM_PROGRAM`, `TERM_SESSION_ID` and `ITERM_SESSION_ID`, which the app does not read yet); any `TMUX_PANE` and `TMUX` (the server's socket). A value of 512 characters or more is dropped. macOS also `tty`: the controlling terminal of `claude_pid` (`/dev/ttys003`), which Terminal.app and iTerm2 can find a tab by. The app keeps the latest per session to bring that pane forward (tmux `select-pane`, `wezterm cli activate-pane`, `kitten @ focus-window`) |
+| `tool` | for `PreToolUse`, `PostToolUse`, `PostToolUseFailure` and `PermissionRequest`: 16 hex digits, a 64-bit hash of the hook's `tool_name` and `tool_input` (`core::sessions::tool_key`; the order of an object's keys does not matter). Claude Code gives a `PermissionRequest` no id of its tool call, but the same name and input as that call's `PreToolUse` and `PostToolUse`: so the app can tell the call a request is about from the others that run beside it (§4). Null for other events and from a helper that does not send it (0.1.6). Kept in memory only, never logged |
+| `term` | env vars that identify the terminal tab: Windows `WT_SESSION`; macOS `WEZTERM_PANE`, `KITTY_WINDOW_ID`, `KITTY_LISTEN_ON`; any `TMUX_PANE` and `TMUX` (the server's socket). A value of 512 characters or more is dropped. macOS also `tty`: the controlling terminal of `claude_pid` (`/dev/ttys003`), which Terminal.app and iTerm2 can find a tab by. The app keeps the latest per session to bring that pane forward (tmux `select-pane`, `wezterm cli activate-pane`, `kitten @ focus-window`) |
 | `transcript` | `transcript_path` from the hook stdin JSON: to notice an interrupted turn (§1). The app reads only an absolute path of the form `…/projects/<project>/<session>.jsonl` with no `..` in it (Claude's folder is `~/.claude` or wherever `CLAUDE_CONFIG_DIR` points), so another process that writes to the pipe cannot make it read other kinds of files; and only a path on this computer, not a network one (`\\server\share\…`, `\\wsl$\…`): a server that does not answer would hold the app. A session with such a path is followed without the interruption check |
 | `ts` | Unix time, milliseconds: when the helper started (read before anything else, so two hooks of one session a few ms apart keep their order). The app ignores an event older than the session's last one, and takes a time more than 5 s ahead of its own clock as that limit |
 
 Never forward prompt text, tool input or tool output. Privacy: only the fields above (tool names
-and a subagent's kind are not sent: the app does not need them). The transcript's text never leaves the app's memory.
+and a subagent's kind are not sent: the app does not need them; of a tool call only the hash
+`tool` leaves the helper, and it only says "the same call" or "another"). The transcript's text never leaves the app's memory.
 
 ## 3. Transport
 
@@ -151,15 +155,38 @@ idle ──UserPromptSubmit──▶ working ──Stop──▶ waiting ──U
 - **Who asked.** A session holds the main agent and its subagents, and they work side by side:
   while one waits for the user's answer to a permission request, the others go on sending tool
   events. So `attention` remembers who asked (`agent` of the `PermissionRequest`, or of the
-  `Notification` that began it), and only an event of that same one (the tool it was allowed
-  to run, its next tool, its `SubagentStop`) makes the session `working` again; the others'
-  events change nothing. `UserPromptSubmit`, `Stop`, `StopFailure`, an interruption and
-  `SessionEnd` end it as always. A helper that sends no `agent` (0.1.6) makes everyone the main
-  agent: as before this rule. Not told apart: two tools the main agent runs at once (Claude
-  Code gives a `PermissionRequest` no id of its tool call).
+  `Notification` that began it) and about which tool call (`tool` of the `PermissionRequest`),
+  and only that one's own events end it:
+  - the end of the call it asked about (`PostToolUse` or `PostToolUseFailure` with the same
+    `tool`): allowed, it ran. The end of **another** call of the same agent (two tools at
+    once, one of them asks) changes nothing. Without a `tool` on either side (a helper that
+    sends none, a request known only from its `Notification`) any tool end of that agent ends
+    it, as before;
+  - its next `PreToolUse`, or its `SubagentStop`: it went on, or it is over (refused);
+  - the others' events change nothing.
+- **A request and the end of the turn.** `UserPromptSubmit`, an interruption and `SessionEnd`
+  end a request as always. `Stop` and `StopFailure` come from the main agent, and what they
+  say depends on where the one who asked runs:
+  - the main agent itself, or a subagent the main agent waits for (it runs inside a call of
+    the main agent: when it was first heard of, a tool call of the main agent was running and
+    still is when it asks): the main agent cannot finish before it, so `Stop` says the
+    request is over → `waiting`;
+  - a subagent in the background: its permission dialog stays on the screen after the main
+    agent finished, so the request stands and the session stays `attention` (the scene, the
+    guard, "Needs your approval"). The app remembers that the turn is over: when the request
+    ends by that subagent's own event, the session is `waiting` since the `Stop`, not
+    `working` (a background subagent does not wake a session that waits for the user). The
+    same when a background subagent asks in a session that already waits: after the answer
+    the session waits again since when it did. Seen with Claude Code 2.1.354: a refused
+    background subagent sends `SubagentStop`, and Claude Code then starts a turn of its own
+    (`UserPromptSubmit`), so a request does not stay for good.
+  Which of the two a subagent is can be told only from a helper that sends `tool`; without it
+  every `Stop` ends the request, as before. A helper that sends no `agent` (0.1.6) makes
+  everyone the main agent.
 - A session is dropped on `SessionEnd`, or when `claude_pid` no longer exists (checked every 3 s).
-  On Windows a process number is soon given to another program, so there the process must also
-  still be one the helper can name: `claude.exe` or `node.exe`.
+  A process number is given to another program later (on Windows soon, on macOS after the
+  numbers went round), so the process must also still be one the helper can name: Windows
+  `claude.exe` or `node.exe`; macOS a Claude Code executable (`core::procs`) or `node`.
 - The app keeps sessions in memory only.
 
 ## 5. Mascot behaviour (approved 2026-12-16)
@@ -220,7 +247,10 @@ Modifiers:
 - **Do Not Disturb** (Windows notifications off / quiet hours / presentation; macOS: a Focus, where
   the app can tell, docs/macos.md §1.2): no bubbles.
 - **locked screen**: everything paused, the list and the menu closed; re-evaluated on unlock. The
-  sessions are still followed.
+  sessions are still followed, and the hooks are still looked after every 10 min (§1): what
+  keeps the sessions followed must not wait for the unlock. A lock is an absence, however
+  short (the owner's decision, 2026-12-22): at the unlock the user is back, as after "away":
+  if something waits, the return greeting; if nothing does, nothing.
 - Bubble: 8 s. Opening the list ends it (seen); the menu only hides it while it is open.
 
 ### 5.4 Taskbar position, size and icons (Windows)
@@ -229,6 +259,17 @@ from the taskbar, and are kept on the screen. Beside a vertical bar the bubble's
 the pet two thirds of the frame down from its top. In the open list "waiting N min" is brought up
 to date every 30 s and when a session changes; a click on a row brings that session forward, a
 click beside the rows does nothing, Esc or a click elsewhere closes the list.
+
+**Side** (the owner's decision, 2026-12-22). The pet lives left or right of the icons (the
+user's setting; "left" exists only with centred icons). Which zone it takes, first that holds:
+1. the chosen side, when it has room for the widest scene (the needs-permission scene: 112
+   cells of the full pet, 84 of the compact one, at the pet's scale; on a vertical taskbar,
+   where that scene is played over the icons, the pet's own frame along the taskbar);
+2. the other side, when that one has;
+3. neither has: the pet stays where it is (on the chosen side when it is not placed yet), as
+   long as that zone is 24 px or more;
+4. else the side that still has 24 px;
+5. no zone of 24 px on either side: no pet (it comes back when there is room).
 
 **Size.** There are two pets with the same clips: full (52×38 frame) and compact (39×28, made from
 the full one by `tools/compact_atlas.py`). The app picks the biggest that fits the taskbar's

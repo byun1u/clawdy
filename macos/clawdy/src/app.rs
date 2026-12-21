@@ -482,7 +482,7 @@ struct App {
     interrupts: InterruptWatch,
     /// Claude Desktop's open chat is read (desktop.rs; once Accessibility is granted).
     desktop_watched: bool,
-    /// When to make sure of the hooks again (ms since start).
+    /// When to make sure of the hooks again (ms since start; `drain`).
     hooks_at: u64,
     interrupts_at: u64,
     brain: Brain,
@@ -1061,13 +1061,25 @@ impl App {
                 }
                 Msg::Chat(chat) => self.on_chat(chat),
                 Msg::Procs(snap) => {
-                    if snap.claude_running && !self.claude_running {
+                    let started = snap.claude_running && !self.claude_running;
+                    if started {
                         self.last_activity = unix_ms(); // Claude was just started: wake up
-                        std::thread::spawn(hooks::ensure); // file work: never on the main thread
+                    }
+                    // the hooks when Claude starts and every 10 min (PROTOCOL §1). Here, with
+                    // the process list, as on Windows: it comes whether the screen is locked
+                    // or a full-screen app is in front (§5.3). File work: never on the main
+                    // thread
+                    let now = self.now();
+                    if started || now >= self.hooks_at {
+                        self.hooks_at = now + HOOKS_EVERY_MS;
+                        std::thread::spawn(hooks::ensure);
                     }
                     self.claude_running = snap.claude_running;
-                    self.store
-                        .retain_alive(|pid| snap.pids.contains(&pid), snap.taken);
+                    // alive, and still Claude Code: not a program that got its number
+                    self.store.retain_alive(
+                        |pid| snap.pids.contains(&pid) && procs::claude_process(pid),
+                        snap.taken,
+                    );
                 }
             }
         }
@@ -1082,6 +1094,7 @@ impl App {
             cwd: Some(title.into()),
             notification_type: None,
             agent: None,
+            tool: None,
             host: "desktop-chat".into(),
             claude_pid: None,
             transcript: None,
@@ -1151,7 +1164,11 @@ impl App {
             self.next_hat_fall = now + hat_in;
         }
         if self.new_year && base == Base::Idle && now >= self.next_hat_fall {
-            self.request(Shot::HatFall);
+            // not seen: it falls another time (asked for now, the clip would wait and play
+            // as the pet comes back into view)
+            if !world.unseen {
+                self.request(Shot::HatFall);
+            }
             self.next_hat_fall = now + hat_in;
         }
         let now = world.now;
@@ -1646,7 +1663,8 @@ impl App {
     }
 
     /// What runs whether the pet is seen or not (a full-screen app may cover it for hours): the
-    /// settings read every 5 s, the hooks every 10 min, the update check every 24 h.
+    /// settings read every 5 s and the update check every 24 h. (The hooks, every 10 min, are
+    /// looked after in `drain`: also while the screen is locked.)
     fn upkeep(&mut self, mtm: MainThreadMarker, now: u64) {
         // updates: right after the start, then every 24 h (installed copies only, PROTOCOL §7)
         let unix = unix_ms();
@@ -1661,11 +1679,6 @@ impl App {
         }
         self.settings_read = now;
         self.watch_desktop(); // Accessibility may have been granted since
-        // hooks again now and then: Claude installed later, a moved Claude folder, a moved app
-        if now >= self.hooks_at {
-            self.hooks_at = now + HOOKS_EVERY_MS;
-            std::thread::spawn(hooks::ensure);
-        }
         let c = effective(settings::load(), &self.over);
         if (c.place, c.dock_side) != (self.choice.place, self.choice.dock_side) {
             self.choice = c;
@@ -1787,9 +1800,12 @@ fn wake(app: Rc<RefCell<App>>, mtm: MainThreadMarker, timer: bool) {
 fn tick(a: &mut App, mtm: MainThreadMarker, timer: bool) -> u64 {
     // a locked screen pauses everything (animation, reminders, bubbles); the unlock wakes it.
     // The sessions are still followed, as on Windows: an event wakes this tick, and left in the
-    // queue they would pile up (a process list every 5 s) and all count as of the unlock.
+    // queue they would pile up (a process list every 3 s) and all count as of the unlock. The
+    // hooks are looked after there too (`drain`): they are what keeps the sessions followed.
     if a.locked.get() {
         a.was_locked = true;
+        // a lock is an absence (PROTOCOL §5.3): the unlock is greeted as a return
+        a.brain.locked();
         a.drain();
         a.bubble.hide();
         a.list.close();
@@ -1864,13 +1880,23 @@ fn tick(a: &mut App, mtm: MainThreadMarker, timer: bool) -> u64 {
     }
     a.drain();
     a.upkeep(mtm, now);
-    if matches!(a.cover, Cover::Pinned | Cover::Hidden) {
-        return a.covered_at.saturating_sub(now).max(1);
-    }
-    if a.item_full && !a.bar_shown {
-        // a status item over an app's full-screen Space, its menu bar slid away: unseen, so the
-        // pet waits (as the panel's pet when covered) and comes back in the pose it left in
-        return a.covered_at.min(a.bar_due()).saturating_sub(now).max(1);
+    // A full-screen window on the pet's desktop, or a status item over an app's full-screen
+    // Space with its menu bar slid away: unseen, so the pet waits and comes back in the pose it
+    // left in. The brain goes on (PROTOCOL §5.3 "not seen"; Windows does the same): the base
+    // state follows the sessions, an interrupted turn is noticed, and an absence that begins
+    // and ends here is greeted as a return when the pet is seen again. No reminder plays
+    // meanwhile (`World::unseen`).
+    let covered = matches!(a.cover, Cover::Pinned | Cover::Hidden);
+    if covered || a.item_full && !a.bar_shown {
+        if !a.demo() {
+            a.decide();
+        }
+        let next = if covered {
+            a.covered_at
+        } else {
+            a.covered_at.min(a.bar_due())
+        };
+        return next.saturating_sub(now).max(1);
     }
     if a.demo() && now - a.state_since >= STATE_MS {
         if a.over.state.is_none() {

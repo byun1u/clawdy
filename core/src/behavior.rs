@@ -91,6 +91,13 @@ fn due(elapsed: u64, attention: bool) -> usize {
 }
 
 impl Brain {
+    /// The screen is locked (PROTOCOL §5.3): a lock is an absence, however short. The first
+    /// `decide` after the unlock sees the user back: with something waiting, the return
+    /// greeting. The apps call it while the screen is locked (`decide` does not run then).
+    pub fn locked(&mut self) {
+        self.away = true;
+    }
+
     fn track(&mut self, newest: u64, attention: bool, elapsed: u64) {
         if self.ladder_since.is_some_and(|since| newest < since) {
             // The newest wait is gone (answered, interrupted, its session ended) and an older
@@ -507,5 +514,43 @@ mod tests {
         }
         // needs permission at 0 and 5, then the waiting ladder's 10-minute step (not 20)
         assert_eq!(reminded, vec![0, 5, 10]);
+    }
+
+    #[test]
+    fn a_lock_is_an_absence() {
+        // a chat has waited 3 min, the user locks the screen for a moment and unlocks it
+        let mut b = Brain::default();
+        assert_eq!(b.decide(&world(3 * MIN, wait(0, false))).1, None);
+        b.locked();
+        let (base, r) = b.decide(&world(3 * MIN + 20_000, wait(0, false)));
+        assert_eq!(
+            r,
+            Some(Reminder::Return {
+                oldest: 0,
+                count: 1
+            })
+        );
+        assert_eq!(base, Base::Waiting(Phase::Idle));
+        // greeted once
+        assert_eq!(b.decide(&world(3 * MIN + 21_000, wait(0, false))).1, None);
+
+        // nothing waits: nothing at the unlock, and no greeting later for that lock
+        let mut b = Brain::default();
+        b.locked();
+        assert_eq!(b.decide(&world(MIN, None)), (Base::Idle, None));
+        assert_eq!(b.decide(&world(2 * MIN, wait(2 * MIN, false))).1, None);
+
+        // unlocked under a full-screen app: greeted when the pet is seen
+        let mut b = Brain::default();
+        b.locked();
+        let covered = World {
+            unseen: true,
+            ..world(MIN, wait(0, false))
+        };
+        assert_eq!(b.decide(&covered).1, None);
+        assert!(matches!(
+            b.decide(&world(MIN + 5_000, wait(0, false))).1,
+            Some(Reminder::Return { .. })
+        ));
     }
 }

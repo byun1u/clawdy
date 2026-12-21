@@ -274,6 +274,7 @@ pub fn watch(target: usize, msg: u32) {
                 cwd: Some(title),
                 notification_type: None,
                 agent: None,
+                tool: None,
                 host: "desktop-chat".into(),
                 claude_pid: None,
                 transcript: None,

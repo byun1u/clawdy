@@ -23,6 +23,8 @@ pub struct Event {
     pub claude_pid: Option<u32>,
     /// The subagent the hook ran in (PROTOCOL §2 `agent`); None: the main agent.
     pub agent: Option<String>,
+    /// Which tool call a tool event or a permission request is about (PROTOCOL §2 `tool`).
+    pub tool: Option<String>,
     /// The session's transcript file (PROTOCOL §2), to notice an interrupted turn.
     pub transcript: Option<String>,
     /// The terminal pane the session runs in (PROTOCOL §2 `term`), to bring it forward.
@@ -83,11 +85,53 @@ impl Event {
                 .and_then(Value::as_u64)
                 .and_then(|p| u32::try_from(p).ok()),
             agent: s("agent").filter(|a| !a.is_empty() && a.len() < 128),
+            tool: s("tool").filter(|t| !t.is_empty() && t.len() <= 32),
             transcript: s("transcript").filter(|t| transcript_allowed(t)),
             term: v.get("term").map(Term::parse).unwrap_or_default(),
             // a time from the future would make every real event after it look old
             ts: v.get("ts").and_then(Value::as_u64)?.min(future_limit()),
         })
+    }
+}
+
+/// The `tool` of a tool event or a permission request (PROTOCOL §2), made by the hook helpers
+/// from the hook's input: 16 hex digits, a hash of its `tool_name` and `tool_input`. Claude
+/// Code gives a `PermissionRequest` no id of its tool call, but the same name and input as that
+/// call's `PreToolUse` and `PostToolUse` (checked, 2.1.354): the same `tool`. None when the
+/// input names no tool. Nothing of the input can be read back from it.
+pub fn tool_key(hook: &Value) -> Option<String> {
+    let name = hook.get("tool_name").and_then(Value::as_str)?;
+    let input = hook.get("tool_input").map_or(0, value_hash);
+    let h = fnv(fnv(FNV_START, name.as_bytes()), &input.to_le_bytes());
+    Some(format!("{h:016x}"))
+}
+
+/// FNV-1a, 64 bits.
+const FNV_START: u64 = 0xcbf2_9ce4_8422_2325;
+
+fn fnv(mut h: u64, bytes: &[u8]) -> u64 {
+    for b in bytes {
+        h = (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+/// A hash of a JSON value. An object's entries count in any order (their hashes are added):
+/// the same input written with its keys in another order is the same input.
+fn value_hash(v: &Value) -> u64 {
+    let part = |h: u64, x: &Value| fnv(h, &value_hash(x).to_le_bytes());
+    match v {
+        Value::Null => fnv(FNV_START, b"n"),
+        Value::Bool(b) => fnv(FNV_START, if *b { b"t" } else { b"f" }),
+        Value::Number(n) => fnv(fnv(FNV_START, b"#"), n.to_string().as_bytes()),
+        Value::String(s) => fnv(fnv(FNV_START, b"\""), s.as_bytes()),
+        Value::Array(a) => a.iter().fold(fnv(FNV_START, b"["), part),
+        Value::Object(o) => {
+            let sum = o.iter().fold(0u64, |sum, (k, x)| {
+                sum.wrapping_add(part(fnv(FNV_START, k.as_bytes()), x))
+            });
+            fnv(fnv(FNV_START, b"{"), &sum.to_le_bytes())
+        }
     }
 }
 
@@ -312,7 +356,24 @@ pub struct Session {
     /// Who asked, while the session waits for an answer (`Attention`): a subagent's id, or
     /// None for the main agent (PROTOCOL §4 "who asked").
     asked_by: Option<String>,
+    /// The tool call the request is about (PROTOCOL §2 `tool`), when the helper says.
+    asked_tool: Option<String>,
+    /// The one who asked is a subagent in the background: its request stands when the main
+    /// agent's turn ends (PROTOCOL §4).
+    asked_in_background: bool,
+    /// The main agent's turn is over while a subagent's request stands: since when the session
+    /// waits for the user. It waits since then again when the request ends.
+    waits_since: Option<u64>,
+    /// The tool calls running now: who runs it (None: the main agent), its `tool`, and when its
+    /// `PreToolUse` came. Only from helpers that send `tool`.
+    flight: Vec<(Option<String>, String, u64)>,
+    /// When each subagent was first heard of, until its `SubagentStop`.
+    heard: Vec<(String, u64)>,
 }
+
+/// At most this many running tool calls and subagents are remembered for a session.
+const MAX_FLIGHT: usize = 64;
+const MAX_HEARD: usize = 32;
 
 impl Session {
     /// Short display name: the last folder of `cwd`.
@@ -329,6 +390,65 @@ impl Session {
             .filter(|s| !s.is_empty())
             .unwrap_or("Claude")
             .to_owned()
+    }
+
+    /// The event is no answer to the request the session waits for (`Attention`): it comes
+    /// from someone else, or it is the end of another tool call of the one who asked (two at
+    /// once, PROTOCOL §4).
+    fn beside_the_request(&self, e: &Event) -> bool {
+        if self.asked_by != e.agent {
+            return true;
+        }
+        matches!(e.event.as_str(), "PostToolUse" | "PostToolUseFailure")
+            && matches!((&self.asked_tool, &e.tool), (Some(asked), Some(ended)) if asked != ended)
+    }
+
+    /// Keeps `flight` and `heard` up to date.
+    fn note(&mut self, e: &Event) {
+        if let Some(agent) = &e.agent
+            && !self.heard.iter().any(|(a, _)| a == agent)
+        {
+            if self.heard.len() >= MAX_HEARD {
+                self.heard.remove(0);
+            }
+            self.heard.push((agent.clone(), e.ts));
+        }
+        match (e.event.as_str(), &e.tool) {
+            ("PreToolUse", Some(tool)) => {
+                if self.flight.len() >= MAX_FLIGHT {
+                    self.flight.remove(0);
+                }
+                self.flight.push((e.agent.clone(), tool.clone(), e.ts));
+            }
+            ("PostToolUse" | "PostToolUseFailure", Some(tool)) => {
+                let ended = |f: &(Option<String>, String, u64)| f.0 == e.agent && f.1 == *tool;
+                if let Some(i) = self.flight.iter().position(ended) {
+                    self.flight.remove(i);
+                }
+            }
+            ("SubagentStop", _) => {
+                if let Some(agent) = &e.agent {
+                    self.heard.retain(|(a, _)| a != agent);
+                    self.flight.retain(|f| f.0.as_ref() != Some(agent));
+                }
+            }
+            // the main agent's turn began or ended: none of its calls is running
+            ("UserPromptSubmit" | "Stop" | "StopFailure", _) if e.agent.is_none() => {
+                self.flight.retain(|f| f.0.is_some());
+            }
+            _ => {}
+        }
+    }
+
+    /// The subagent runs in the background: no tool call of the main agent has been running
+    /// since before it was first heard of. One the main agent waits for runs inside such a
+    /// call (PROTOCOL §4).
+    fn in_background(&self, agent: &str) -> bool {
+        let first = self.heard.iter().find(|(a, _)| a == agent).map(|h| h.1);
+        !self
+            .flight
+            .iter()
+            .any(|f| f.0.is_none() && first.is_none_or(|first| f.2 < first))
     }
 
     fn is_working(&self, now: u64) -> bool {
@@ -389,14 +509,20 @@ impl Store {
         if self.ended.get(&e.session_id).is_some_and(|&t| e.ts <= t) {
             return None; // a late event of a session that has already ended
         }
-        let current = self.sessions.get(&e.session_id).map(|s| s.state);
-        // The session waits for an answer to someone else's request: this one's work beside it
-        // (the main agent's or another subagent's) is no answer (PROTOCOL §4 "who asked").
-        let beside_a_request = current == Some(SessionState::Attention)
-            && self
-                .sessions
-                .get(&e.session_id)
-                .is_some_and(|s| s.asked_by != e.agent);
+        let known = self.sessions.get(&e.session_id);
+        let current = known.map(|s| s.state);
+        let asking = known.filter(|s| s.state == SessionState::Attention);
+        // The session waits for an answer to a request: someone else's work beside it (the
+        // main agent's or another subagent's), and the end of another tool call of the one
+        // who asked, are no answer (PROTOCOL §4 "who asked").
+        let beside_a_request = asking.is_some_and(|s| s.beside_the_request(e));
+        // The main agent's turn is over and a subagent's request stands: when it ends the
+        // session waits for the user again, since when it did.
+        let turn_over = asking.and_then(|s| s.waits_since);
+        // A background subagent's request stands through the main agent's `Stop`.
+        let stands = asking.is_some_and(|s| s.asked_by.is_some() && s.asked_in_background)
+            && e.agent.is_none()
+            && matches!(e.event.as_str(), "Stop" | "StopFailure");
         let next = match e.event.as_str() {
             "SessionStart" => None,
             // Only a new prompt starts a new turn.
@@ -408,6 +534,7 @@ impl Store {
             | "SubagentStop" | "PreCompact" => match current {
                 Some(SessionState::Waiting) => None,
                 _ if beside_a_request => None,
+                _ if turn_over.is_some() => Some(SessionState::Waiting),
                 _ => Some(SessionState::Working),
             },
             // The compaction is over. In the middle of a turn the turn goes on; one started at
@@ -429,6 +556,7 @@ impl Store {
                 Some("permission_prompt" | "elicitation_dialog") => Some(SessionState::Attention),
                 _ => return None,
             },
+            "Stop" | "StopFailure" if stands => None,
             "Stop" | "StopFailure" => Some(SessionState::Waiting),
             _ => return None,
         };
@@ -462,11 +590,17 @@ impl Store {
                 term: Term::default(),
                 tool_running: false,
                 asked_by: None,
+                asked_tool: None,
+                asked_in_background: false,
+                waits_since: None,
+                flight: Vec::new(),
+                heard: Vec::new(),
             });
         if e.ts < s.last_ts {
             return None; // hooks run asynchronously: ignore a late, older event
         }
         s.last_ts = e.ts;
+        s.note(e);
         s.tool_running = e.event == "PreToolUse";
         if e.cwd.is_some() {
             s.cwd.clone_from(&e.cwd);
@@ -482,6 +616,15 @@ impl Store {
         }
         s.host.clone_from(&e.host);
 
+        if stands {
+            // the turn is over, the request is not: the session goes on asking, and waits for
+            // the user since now once the request ends
+            s.waits_since.get_or_insert(e.ts);
+            s.compacting = false;
+            s.working_since = None;
+            s.error = e.event == "StopFailure";
+            return s.error.then_some(OneShot::Error);
+        }
         let state = next?;
         let mut shot = None;
         s.idle_before_compact = e.event == "PreCompact" && s.state != SessionState::Working;
@@ -492,21 +635,40 @@ impl Store {
                 }
                 s.error = false;
                 s.compacting = e.event == "PreCompact";
+                s.waits_since = None;
             }
             SessionState::Waiting | SessionState::Attention => {
                 let was_waiting =
                     matches!(s.state, SessionState::Waiting | SessionState::Attention);
                 let escalated =
                     state == SessionState::Attention && s.state == SessionState::Waiting;
+                // the session already waits for the user (its turn is over)
+                let waited = (s.state == SessionState::Waiting).then_some(s.since);
                 if !was_waiting || escalated {
                     s.since = e.ts;
                 }
-                // who asks: the request itself says; a notification about a request already
-                // known (it comes some 6 s later) names nobody new
+                // who asks, and about which tool call: the request itself says; a
+                // notification about a request already known (it comes some 6 s later) names
+                // nobody new
                 if state == SessionState::Attention
                     && (e.event == "PermissionRequest" || s.state != SessionState::Attention)
                 {
                     s.asked_by.clone_from(&e.agent);
+                    s.asked_tool = e.tool.clone().filter(|_| e.event == "PermissionRequest");
+                    // told apart only with a helper that names tool calls (`flight`)
+                    s.asked_in_background =
+                        e.tool.is_some() && e.agent.as_deref().is_some_and(|a| s.in_background(a));
+                    if s.state != SessionState::Attention {
+                        // a subagent asks in a session whose turn is over: a background one
+                        s.waits_since = waited.filter(|_| e.agent.is_some());
+                    }
+                }
+                if state == SessionState::Waiting {
+                    // a request that stood after the turn's end is over: waiting since then
+                    if let Some(since) = turn_over.filter(|_| !e.event.starts_with("Stop")) {
+                        s.since = since;
+                    }
+                    s.waits_since = None;
                 }
                 if e.event == "StopFailure" {
                     s.error = true;
@@ -524,6 +686,7 @@ impl Store {
             SessionState::Idle => {
                 s.compacting = false;
                 s.working_since = None;
+                s.waits_since = None;
             }
         }
         s.state = state;
@@ -569,6 +732,7 @@ impl Store {
             s.state = SessionState::Idle;
             s.working_since = None;
             s.compacting = false;
+            s.waits_since = None;
         }
     }
 
@@ -644,6 +808,7 @@ mod tests {
             host: "cli".into(),
             claude_pid: Some(42),
             agent: None,
+            tool: None,
             transcript: None,
             term: Term::default(),
             ts,
@@ -1190,5 +1355,178 @@ mod tests {
         assert_eq!(store.sessions.len(), 1);
         store.retain_alive(|_| false, 2000);
         assert!(store.sessions.is_empty());
+    }
+
+    /// An event about the tool call `key` (PROTOCOL §2 `tool`).
+    fn call(mut e: Event, key: &str) -> Event {
+        e.tool = Some(key.into());
+        e
+    }
+
+    #[test]
+    fn the_tool_key_is_the_same_for_a_call_and_its_request() {
+        let hook = |event: &str, input: &str| -> Value {
+            serde_json::from_str(&format!(
+                r#"{{"hook_event_name":"{event}","tool_name":"Bash","tool_input":{input}}}"#
+            ))
+            .unwrap()
+        };
+        let pre = tool_key(&hook("PreToolUse", r#"{"command":"touch a","timeout":5}"#)).unwrap();
+        assert_eq!(pre.len(), 16);
+        // the request and the end of the same call, the keys of the input in another order
+        let asked = hook("PermissionRequest", r#"{"timeout":5,"command":"touch a"}"#);
+        assert_eq!(tool_key(&asked).as_deref(), Some(pre.as_str()));
+        // another input, another tool, nested values
+        let other = hook("PreToolUse", r#"{"command":"touch b","timeout":5}"#);
+        assert_ne!(tool_key(&other).unwrap(), pre);
+        let read: Value = serde_json::from_str(
+            r#"{"tool_name":"Read","tool_input":{"command":"touch a","timeout":5}}"#,
+        )
+        .unwrap();
+        assert_ne!(tool_key(&read).unwrap(), pre);
+        let nested = |list: &str| hook("PreToolUse", &format!(r#"{{"a":[{list}],"b":null}}"#));
+        assert_ne!(tool_key(&nested("1,2")), tool_key(&nested("2,1")));
+        // no tool: no key; and the app reads it back from the line
+        let stop: Value = serde_json::from_str(r#"{"hook_event_name":"Stop"}"#).unwrap();
+        assert_eq!(tool_key(&stop), None);
+        let line = format!(r#"{{"event":"PreToolUse","session_id":"s","tool":"{pre}","ts":3}}"#);
+        assert_eq!(
+            Event::parse(&line).unwrap().tool.as_deref(),
+            Some(pre.as_str())
+        );
+    }
+
+    #[test]
+    fn the_end_of_another_tool_call_does_not_answer_a_request() {
+        let asks = |s: &Store| s.wait().is_some_and(|w| w.attention);
+        // the main agent runs two tools at once, one of them asks
+        let mut s = Store::default();
+        s.apply(&ev("UserPromptSubmit", "a", 1_000));
+        s.apply(&call(ev("PreToolUse", "a", 2_000), "read"));
+        s.apply(&call(ev("PreToolUse", "a", 2_001), "fetch"));
+        s.apply(&call(ev("PermissionRequest", "a", 2_010), "fetch"));
+        s.apply(&call(ev("PostToolUse", "a", 2_500), "read"));
+        assert!(
+            asks(&s),
+            "the other tool's end took the request for answered"
+        );
+        assert_eq!(s.working_count(2_500), 0);
+        // allowed: the tool it asked about ran
+        s.apply(&call(ev("PostToolUse", "a", 9_000), "fetch"));
+        assert_eq!((asks(&s), s.working_count(9_000)), (false, 1));
+
+        // refused with a word to Claude: it goes on with another tool
+        s.apply(&call(ev("PreToolUse", "a", 10_000), "write"));
+        s.apply(&call(ev("PermissionRequest", "a", 10_010), "write"));
+        s.apply(&call(ev("PreToolUse", "a", 15_000), "read"));
+        assert_eq!((asks(&s), s.working_count(15_000)), (false, 1));
+
+        // a request known only from its notification has no tool: any end of a tool of the
+        // one who asked ends it, as before
+        let mut note = ev("Notification", "a", 16_000);
+        note.notification_type = Some("permission_prompt".into());
+        s.apply(&note);
+        assert!(asks(&s));
+        s.apply(&call(ev("PostToolUse", "a", 17_000), "read"));
+        assert!(!asks(&s));
+    }
+
+    #[test]
+    fn a_background_subagents_request_stands_when_the_turn_ends() {
+        let asks = |s: &Store| s.wait().is_some_and(|w| w.attention);
+        let waits_since = |s: &Store| s.wait().map(|w| (w.attention, w.newest));
+        // the main agent starts a subagent in the background (the Agent call returns at
+        // once), works on, and finishes while the subagent's dialog is still open
+        let begin = |s: &mut Store| {
+            s.apply(&ev("UserPromptSubmit", "a", 1_000));
+            s.apply(&call(ev("PreToolUse", "a", 2_000), "agent"));
+            s.apply(&call(ev("PostToolUse", "a", 2_010), "agent"));
+            s.apply(&sub("SubagentStart", "a", 2_020, "x"));
+            s.apply(&call(ev("PreToolUse", "a", 2_500), "sleep"));
+            s.apply(&call(sub("PreToolUse", "a", 3_000, "x"), "touch"));
+            s.apply(&call(sub("PermissionRequest", "a", 3_010, "x"), "touch"));
+            s.apply(&call(ev("PostToolUse", "a", 6_000), "sleep"));
+            assert_eq!(s.apply(&ev("Stop", "a", 7_000)), None);
+        };
+        let mut s = Store::default();
+        begin(&mut s);
+        assert_eq!(
+            waits_since(&s),
+            Some((true, 3_010)),
+            "Stop ended the request"
+        );
+        assert_eq!(s.working_count(7_000), 0);
+        // allowed: the subagent's tool ran. The turn is over: the session waits since the Stop
+        s.apply(&call(sub("PostToolUse", "a", 20_000, "x"), "touch"));
+        assert_eq!(waits_since(&s), Some((false, 7_000)));
+        assert_eq!(s.working_count(20_000), 0);
+        // the subagent working on does not wake the session
+        s.apply(&call(sub("PreToolUse", "a", 21_000, "x"), "other"));
+        assert_eq!(waits_since(&s), Some((false, 7_000)));
+
+        // refused: the subagent is over
+        let mut s = Store::default();
+        begin(&mut s);
+        s.apply(&sub("SubagentStop", "a", 20_000, "x"));
+        assert_eq!(waits_since(&s), Some((false, 7_000)));
+        // Claude Code then starts a turn of its own
+        s.apply(&ev("UserPromptSubmit", "a", 20_100));
+        assert_eq!((s.wait(), s.working_count(20_100)), (None, 1));
+
+        // an error ends the turn under a request that stands: said once, the request stays
+        let mut s = Store::default();
+        s.apply(&ev("UserPromptSubmit", "a", 1_000));
+        s.apply(&sub("SubagentStart", "a", 2_020, "x"));
+        s.apply(&call(sub("PreToolUse", "a", 3_000, "x"), "touch"));
+        s.apply(&call(sub("PermissionRequest", "a", 3_010, "x"), "touch"));
+        assert_eq!(
+            s.apply(&ev("StopFailure", "a", 7_000)),
+            Some(OneShot::Error)
+        );
+        assert!(asks(&s));
+        s.apply(&call(sub("PostToolUse", "a", 9_000, "x"), "touch"));
+        assert!(!asks(&s) && s.waiting()[0].error);
+
+        // the other way round: the turn is over, then a background subagent asks
+        let mut s = Store::default();
+        s.apply(&ev("UserPromptSubmit", "a", 1_000));
+        s.apply(&sub("SubagentStart", "a", 2_020, "x"));
+        s.apply(&ev("Stop", "a", 5_000));
+        s.apply(&call(sub("PreToolUse", "a", 6_000, "x"), "touch"));
+        assert_eq!(waits_since(&s), Some((false, 5_000)));
+        s.apply(&call(sub("PermissionRequest", "a", 6_010, "x"), "touch"));
+        assert_eq!(waits_since(&s), Some((true, 6_010)));
+        // another Stop (Claude Code sends two now and then) leaves it standing
+        s.apply(&ev("Stop", "a", 6_500));
+        assert!(asks(&s));
+        s.apply(&call(sub("PostToolUse", "a", 9_000, "x"), "touch"));
+        assert_eq!(waits_since(&s), Some((false, 5_000)));
+    }
+
+    #[test]
+    fn a_request_of_a_subagent_the_main_agent_waits_for_ends_with_the_turn() {
+        let asks = |s: &Store| s.wait().is_some_and(|w| w.attention);
+        // the subagent runs inside the main agent's Agent call, asks and is refused: it says
+        // nothing more, the call ends, the main agent goes on and finishes
+        let mut s = Store::default();
+        s.apply(&ev("UserPromptSubmit", "a", 1_000));
+        s.apply(&call(ev("PreToolUse", "a", 2_000), "agent"));
+        s.apply(&call(sub("PreToolUse", "a", 3_000, "x"), "fetch"));
+        s.apply(&call(sub("PermissionRequest", "a", 3_010, "x"), "fetch"));
+        s.apply(&call(ev("PostToolUse", "a", 9_000), "agent"));
+        assert!(asks(&s));
+        s.apply(&ev("Stop", "a", 10_000));
+        assert_eq!(
+            s.wait().map(|w| (w.attention, w.newest)),
+            Some((false, 3_010))
+        );
+
+        // a helper that names no tool calls cannot tell the two apart: Stop ends the request
+        let mut s = Store::default();
+        s.apply(&ev("UserPromptSubmit", "a", 1_000));
+        s.apply(&sub("SubagentStart", "a", 2_000, "x"));
+        s.apply(&sub("PermissionRequest", "a", 3_000, "x"));
+        s.apply(&ev("Stop", "a", 4_000));
+        assert!(!asks(&s) && s.wait().is_some());
     }
 }
