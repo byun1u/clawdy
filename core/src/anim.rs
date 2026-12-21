@@ -360,11 +360,11 @@ struct Step {
     shot: bool,
 }
 
-/// Plays clips; all positions are in screen pixels inside the pet's zone, along the taskbar.
 /// The most a tick may catch up on missed frames. Anything older is skipped, so one tick stays
 /// a few steps however late it is (the UI thread must never stall inside Explorer's taskbar).
 const MAX_CATCH_UP_MS: u64 = 2_000;
 
+/// Plays clips; all positions are in screen pixels inside the pet's zone, along the taskbar.
 pub struct Player {
     pub clip: &'static str,
     pub frame: usize,

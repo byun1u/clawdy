@@ -1,4 +1,4 @@
-//! Small GDI helpers shared by the bubble and the popup.
+//! Small drawing and window helpers shared by the pet, the bubble, the list and the menu.
 
 use std::ptr::null_mut;
 
@@ -26,6 +26,13 @@ pub struct Theme {
     pub hover: u32,
     pub accent: u32,
     pub attention: u32,
+}
+
+impl Theme {
+    /// A dark background.
+    pub fn dark(&self) -> bool {
+        self.bg < 0x808080
+    }
 }
 
 /// The Windows "default Windows mode" is light: the taskbar is light.
@@ -58,6 +65,28 @@ pub fn theme() -> Theme {
             accent: 0x6CB4FF,
             attention: 0xE8896B,
         }
+    }
+}
+
+/// Screen size of the main monitor (the pet lives on its taskbar; its corner is 0,0).
+pub fn screen_size() -> (i32, i32) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+    unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
+}
+
+/// The look of our own windows (the list, the menu): rounded corners, and a dark frame with a
+/// dark theme.
+pub fn dress(hwnd: windows_sys::Win32::Foundation::HWND, theme: &Theme) {
+    use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+    const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+    const DWMWCP_ROUND: u32 = 2;
+    let dark = u32::from(theme.dark());
+    for (attribute, value) in [
+        (DWMWA_USE_IMMERSIVE_DARK_MODE, &dark),
+        (DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_ROUND),
+    ] {
+        unsafe { DwmSetWindowAttribute(hwnd, attribute as _, (value as *const u32).cast(), 4) };
     }
 }
 

@@ -21,6 +21,8 @@ pub struct Event {
     pub notification_type: Option<String>,
     pub host: String,
     pub claude_pid: Option<u32>,
+    /// The subagent the hook ran in (PROTOCOL §2 `agent`); None: the main agent.
+    pub agent: Option<String>,
     /// The session's transcript file (PROTOCOL §2), to notice an interrupted turn.
     pub transcript: Option<String>,
     /// The terminal pane the session runs in (PROTOCOL §2 `term`), to bring it forward.
@@ -75,10 +77,12 @@ impl Event {
             cwd: s("cwd"),
             notification_type: s("notification_type"),
             host: s("host").unwrap_or_else(|| "cli".into()),
+            // a number too big for a process id is none, not another process's id
             claude_pid: v
                 .get("claude_pid")
                 .and_then(Value::as_u64)
-                .map(|p| p as u32),
+                .and_then(|p| u32::try_from(p).ok()),
+            agent: s("agent").filter(|a| !a.is_empty() && a.len() < 128),
             transcript: s("transcript").filter(|t| transcript_allowed(t)),
             term: v.get("term").map(Term::parse).unwrap_or_default(),
             // a time from the future would make every real event after it look old
@@ -89,12 +93,15 @@ impl Event {
 
 /// A transcript path the app may read (PROTOCOL §2): a `.jsonl` file in a project folder of a
 /// Claude `projects` folder (`…/projects/<project>/<session>.jsonl`, wherever Claude's folder is:
-/// `~/.claude` or `CLAUDE_CONFIG_DIR`), absolute, with no `..`, so whatever writes to the pipe
-/// cannot make the app read other files.
+/// `~/.claude` or `CLAUDE_CONFIG_DIR`), absolute, on this computer, with no `..`, so whatever
+/// writes to the pipe cannot make the app read other files.
 pub fn transcript_allowed(path: &str) -> bool {
     let p = path.replace('\\', "/");
     let parts: Vec<&str> = p.split('/').collect();
-    let absolute = p.starts_with('/') || p.get(1..3) == Some(":/");
+    // a local path only: a network one (`\\server\share\…`, `\\wsl$\…`, `\\?\UNC\…`) can keep
+    // the app's own thread waiting for a server that does not answer
+    let absolute = p.starts_with('/') && !p.starts_with("//")
+        || p.get(1..3) == Some(":/") && p.as_bytes()[0].is_ascii_alphabetic();
     absolute
         && p.ends_with(".jsonl")
         && parts.len() >= 3
@@ -105,17 +112,19 @@ pub fn transcript_allowed(path: &str) -> bool {
 /// The marker Claude Code writes as a user entry when the user interrupts a turn.
 const INTERRUPTED: &str = "[Request interrupted by user";
 
-/// Whether the newest user entry in the end of a transcript (JSON lines; the first may be cut)
-/// is the interruption marker: the turn was stopped by the user and no hook said so
-/// (PROTOCOL §1). Tool results and meta entries are not the user's.
-pub fn interrupted(tail: &str) -> bool {
-    interruption(tail).is_some()
+/// An interruption marker found in a transcript.
+struct Mark {
+    /// Its own name: its `uuid`, else its `timestamp`, else its text. The same marker read
+    /// twice is one interruption (`InterruptWatch`).
+    name: String,
+    /// When Claude Code wrote it (its `timestamp`, Unix ms), if it says.
+    at: Option<u64>,
 }
 
-/// The interruption marker's own name, when the marker is the newest user entry in `tail` (as
-/// for `interrupted`): its `uuid`, else its `timestamp`, else its text. None otherwise. The same
-/// marker read twice is one interruption (`InterruptWatch`).
-fn interruption(tail: &str) -> Option<String> {
+/// The interruption marker, when it is the newest user entry in `tail`, the end of a transcript
+/// (JSON lines; the first may be cut): the turn was stopped by the user and no hook said so
+/// (PROTOCOL §1). Tool results and meta entries are not the user's. None otherwise.
+fn interruption(tail: &str) -> Option<Mark> {
     for line in tail.lines().rev() {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             continue;
@@ -148,9 +157,59 @@ fn interruption(tail: &str) -> Option<String> {
         let name = ["uuid", "timestamp"]
             .iter()
             .find_map(|k| v.get(*k).and_then(Value::as_str));
-        return Some(name.unwrap_or(text).to_owned());
+        return Some(Mark {
+            name: name.unwrap_or(text).to_owned(),
+            at: v.get("timestamp").and_then(Value::as_str).and_then(iso_ms),
+        });
     }
     None
+}
+
+/// Unix ms of a UTC time as Claude Code writes it in a transcript (`2026-12-17T09:55:33.304Z`).
+fn iso_ms(s: &str) -> Option<u64> {
+    let b = s.as_bytes();
+    if b.len() < 20
+        || !s.ends_with('Z')
+        || (b[4], b[7], b[10], b[13], b[16]) != (b'-', b'-', b'T', b':', b':')
+    {
+        return None;
+    }
+    let number = |digits: &str| -> Option<i64> {
+        let all_digits = !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit());
+        all_digits.then(|| digits.parse().ok())?
+    };
+    let n = |r: std::ops::Range<usize>| number(s.get(r)?);
+    let (y, mo, d) = (n(0..4)?, n(5..7)?, n(8..10)?);
+    let (h, mi, sec) = (n(11..13)?, n(14..16)?, n(17..19)?);
+    if y < 1970
+        || !(1..=12).contains(&mo)
+        || !(1..=31).contains(&d)
+        || h > 23
+        || mi > 59
+        || sec > 60
+    {
+        return None;
+    }
+    // the fraction of a second, however many digits it has: its first three are the ms
+    let ms = match s.get(19..s.len() - 1)? {
+        "" => 0,
+        fraction => {
+            let digits = fraction.strip_prefix('.')?;
+            number(digits)?;
+            let first: String = digits.chars().chain("00".chars()).take(3).collect();
+            number(&first)?
+        }
+    };
+    // days since 1970-01-01, the year counted from March (the leap day falls at its end)
+    let (y, m) = if mo <= 2 {
+        (y - 1, mo + 9)
+    } else {
+        (y, mo - 3)
+    };
+    let (era, yoe) = (y / 400, y % 400);
+    let doy = (153 * m + 2) / 5 + d - 1;
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    u64::try_from(((days * 24 + h) * 60 + mi) * 60_000 + sec * 1000 + ms).ok()
 }
 
 /// How much of a transcript's end is read to find the newest user entry.
@@ -169,13 +228,19 @@ pub struct InterruptWatch {
     handled: HashMap<String, String>,
 }
 
+/// A marker written this long before the session began to work or to ask is an old one: of an
+/// earlier turn, found again in a session resumed, or after the app was started anew (nothing
+/// is in `handled` then). The margin is for a hook event that comes a moment after the marker
+/// it belongs to (hooks run on their own).
+const OLD_MARK_MS: u64 = 10_000;
+
 impl InterruptWatch {
     pub fn check(&mut self, store: &mut Store) {
         let working = store.working_transcripts();
         self.seen
-            .retain(|id, _| working.iter().any(|(w, _)| w == id));
+            .retain(|id, _| working.iter().any(|(w, _, _)| w == id));
         self.handled.retain(|id, _| store.knows(id));
-        for (id, path) in working {
+        for (id, path, since) in working {
             let Some(modified) = std::fs::metadata(&path).and_then(|m| m.modified()).ok() else {
                 continue;
             };
@@ -183,10 +248,11 @@ impl InterruptWatch {
                 continue;
             }
             if let Some(mark) = read_tail(&path).and_then(|t| interruption(&t))
-                && self.handled.get(&id) != Some(&mark)
+                && self.handled.get(&id) != Some(&mark.name)
+                && mark.at.is_none_or(|at| at + OLD_MARK_MS >= since)
             {
                 store.interrupt(&id);
-                self.handled.insert(id, mark);
+                self.handled.insert(id, mark.name);
             }
         }
     }
@@ -243,6 +309,9 @@ pub struct Session {
     pub term: Term,
     /// A tool is running: `PreToolUse` came and no event since.
     tool_running: bool,
+    /// Who asked, while the session waits for an answer (`Attention`): a subagent's id, or
+    /// None for the main agent (PROTOCOL §4 "who asked").
+    asked_by: Option<String>,
 }
 
 impl Session {
@@ -321,6 +390,13 @@ impl Store {
             return None; // a late event of a session that has already ended
         }
         let current = self.sessions.get(&e.session_id).map(|s| s.state);
+        // The session waits for an answer to someone else's request: this one's work beside it
+        // (the main agent's or another subagent's) is no answer (PROTOCOL §4 "who asked").
+        let beside_a_request = current == Some(SessionState::Attention)
+            && self
+                .sessions
+                .get(&e.session_id)
+                .is_some_and(|s| s.asked_by != e.agent);
         let next = match e.event.as_str() {
             "SessionStart" => None,
             // Only a new prompt starts a new turn.
@@ -331,12 +407,14 @@ impl Store {
             "PreToolUse" | "PostToolUse" | "PostToolUseFailure" | "SubagentStart"
             | "SubagentStop" | "PreCompact" => match current {
                 Some(SessionState::Waiting) => None,
+                _ if beside_a_request => None,
                 _ => Some(SessionState::Working),
             },
             // The compaction is over. In the middle of a turn the turn goes on; one started at
             // the prompt (`/compact`) ends where it began, with nothing running.
             "PostCompact" => match current {
                 Some(SessionState::Waiting) => None,
+                _ if beside_a_request => None,
                 _ if self
                     .sessions
                     .get(&e.session_id)
@@ -383,6 +461,7 @@ impl Store {
                 transcript: None,
                 term: Term::default(),
                 tool_running: false,
+                asked_by: None,
             });
         if e.ts < s.last_ts {
             return None; // hooks run asynchronously: ignore a late, older event
@@ -422,6 +501,13 @@ impl Store {
                 if !was_waiting || escalated {
                     s.since = e.ts;
                 }
+                // who asks: the request itself says; a notification about a request already
+                // known (it comes some 6 s later) names nobody new
+                if state == SessionState::Attention
+                    && (e.event == "PermissionRequest" || s.state != SessionState::Attention)
+                {
+                    s.asked_by.clone_from(&e.agent);
+                }
                 if e.event == "StopFailure" {
                     s.error = true;
                     shot = Some(OneShot::Error);
@@ -447,13 +533,24 @@ impl Store {
     /// The sessions whose turn the user can stop with no hook saying so, each with its
     /// transcript (a session without one is left out): working ones (Esc) and those that ask
     /// for a permission (the tool call rejected). `InterruptWatch` looks for an interruption in
-    /// them (PROTOCOL §1).
-    pub fn working_transcripts(&self) -> Vec<(String, String)> {
+    /// them (PROTOCOL §1). The third value: when the session began to work, or to ask.
+    pub fn working_transcripts(&self) -> Vec<(String, String, u64)> {
         self.sessions
             .iter()
             .filter(|(_, s)| matches!(s.state, SessionState::Working | SessionState::Attention))
-            .filter_map(|(id, s)| Some((id.clone(), s.transcript.clone()?)))
+            .filter_map(|(id, s)| {
+                let since = match s.state {
+                    SessionState::Working => s.working_since.unwrap_or(s.last_ts),
+                    _ => s.since,
+                };
+                Some((id.clone(), s.transcript.clone()?, since))
+            })
             .collect()
+    }
+
+    /// A followed session has a Claude Code process (alive as of the last `retain_alive`).
+    pub fn has_process(&self) -> bool {
+        self.sessions.values().any(|s| s.pid.is_some())
     }
 
     /// A session with this id is followed.
@@ -546,10 +643,96 @@ mod tests {
             notification_type: None,
             host: "cli".into(),
             claude_pid: Some(42),
+            agent: None,
             transcript: None,
             term: Term::default(),
             ts,
         }
+    }
+
+    /// `ev`, from inside the subagent `agent`.
+    fn sub(event: &str, sid: &str, ts: u64, agent: &str) -> Event {
+        Event {
+            agent: Some(agent.into()),
+            ..ev(event, sid, ts)
+        }
+    }
+
+    #[test]
+    fn work_beside_a_permission_request_does_not_answer_it() {
+        let asks = |s: &Store| s.wait().is_some_and(|w| w.attention);
+        // the main agent asks while a subagent goes on working
+        let mut s = Store::default();
+        s.apply(&ev("UserPromptSubmit", "a", 1_000));
+        s.apply(&sub("SubagentStart", "a", 2_000, "agent-1"));
+        s.apply(&ev("PermissionRequest", "a", 3_000));
+        for (i, event) in [
+            "PreToolUse",
+            "PostToolUse",
+            "PostToolUseFailure",
+            "SubagentStop",
+        ]
+        .iter()
+        .enumerate()
+        {
+            s.apply(&sub(event, "a", 4_000 + i as u64, "agent-1"));
+            assert!(
+                asks(&s),
+                "{event} of a subagent ended the main agent's request"
+            );
+        }
+        assert_eq!(s.working_count(5_000), 0);
+        // allowed: the main agent's tool ran
+        s.apply(&ev("PostToolUse", "a", 6_000));
+        assert!(!asks(&s));
+        assert_eq!(s.working_count(6_000), 1);
+
+        // a subagent asks while the main agent and another subagent go on working
+        s.apply(&sub("PermissionRequest", "a", 7_000, "agent-2"));
+        s.apply(&ev("PreToolUse", "a", 7_100));
+        s.apply(&sub("PostToolUse", "a", 7_200, "agent-3"));
+        // the notification about the same request, without a name, changes nothing
+        let mut note = ev("Notification", "a", 7_300);
+        note.notification_type = Some("permission_prompt".into());
+        s.apply(&note);
+        s.apply(&ev("PostToolUse", "a", 7_400));
+        assert!(asks(&s));
+        // the one who asked goes on (allowed), or ends (refused)
+        s.apply(&sub("SubagentStop", "a", 8_000, "agent-2"));
+        assert!(!asks(&s));
+
+        // the end of the turn and a new prompt end a request whoever asked
+        s.apply(&sub("PermissionRequest", "a", 9_000, "agent-2"));
+        s.apply(&ev("Stop", "a", 9_500));
+        assert!(!asks(&s) && s.wait().is_some());
+        s.apply(&sub("PermissionRequest", "a", 10_000, "agent-2"));
+        s.apply(&ev("UserPromptSubmit", "a", 10_500));
+        assert_eq!((asks(&s), s.working_count(10_500)), (false, 1));
+    }
+
+    #[test]
+    fn a_helper_that_names_no_agent_is_the_main_agent() {
+        // 0.1.6's helper: every event without `agent`, so a tool event still ends a request
+        let line = |event: &str, ts: u64| {
+            Event::parse(&format!(
+                r#"{{"v":1,"event":"{event}","session_id":"s","host":"cli","ts":{ts}}}"#
+            ))
+            .unwrap()
+        };
+        let mut s = Store::default();
+        s.apply(&line("PermissionRequest", 1_000));
+        assert!(s.wait().is_some_and(|w| w.attention));
+        s.apply(&line("PostToolUse", 2_000));
+        assert_eq!(s.wait(), None);
+        // and the field as the new helper sends it
+        let named =
+            r#"{"v":1,"event":"PreToolUse","session_id":"s","agent":"agent-abc123","ts":3}"#;
+        assert_eq!(
+            Event::parse(named).unwrap().agent.as_deref(),
+            Some("agent-abc123")
+        );
+        let null = r#"{"v":1,"event":"PreToolUse","session_id":"s","agent":null,"ts":3}"#;
+        assert_eq!(Event::parse(null).unwrap().agent, None);
     }
 
     #[test]
@@ -567,6 +750,17 @@ mod tests {
         assert!(!transcript_allowed(
             "/Users/me/.claude/projects/x/notes.txt"
         ));
+        // a network path is not read: a server that does not answer would hold the app
+        for network in [
+            r"\\server\share\.claude\projects\p\a.jsonl",
+            r"\\wsl$\Ubuntu\home\me\.claude\projects\p\a.jsonl",
+            r"\\?\UNC\server\share\.claude\projects\p\a.jsonl",
+            "//server/share/.claude/projects/p/a.jsonl",
+            r"1:\.claude\projects\p\a.jsonl",
+        ] {
+            assert!(!transcript_allowed(network), "{network}");
+        }
+        assert!(transcript_allowed(r"d:\claude\projects\p\a.jsonl"));
         let line = r#"{"v":1,"event":"UserPromptSubmit","session_id":"s","ts":1,"transcript":"/etc/passwd"}"#;
         assert_eq!(Event::parse(line).unwrap().transcript, None);
     }
@@ -580,6 +774,7 @@ mod tests {
         let meta = r#"{"type":"user","isMeta":true,"message":{"content":"<caveat>"}}"#;
         let cut = r#"t":"half a line"}"#;
         let t = |lines: &[&str]| lines.join("\n");
+        let interrupted = |tail: &str| interruption(tail).is_some();
         assert!(!interrupted(&t(&[cut, prompt, reply])));
         assert!(!interrupted(&t(&[prompt, reply, tool])));
         assert!(interrupted(&t(&[cut, prompt, reply, tool, stop])));
@@ -589,6 +784,21 @@ mod tests {
         // a new prompt after the interruption: working again
         assert!(!interrupted(&t(&[stop, prompt])));
         assert!(!interrupted(""));
+    }
+
+    #[test]
+    fn a_process_id_too_big_is_no_process_id() {
+        let event = |pid: &str| {
+            Event::parse(&format!(
+                r#"{{"v":1,"event":"Stop","session_id":"s","claude_pid":{pid},"ts":1}}"#
+            ))
+            .unwrap()
+            .claude_pid
+        };
+        assert_eq!(event("4242"), Some(4242));
+        // 2^32 + 4242 must not come out as process 4242
+        assert_eq!(event("4294971538"), None);
+        assert_eq!(event("-1"), None);
     }
 
     #[test]
@@ -648,6 +858,41 @@ mod tests {
         st = Store::default();
         w.check(&mut st);
         assert!(w.handled.is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_marker_older_than_the_turn_does_not_stop_it() {
+        let dir = std::env::temp_dir().join(format!(
+            ".claude/projects/clawdy-test-old-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.jsonl");
+        let marker = |time: &str| {
+            format!(
+                r#"{{"type":"user","uuid":"m-{time}","timestamp":"{time}","message":{{"content":"[Request interrupted by user]"}}}}"#
+            )
+        };
+        // a session interrupted a minute ago is resumed, or the app was started anew: the first
+        // look finds that marker still the newest entry (the new prompt is not written yet)
+        let turn = 1_797_501_400_000; // 2026-12-17T09:56:40Z
+        std::fs::write(&path, marker("2026-12-17T09:55:33.304Z") + "\n").unwrap();
+        let mut st = Store::default();
+        let mut e = ev("UserPromptSubmit", "a", turn);
+        e.transcript = Some(path.to_string_lossy().into_owned());
+        st.apply(&e);
+        let mut w = InterruptWatch::default();
+        w.check(&mut st);
+        assert_eq!(st.working_count(turn + 1000), 1, "an old marker stopped it");
+        // a marker written a moment before the event that made the session work is this
+        // turn's (a hook event can come after the marker it belongs to)
+        std::fs::write(&path, marker("2026-12-17T09:56:35.000Z") + "\n").unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+        let f = std::fs::File::options().write(true).open(&path).unwrap();
+        f.set_modified(later).unwrap();
+        w.check(&mut st);
+        assert_eq!(st.working_count(turn + 1000), 0);
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -712,16 +957,57 @@ mod tests {
         let b = r#"{"type":"user","timestamp":"2026-12-07T11:20:00.000Z","message":{"content":"[Request interrupted by user]"}}"#;
         let c =
             r#"{"type":"user","message":{"content":"[Request interrupted by user for tool use]"}}"#;
-        assert_eq!(interruption(a).as_deref(), Some("u-1"));
-        assert_eq!(interruption(b).as_deref(), Some("2026-12-07T11:20:00.000Z"));
+        let name = |line: &str| interruption(line).map(|m| m.name);
+        assert_eq!(name(a).as_deref(), Some("u-1"));
+        assert_eq!(name(b).as_deref(), Some("2026-12-07T11:20:00.000Z"));
         assert_eq!(
-            interruption(c).as_deref(),
+            name(c).as_deref(),
             Some("[Request interrupted by user for tool use]")
         );
+        assert_eq!(name(r#"{"type":"user","message":{"content":"go"}}"#), None);
+        // and the time Claude Code wrote it, when it says
+        assert_eq!(interruption(a).unwrap().at, Some(1_796_642_016_512));
+        assert_eq!(interruption(c).unwrap().at, None);
+    }
+
+    #[test]
+    fn a_transcript_time_is_read_as_unix_ms() {
+        assert_eq!(iso_ms("1970-01-01T00:00:00.000Z"), Some(0));
+        assert_eq!(iso_ms("2026-12-17T09:55:33.304Z"), Some(1_797_501_333_304));
+        // a leap day, no fraction; one digit of a fraction; more than three
+        assert_eq!(iso_ms("2000-02-29T23:59:59Z"), Some(951_868_799_000));
+        assert_eq!(iso_ms("2026-03-01T00:00:00.5Z"), Some(1_772_323_200_500));
         assert_eq!(
-            interruption(r#"{"type":"user","message":{"content":"go"}}"#),
-            None
+            iso_ms("2026-03-01T00:00:00.500999Z"),
+            Some(1_772_323_200_500)
         );
+        for bad in [
+            "",
+            "2026-12-17",
+            "2026-12-17T09:55:33.304",
+            "2026-12-17 09:55:33.304Z",
+            "2026-13-17T09:55:33.304Z",
+            "2026-12-17T09:55:33.Z",
+            "2026-12-17T09:55:33,304Z",
+            "2026-12-17T+9:55:33.304Z",
+            "ще-не-час-T09:55:33Z",
+        ] {
+            assert_eq!(iso_ms(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_followed_process_says_claude_runs() {
+        let mut st = Store::default();
+        assert!(!st.has_process());
+        let mut chat = ev("Stop", "desktop-chat:x", 1);
+        chat.claude_pid = None;
+        st.apply(&chat);
+        assert!(!st.has_process());
+        st.apply(&ev("SessionStart", "a", 2));
+        assert!(st.has_process());
+        st.retain_alive(|_| false, u64::MAX);
+        assert!(!st.has_process());
     }
 
     #[test]
@@ -732,7 +1018,7 @@ mod tests {
         st.apply(&e);
         assert_eq!(
             st.working_transcripts(),
-            vec![("a".into(), "/u/.claude/projects/p/a.jsonl".into())]
+            vec![("a".into(), "/u/.claude/projects/p/a.jsonl".into(), 10)]
         );
         st.interrupt("a");
         assert_eq!(st.working_count(20), 0);

@@ -8,7 +8,6 @@ use std::ptr::{null, null_mut};
 use std::time::Instant;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DT_LEFT, DT_NOPREFIX, DT_RIGHT,
     DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, EndPaint, HDC, HFONT, HGDIOBJ,
@@ -134,7 +133,7 @@ fn measure(items: &[Item], font: HFONT, scale: f32) -> (Vec<(i32, i32)>, i32, i3
     (tops, w, h)
 }
 
-fn create(x: i32, y: i32, w: i32, h: i32, dark: bool, sub: bool) -> HWND {
+fn create(x: i32, y: i32, w: i32, h: i32, theme: &Theme, sub: bool) -> HWND {
     let class = wide(CLASS);
     let title = wide("Clawdy menu");
     let ex = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | if sub { WS_EX_NOACTIVATE } else { 0 };
@@ -155,12 +154,7 @@ fn create(x: i32, y: i32, w: i32, h: i32, dark: bool, sub: bool) -> HWND {
         )
     };
     if !hwnd.is_null() {
-        let dark = dark as u32;
-        let round: u32 = 2; // DWMWCP_ROUND
-        unsafe {
-            DwmSetWindowAttribute(hwnd, 20, (&dark as *const u32).cast(), 4);
-            DwmSetWindowAttribute(hwnd, 33, (&round as *const u32).cast(), 4);
-        }
+        gfx::dress(hwnd, theme);
     }
     hwnd
 }
@@ -173,11 +167,14 @@ pub fn open(items: Vec<Item>, x: i32, y: i32, scale: f32, target: HWND, msg: u32
     let theme = gfx::theme();
     let font = gfx::font(px(scale, FONT), 400);
     let (tops, w, h) = measure(&items, font, scale);
-    let (screen_w, screen_h) =
-        unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    let (screen_w, screen_h) = gfx::screen_size();
     let left = if x - w >= 0 { x - w } else { x }.clamp(0, (screen_w - w).max(0));
     let top = if y - h >= 0 { y - h } else { y }.clamp(0, (screen_h - h).max(0));
-    let dark = theme.bg < 0x808080;
+    let hwnd = create(left, top, w, h, &theme, false);
+    if hwnd.is_null() {
+        unsafe { DeleteObject(font as HGDIOBJ) };
+        return;
+    }
     MENU.with(|m| {
         *m.borrow_mut() = Some(Menu {
             levels: Vec::new(),
@@ -189,11 +186,6 @@ pub fn open(items: Vec<Item>, x: i32, y: i32, scale: f32, target: HWND, msg: u32
             opened_at: Instant::now(),
         })
     });
-    let hwnd = create(left, top, w, h, dark, false);
-    if hwnd.is_null() {
-        MENU.with(|m| *m.borrow_mut() = None);
-        return;
-    }
     MENU.with(|m| {
         if let Some(menu) = m.borrow_mut().as_mut() {
             menu.levels.push(Level {
@@ -242,15 +234,20 @@ fn open_sub(index: usize) {
             rc.right + gap
         };
         let row_top = rc.top + root.tops[index].0 - px(s.scale, PAD);
-        let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
+        let (_, screen_h) = gfx::screen_size();
         let y = row_top.min(screen_h - h).max(0);
-        Some((items.clone(), tops, x, y, w, h, s.theme.bg < 0x808080))
+        Some((items.clone(), tops, x, y, w, h))
     });
     close_sub();
-    let Some((items, tops, x, y, w, h, dark)) = plan else {
+    let Some((items, tops, x, y, w, h)) = plan else {
         return;
     };
-    let hwnd = create(x, y, w, h, dark, true);
+    // the main menu's own look, also when Windows changed its theme since it opened
+    let hwnd = MENU.with(|m| {
+        let g = m.try_borrow().ok()?;
+        Some(create(x, y, w, h, &g.as_ref()?.theme, true))
+    });
+    let Some(hwnd) = hwnd else { return };
     if hwnd.is_null() {
         return;
     }

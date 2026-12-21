@@ -39,7 +39,8 @@ use sessions::{Event, InterruptWatch, OneShot, SessionState, Store};
 use settings::{Language, PetTheme, Settings, Side};
 use taskbar::{Anchor, Edge, Layout, Rect, Span, wide};
 use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
+    ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, SetLastError,
+    WPARAM,
 };
 use windows_sys::Win32::Graphics::Gdi::{AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -58,6 +59,8 @@ const WM_APP_MENU: u32 = WM_APP + 6;
 const WM_APP_DESKTOP_SEEN: u32 = WM_APP + 7;
 const WM_APP_MENU_CMD: u32 = WM_APP + 8;
 const WM_APP_UPDATE: u32 = WM_APP + 9;
+const WM_APP_THEME: u32 = WM_APP + 10;
+const WM_APP_FOREGROUND: u32 = WM_APP + 11;
 const ID_UPDATE: usize = 104;
 /// Update checks: right after the start, then every 24 h (PROTOCOL §7); after a failed
 /// automatic check (no network yet at logon), again in 15 min.
@@ -84,6 +87,9 @@ const LAYOUT_POLL: Duration = Duration::from_millis(1500);
 /// How long one answer of `notification_state` is used: a tick comes every 25 ms.
 const NOTIFY_STATE_MS: u64 = 1_000;
 const PROCS_POLL: Duration = Duration::from_secs(3);
+/// The hooks are made sure of this often (PROTOCOL §1), and transcripts looked at this often.
+const HOOKS_EVERY_MS: u64 = 10 * 60 * 1000;
+const INTERRUPTS_EVERY_MS: u64 = 2_000;
 
 static CONTROLLER: AtomicUsize = AtomicUsize::new(0);
 
@@ -104,7 +110,18 @@ struct Pet {
     /// snow never show for a frame at the new place with the old picture.
     dst: POINT,
     shown: bool,
+    /// Not embedded: when to ask the taskbar again (Unix ms), and how long to wait after that.
+    embed_at: u64,
+    embed_wait: u64,
+    /// Not embedded: when to look next whether the taskbar is among the ordinary windows, and
+    /// what the last look said.
+    look_at: u64,
+    tray_ordinary: bool,
 }
+
+/// A window the taskbar did not take asks again after 1 s, then 2, 4... up to a minute.
+const EMBED_WAIT_MS: u64 = 1_000;
+const EMBED_WAIT_MAX_MS: u64 = 60_000;
 
 /// The second pet of the needs-permission scene on a vertical taskbar: its own click-through
 /// window, moved over the taskbar icons.
@@ -144,6 +161,9 @@ struct App {
     /// What Windows last said about notifications (`notification_state`), and when (Unix ms).
     notify: Option<i32>,
     notify_at: u64,
+    /// A full-screen app covers the taskbar the pet lives on (PROTOCOL §5.3 "not seen"), as of
+    /// `notify_at`; false when Windows cannot tell.
+    covered: bool,
     /// The screen is locked: everything pauses.
     paused: bool,
     /// Put the pet at its home position at the next tick (start, side change).
@@ -244,8 +264,9 @@ fn main() {
         }
     }
 
-    // A hidden top-level window: owns the timers and receives broadcasts such as
-    // "TaskbarCreated" (Explorer restart), which child windows never get.
+    // A hidden top-level window: owns the timer and receives what the workers post and what
+    // Windows broadcasts (a theme switch, lock and unlock). The pet window cannot do that: it is
+    // a child of Explorer's taskbar and dies with it.
     let title = wide("Clawdy");
     let controller = unsafe {
         CreateWindowExW(
@@ -290,6 +311,7 @@ fn main() {
             bubble_until: 0,
             notify: None,
             notify_at: 0,
+            covered: false,
             paused: false,
             relocate: true,
             new_year: settings.theme.is_new_year(),
@@ -310,7 +332,11 @@ fn main() {
     unsafe {
         SetTimer(controller, TIMER_ANIM, ANIM_MS, None);
         // Lock / unlock notifications (the pet pauses while the screen is locked).
-        windows_sys::Win32::System::RemoteDesktop::WTSRegisterSessionNotification(controller, 0);
+        if windows_sys::Win32::System::RemoteDesktop::WTSRegisterSessionNotification(controller, 0)
+            == 0
+        {
+            eprintln!("no lock notifications: the pet will not pause on a locked screen");
+        }
     }
     let target = controller as usize;
     std::thread::spawn(move || layout_worker(target));
@@ -364,12 +390,20 @@ fn arg_value<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
         .map(String::as_str)
 }
 
-/// The installed app, not a development build run from `target\` (no hooks, no updates).
+/// The installed app, not a development build (no hooks, no updates).
 fn installed_copy() -> bool {
-    std::env::current_exe().is_ok_and(|exe| {
-        !exe.to_string_lossy()
-            .to_ascii_lowercase()
-            .contains("\\target\\")
+    std::env::current_exe().is_ok_and(|exe| !dev_build(&exe))
+}
+
+/// `exe` was built here and never installed: it lies under the `target` folder of a Cargo
+/// workspace. A folder that is only named `target` (a user called so) is not one.
+fn dev_build(exe: &std::path::Path) -> bool {
+    exe.ancestors().skip(1).any(|dir| {
+        dir.file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("target"))
+            && dir
+                .parent()
+                .is_some_and(|workspace| workspace.join("Cargo.toml").is_file())
     })
 }
 
@@ -401,9 +435,24 @@ enum UpdateNews {
 /// Clawdy, points them here when Clawdy was moved. At the start, when Claude starts and every
 /// 10 min. Only for an installed copy, never a dev build.
 fn ensure_hooks() {
-    if !installed_copy() {
+    // one pass at a time: the 10 min one and Claude's start can fall together, and two passes
+    // would read and write the same file side by side
+    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    /// Free again when the pass ends, however it ends.
+    struct Pass;
+    impl Drop for Pass {
+        fn drop(&mut self) {
+            BUSY.store(false, Ordering::SeqCst);
+        }
+    }
+    if !installed_copy() || BUSY.swap(true, Ordering::SeqCst) {
         return;
     }
+    let _pass = Pass;
+    ensure_hooks_now();
+}
+
+fn ensure_hooks_now() {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
@@ -467,8 +516,40 @@ fn run_hooks_command(args: &[String]) -> i32 {
 /// Set by the UI thread when it needs the taskbar layout again (after a position change or a
 /// lost pet window); the worker then sends it even if nothing changed.
 static LAYOUT_WANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// Until then (Unix ms) the taskbar is read whole at every look: a window came to the front.
+static LAYOUT_FAST_UNTIL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+const LAYOUT_FAST_MS: u64 = 3_000;
+const LAYOUT_SLOW_MS: u64 = 10_000;
 
-/// Polls the taskbar layout and the process list on a COM (MTA) worker thread. A layout is sent
+/// A whole read of the taskbar (every button, through UI Automation) costs about 8 ms of CPU:
+/// made every 1.5 s it was three quarters of all the app used (measured 2026-12-21: 0.54 % of
+/// a core out of 0.70 %). So it is made only when something says the taskbar may have changed:
+/// the app asks (`LAYOUT_WANTED`); the taskbar moved, was resized or rescaled, or its icons
+/// were aligned another way (looked at every 1.5 s, which costs nothing); a window came to the
+/// front in the last 3 s (apps opening and closing change the buttons), or the last read gave
+/// another layout than the one before (it is still changing); and every 10 s anyway, for what none of these shows (a new tray icon, a button switched on in Settings).
+fn layout_read_due(
+    asked: bool,
+    moved: bool,
+    now: u64,
+    fast_until: u64,
+    read_at: Option<u64>,
+) -> bool {
+    asked
+        || moved
+        || (now < fast_until && fast_until - now <= LAYOUT_FAST_MS)
+        || read_at.is_none_or(|at| now < at || now - at >= LAYOUT_SLOW_MS)
+}
+
+/// At least half of the taskbar `bar` is on its screen: it is shown, not slid away by auto-hide
+/// (a hidden one keeps 2 px on the screen).
+fn mostly_on(bar: Rect, screen: Rect) -> bool {
+    let width = (bar.right.min(screen.right) - bar.left.max(screen.left)).max(0) as i64;
+    let height = (bar.bottom.min(screen.bottom) - bar.top.max(screen.top)).max(0) as i64;
+    2 * width * height >= bar.width() as i64 * bar.height() as i64
+}
+
+/// Looks at the taskbar and the process list on a COM (MTA) worker thread. A layout is sent
 /// only when it changed (or was asked for); a missing UI Automation is retried, and the process
 /// list keeps coming either way.
 fn layout_worker(controller: usize) {
@@ -479,6 +560,9 @@ fn layout_worker(controller: usize) {
     }
     let mut probe: Option<taskbar::Probe> = None;
     let mut last: Option<Layout> = None;
+    // where the taskbar was at the last whole read, and when that was (Unix ms)
+    let mut seen: Option<(usize, Rect, Edge, u32, bool)> = None;
+    let mut read_at: Option<u64> = None;
     let class = wide("Shell_TrayWnd");
     let mut last_procs = Instant::now()
         .checked_sub(PROCS_POLL)
@@ -499,12 +583,39 @@ fn layout_worker(controller: usize) {
                 right: r.right,
                 bottom: r.bottom,
             };
-            let edge = Edge::of(rect, monitor_of(tray));
-            match p.layout(tray as usize, rect, edge) {
-                Ok(None) => {} // not a whole taskbar this time (a menu is open): keep the last
-                Ok(Some(layout)) => {
+            let screen = monitor_of(tray);
+            let edge = Edge::of(rect, screen);
+            let place = (
+                tray as usize,
+                rect,
+                edge,
+                unsafe { GetDpiForWindow(tray) },
+                taskbar::icons_centered(),
+            );
+            let now = now_ms();
+            // An auto-hidden taskbar that has slid off its screen: nothing to read (its buttons
+            // are off the bar, the read is never whole) and nothing to place: the pet is its
+            // child and out of sight with it. The next look after it is back reads it.
+            let due = mostly_on(rect, screen)
+                && layout_read_due(
+                    LAYOUT_WANTED.load(Ordering::SeqCst),
+                    seen != Some(place),
+                    now,
+                    LAYOUT_FAST_UNTIL.load(Ordering::SeqCst),
+                    read_at,
+                );
+            match due.then(|| p.layout(tray as usize, rect, edge)) {
+                None => {}           // nothing says the taskbar changed: no read this time
+                Some(Ok(None)) => {} // not a whole taskbar (a menu is open): keep the last
+                Some(Ok(Some(layout))) => {
+                    seen = Some(place);
+                    read_at = Some(now);
                     let wanted = LAYOUT_WANTED.swap(false, Ordering::SeqCst);
                     if wanted || last.as_ref() != Some(&layout) {
+                        // a taskbar that changes goes on changing for a moment (its own
+                        // animation, another scale): read at every look until it stands still,
+                        // or a picture from the middle of it would stay for 10 s
+                        LAYOUT_FAST_UNTIL.store(now + LAYOUT_FAST_MS, Ordering::SeqCst);
                         if post_boxed(controller, WM_APP_LAYOUT, layout.clone()) {
                             last = Some(layout);
                         } else {
@@ -512,7 +623,7 @@ fn layout_worker(controller: usize) {
                         }
                     }
                 }
-                Err(e) => {
+                Some(Err(e)) => {
                     eprintln!("taskbar read failed: {e}");
                     probe = None; // a new one next time (Explorer may have restarted)
                 }
@@ -535,13 +646,17 @@ unsafe extern "system" fn on_foreground(
     _thread: u32,
     _time: u32,
 ) {
+    let controller = CONTROLLER.load(Ordering::SeqCst) as HWND;
+    // a window opened, closed or came forward: the taskbar's buttons may change with it
+    LAYOUT_FAST_UNTIL.store(now_ms() + LAYOUT_FAST_MS, Ordering::SeqCst);
+    // another window in front: the moment the taskbar may take the pet's window (`embed`)
+    unsafe { PostMessageW(controller, WM_APP_FOREGROUND, 0, 0) };
     let mut pid = 0u32;
     unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
     let path = procs::image_path(pid)
         .unwrap_or_default()
         .to_ascii_lowercase();
     if clawdy_core::procs::is_claude_desktop_exe(&path) {
-        let controller = CONTROLLER.load(Ordering::SeqCst) as HWND;
         unsafe { PostMessageW(controller, WM_APP_DESKTOP_SEEN, 0, 0) };
     }
 }
@@ -561,6 +676,19 @@ fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
+/// Something set for `at` (Unix ms) is due at `now`. Also when the clock went back (Windows
+/// sets it right after sign-in): `at` is then further away than `wait`, the longest it is ever
+/// set ahead, and waiting for it would take as long as the clock's step.
+fn due(at: u64, now: u64, wait: u64) -> bool {
+    now >= at || at - now > wait
+}
+
+/// How long a window the taskbar did not take waits after the next question: twice as long
+/// each time, a minute at most.
+fn next_embed_wait(wait: u64) -> u64 {
+    (wait * 2).min(EMBED_WAIT_MAX_MS)
+}
+
 unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_APP_LAYOUT => {
@@ -571,10 +699,13 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
         WM_APP_EVENT => {
             let event = *unsafe { Box::from_raw(lp as *mut Event) };
             with_app(|app| {
-                eprintln!(
-                    "event {} from {} ({})",
-                    event.event, event.host, event.session_id
-                );
+                // a chat's id holds its title, which is never logged (PROTOCOL §6)
+                let id = if event.host == "desktop-chat" {
+                    "a chat"
+                } else {
+                    event.session_id.as_str()
+                };
+                eprintln!("event {} from {} ({id})", event.event, event.host);
                 match app.store.apply(&event) {
                     Some(OneShot::Done) => app.player.request(Shot::Done),
                     Some(OneShot::Error) => {
@@ -596,19 +727,22 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             let snap = *unsafe { Box::from_raw(lp as *mut procs::Snapshot) };
             with_app(|app| {
                 let now = now_ms();
-                if snap.claude_running && !app.claude_running {
+                app.store
+                    .retain_alive(|pid| snap.pids.contains(&pid), snap.taken);
+                // Claude Code from an old npm release has no `claude.exe`: it runs under
+                // `node.exe`, and the live process of a session of its says that Claude runs
+                let running = snap.claude_running || app.store.has_process();
+                if running && !app.claude_running {
                     app.last_activity = now; // Claude was just started: wake up
                 }
                 // hooks at the start, when Claude starts and every 10 min (file I/O: never on
                 // the UI thread)
-                if snap.claude_running && !app.claude_running || now >= app.hooks_at {
-                    app.hooks_at = now + 10 * 60 * 1000;
+                if running && !app.claude_running || due(app.hooks_at, now, HOOKS_EVERY_MS) {
+                    app.hooks_at = now + HOOKS_EVERY_MS;
                     std::thread::spawn(ensure_hooks);
                 }
-                app.claude_running = snap.claude_running;
+                app.claude_running = running;
                 app.refresh_theme(); // "Automatic" switches on 15 December and 16 January
-                app.store
-                    .retain_alive(|pid| snap.pids.contains(&pid), snap.taken);
             });
             refresh_popup();
             0
@@ -670,6 +804,16 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             refresh_popup();
             0
         }
+        WM_APP_FOREGROUND => {
+            // a window the taskbar did not take asks again at once, and from a second on
+            with_app(|app| {
+                if let Some(pet) = app.pet.as_mut().filter(|p| !p.embedded) {
+                    pet.embed_at = 0;
+                    pet.embed_wait = EMBED_WAIT_MS;
+                }
+            });
+            0
+        }
         WM_APP_MENU => {
             // the list and the menu never stay open together; a second right-click closes it
             popup::close();
@@ -693,21 +837,28 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 unsafe { wstr(lp as *const u16) }
             };
             if name == "ImmersiveColorSet" {
-                with_app(|app| {
-                    app.light_bar = gfx::light_mode(); // snow and pale colours follow the taskbar
-                    app.atlas.set_light(app.light_bar);
-                    if let Some(pet) = app.pet.as_mut() {
-                        pet.last = None;
-                    }
-                    if let Some(g) = app.guest.as_mut() {
-                        g.last = None; // the second pet too
-                    }
-                    if let Some(b) = app.bubble.as_mut() {
-                        b.hide();
-                    }
-                });
+                // Windows sends this one, and a sent message can come in the middle of a
+                // call that holds the app (`SetParent`, a new window): `with_app` would skip
+                // it. Posted to ourselves, it comes when nothing else runs.
+                unsafe { PostMessageW(hwnd, WM_APP_THEME, 0, 0) };
             }
             unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+        }
+        WM_APP_THEME => {
+            with_app(|app| {
+                app.light_bar = gfx::light_mode(); // snow and pale colours follow the taskbar
+                app.atlas.set_light(app.light_bar);
+                if let Some(pet) = app.pet.as_mut() {
+                    pet.last = None;
+                }
+                if let Some(g) = app.guest.as_mut() {
+                    g.last = None; // the second pet too
+                }
+                if let Some(b) = app.bubble.as_mut() {
+                    b.hide();
+                }
+            });
+            0
         }
         WM_APP_UPDATE => {
             let news = *unsafe { Box::from_raw(lp as *mut UpdateNews) };
@@ -715,7 +866,8 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             0
         }
         WM_APP_PET_GONE => {
-            // Explorer restarted (our child window died with the old taskbar) or a re-embed.
+            // Explorer restarted: our child window died with the old taskbar. (A window that
+            // `keep_in_view` replaced says so too, but it is no longer the pet.)
             with_app(|app| {
                 if app.guest.as_ref().is_some_and(|g| g.hwnd as usize == wp) {
                     app.guest = None; // died with the taskbar
@@ -852,6 +1004,10 @@ impl App {
                 last: None,
                 dst: POINT { x: 0, y: 0 },
                 shown: false,
+                embed_at: now_ms() + EMBED_WAIT_MS,
+                embed_wait: EMBED_WAIT_MS,
+                look_at: 0,
+                tray_ordinary: false,
             });
             if self.pet.is_none() {
                 LAYOUT_WANTED.store(true, Ordering::SeqCst); // try again with the next layout
@@ -1014,6 +1170,10 @@ impl App {
                         eprintln!("update failed: {e}");
                         if manual {
                             self.show_bubble(self.i18n.t("bubble.update.failed"), now);
+                        } else {
+                            // as after a check that failed: again in 15 min, not in a day
+                            self.update.next_check =
+                                self.update.next_check.min(now + UPDATE_RETRY_MS);
                         }
                     }
                 }
@@ -1088,20 +1248,10 @@ impl App {
             self.snow_at = 0;
             return had;
         }
-        if now < self.snow_at {
-            self.snow_at = now; // the clock went back: go on from here
-        }
-        if now < self.snow_at + 60 {
+        let Some((dt, next)) = snow_step(self.snow_at, now) else {
             return false;
-        }
-        let dt = if self.snow_at == 0 {
-            0.0
-        } else {
-            // after a pause (lock, sleep) the snow goes on from where it stopped (PROTOCOL
-            // §5.5): one long step would send every flake past the bottom at once
-            ((now - self.snow_at) as f32 / 1000.0).min(0.12)
         };
-        self.snow_at = now;
+        self.snow_at = next;
         let Some(pet) = self.pet.as_ref() else {
             return false;
         };
@@ -1167,15 +1317,13 @@ impl App {
         if now < self.notify_at || now >= self.notify_at + NOTIFY_STATE_MS {
             self.notify_at = now;
             self.notify = notification_state();
+            // Windows says "a full-screen app" for the whole desktop: one on another monitor,
+            // or Presentation Settings alone, leaves the pet's taskbar in view. So the window
+            // in front must also cover the main monitor, where that taskbar is.
+            self.covered = full_screen_state(self.notify)
+                && foreground_rect().is_some_and(|r| covers(r, gfx::screen_size()));
         }
         self.notify
-    }
-
-    /// A full-screen app covers the taskbar the pet lives on (PROTOCOL §5.3 "not seen"), by the
-    /// answer the tick has just read; false when Windows cannot tell.
-    fn unseen(&self) -> bool {
-        use windows_sys::Win32::UI::Shell::{QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN};
-        matches!(self.notify, Some(QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN))
     }
 
     /// Shows a bubble for 8 s, unless Windows notifications are off (Do Not Disturb etc.).
@@ -1193,8 +1341,8 @@ impl App {
         }
         let now = now_ms();
         // a turn the user interrupted: no hook says so, its transcript does (every 2 s)
-        if now >= self.interrupts_at {
-            self.interrupts_at = now + 2_000;
+        if due(self.interrupts_at, now, INTERRUPTS_EVERY_MS) {
+            self.interrupts_at = now + INTERRUPTS_EVERY_MS;
             self.interrupts.check(&mut self.store);
         }
         self.notify_state(now); // for `unseen` here and a reminder's bubble below
@@ -1207,7 +1355,7 @@ impl App {
             last_activity: self.last_activity.max(self.store.last_event),
             user_idle_ms: user_idle_ms(),
             snooze_until: self.snooze_until,
-            unseen: self.unseen(),
+            unseen: self.covered,
         };
         let (base, remind) = self.brain.decide(&world);
         if self.last_base != Some(base) {
@@ -1234,11 +1382,7 @@ impl App {
                 Reminder::BubbleOnly => self.i18n.t("bubble.attention"),
                 Reminder::Return { oldest, count } => {
                     self.player.request(Shot::Wave);
-                    let waited = self.i18n.duration(now.saturating_sub(oldest));
-                    self.i18n.f(
-                        "bubble.return",
-                        &[("duration", waited), ("count", count.to_string())],
-                    )
+                    self.i18n.returned(now.saturating_sub(oldest), count)
                 }
             };
             self.show_bubble(text, now);
@@ -1247,7 +1391,7 @@ impl App {
         if UPDATE_LOST.swap(false, Ordering::SeqCst) {
             self.update.busy = false;
         }
-        if now >= self.update.next_check {
+        if due(self.update.next_check, now, UPDATE_EVERY_MS) {
             self.update.next_check = now + UPDATE_EVERY_MS;
             if installed_copy() {
                 self.check_updates(false);
@@ -1263,7 +1407,30 @@ impl App {
         let snowing = self.new_year;
         let snow_moved = self.step_snow(now, snowing);
 
-        let Some(b) = self.bounds() else { return };
+        if let Some(pet) = self.pet.as_mut() {
+            pet.keep_in_view(now, self.covered);
+        }
+        // Explorer was stopped: the pet's window, a child of its taskbar, is gone with it, and
+        // no message says so (seen 2026-12-21: 2.5 s of drawing into a dead window). No pet
+        // until the next layout, with the new taskbar, makes one.
+        if self
+            .pet
+            .as_ref()
+            .is_some_and(|p| unsafe { IsWindow(p.hwnd) } == 0)
+        {
+            eprintln!("the pet window is gone with its taskbar");
+            self.drop_guest();
+            self.pet = None;
+            self.layout = None;
+            LAYOUT_WANTED.store(true, Ordering::SeqCst);
+        }
+        let Some(b) = self.bounds() else {
+            // no pet to hang a bubble on (Explorer restarts, the taskbar has no room for it)
+            if let Some(bubble) = self.bubble.as_mut() {
+                bubble.hide();
+            }
+            return;
+        };
         if self.relocate {
             self.player.x = b.home;
             self.relocate = false;
@@ -1283,9 +1450,12 @@ impl App {
 
         let anchor = pet.anchor(self.player.x, &self.atlas);
         let scale = self.scale();
+        // a bubble never lies over a full-screen app: hidden while the pet is not seen, and back
+        // for the rest of its time when the pet is seen again (PROTOCOL §5.3)
+        let hidden = popup::is_open() || menu::is_open() || self.covered;
         if let Some(bubble) = self.bubble.as_mut() {
             match &self.bubble_text {
-                Some(text) if now < self.bubble_until && !popup::is_open() && !menu::is_open() => {
+                Some(text) if now < self.bubble_until && !hidden => {
                     bubble.show(text, anchor, scale)
                 }
                 _ => bubble.hide(),
@@ -1346,6 +1516,14 @@ impl Pet {
     /// A layered window in the taskbar (its child when possible; else top-most). A click-through
     /// one never takes the mouse (the second pet over the taskbar icons).
     fn create(tray: usize, click_through: bool) -> Option<(HWND, bool)> {
+        let hwnd = Pet::window(click_through)?;
+        let embedded = embed(hwnd, tray);
+        eprintln!("pet window created, embedded in taskbar: {embedded}");
+        Some((hwnd, embedded))
+    }
+
+    /// A layered window of its own, not shown yet.
+    fn window(click_through: bool) -> Option<HWND> {
         let class = wide("ClawdyPet");
         let title = wide("Clawdy pet");
         let hinstance = unsafe { GetModuleHandleW(null()) };
@@ -1370,21 +1548,64 @@ impl Pet {
             eprintln!("cannot create the pet window");
             return None;
         }
+        Some(hwnd)
+    }
 
-        // Try to become a child of the taskbar (hides with it, right z-order); else stay top-most.
-        let embedded = unsafe {
-            SetWindowLongPtrW(hwnd, GWL_STYLE, (WS_CHILD | WS_CLIPSIBLINGS) as isize);
-            SetParent(hwnd, tray as HWND);
-            if GetParent(hwnd) as usize == tray {
-                true
-            } else {
-                SetWindowLongPtrW(hwnd, GWL_STYLE, WS_POPUP as isize);
-                SetParent(hwnd, null_mut());
-                false
+    /// For a window the taskbar did not take (`embed` says when that is). Asks the taskbar again
+    /// with a new window: at once when the taskbar is back among the ordinary windows (looked
+    /// for every second) or another window comes to the front, and otherwise after 1 s, 2, 4…
+    /// up to a minute. Until it agrees, keeps this one in view: Windows puts the taskbar over a
+    /// top-most window whenever the taskbar is used, and a full-screen app must not have the
+    /// pet on top of it. While the taskbar is in the Start menu's layer nothing of ours can
+    /// show over it: the pet is out of sight until the user's next click anywhere.
+    fn keep_in_view(&mut self, now: u64, covered: bool) {
+        if self.embedded || !self.shown {
+            return;
+        }
+        if due(self.look_at, now, EMBED_WAIT_MS) {
+            self.look_at = now + EMBED_WAIT_MS;
+            let ordinary = among_ordinary_windows(self.tray as HWND);
+            if ordinary && !self.tray_ordinary {
+                self.embed_at = 0;
+                self.embed_wait = EMBED_WAIT_MS;
             }
-        };
-        eprintln!("pet window created, embedded in taskbar: {embedded}");
-        Some((hwnd, embedded))
+            self.tray_ordinary = ordinary;
+        }
+        if due(self.embed_at, now, EMBED_WAIT_MAX_MS) {
+            self.embed_at = now + self.embed_wait;
+            self.embed_wait = next_embed_wait(self.embed_wait);
+            if let Some(hwnd) = Pet::window(false) {
+                if embed(hwnd, self.tray) {
+                    eprintln!("the taskbar took the pet window now");
+                    // the old window's WM_APP_PET_GONE names a window that is no longer the pet
+                    unsafe { DestroyWindow(self.hwnd) };
+                    self.hwnd = hwnd;
+                    self.embedded = true;
+                    self.shown = false;
+                    self.place(self.zone, self.taskbar, self.edge, self.scale);
+                    return;
+                }
+                unsafe { DestroyWindow(hwnd) };
+            }
+        }
+        unsafe {
+            let visible = IsWindowVisible(self.hwnd) != 0;
+            if covered {
+                if visible {
+                    ShowWindow(self.hwnd, SW_HIDE);
+                }
+            } else if !visible || below(self.hwnd, self.tray as HWND) {
+                SetWindowPos(
+                    self.hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+            }
+        }
     }
 
     /// Puts the window over `zone` of the taskbar: the zone's full length along the taskbar and
@@ -1547,9 +1768,65 @@ impl Pet {
     }
 }
 
-/// Pushes a surface to a layered window (per-pixel alpha).
-/// Shows `s` in the layered window `hwnd`; with `dst`, also moves and resizes it to `s` there, in
-/// the same call.
+/// Makes `hwnd` a child of the taskbar: it hides with the taskbar and is in the right place among
+/// the windows. False when Windows refuses, and the window stays one of its own; the reason is
+/// written to the log once.
+///
+/// When it refuses (Windows 11 build 26300, measured 2026-12-21): while the Start menu is open
+/// Windows keeps the taskbar in a layer of windows above the ordinary ones (window band 6, not
+/// 1). There it takes no child (`SetParent` fails with error 87) and no window of ours can lie
+/// over it. The layer is left when some window comes to the front.
+fn embed(hwnd: HWND, tray: usize) -> bool {
+    static LOGGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    // Debug builds only: CLAWDY_DEBUG_NO_EMBED keeps the window out of the taskbar (a live test
+    // of the top-most window that stands in for it).
+    if cfg!(debug_assertions) && std::env::var_os("CLAWDY_DEBUG_NO_EMBED").is_some() {
+        return false;
+    }
+    unsafe {
+        SetWindowLongPtrW(hwnd, GWL_STYLE, (WS_CHILD | WS_CLIPSIBLINGS) as isize);
+        SetLastError(0);
+        SetParent(hwnd, tray as HWND);
+        if GetParent(hwnd) as usize == tray {
+            return true;
+        }
+        let error = GetLastError();
+        SetWindowLongPtrW(hwnd, GWL_STYLE, WS_POPUP as isize);
+        SetParent(hwnd, null_mut());
+        if LOGGED.swap(error, Ordering::SeqCst) != error {
+            eprintln!("the taskbar does not take the pet window: error {error}");
+        }
+        false
+    }
+}
+
+/// `window` is one of the ordinary top-level windows: a walk through them finds it. A window
+/// Windows keeps in a higher layer (the taskbar while the Start menu is open) is not there.
+fn among_ordinary_windows(window: HWND) -> bool {
+    let mut next = unsafe { GetTopWindow(null_mut()) };
+    while !next.is_null() {
+        if next == window {
+            return true;
+        }
+        next = unsafe { GetWindow(next, GW_HWNDNEXT) };
+    }
+    false
+}
+
+/// `other` is somewhere above `hwnd` in the order Windows draws the windows in.
+fn below(hwnd: HWND, other: HWND) -> bool {
+    let mut above = unsafe { GetWindow(hwnd, GW_HWNDPREV) };
+    while !above.is_null() {
+        if above == other {
+            return true;
+        }
+        above = unsafe { GetWindow(above, GW_HWNDPREV) };
+    }
+    false
+}
+
+/// Shows `s` in the layered window `hwnd` (per-pixel alpha); with `dst`, also moves and resizes
+/// it to `s` there, in the same call.
 fn update_layered(hwnd: HWND, s: &Dib, dst: Option<POINT>) {
     let size = SIZE { cx: s.w, cy: s.h };
     let src = POINT { x: 0, y: 0 };
@@ -1588,6 +1865,12 @@ fn show_guest(slot: &mut Option<GuestWin>, pet: &Pet, atlas: &Atlas, p: &Player)
         }
         return;
     };
+    // a window the taskbar did not take, while it has taken the pet's since: a new one
+    if slot.as_ref().is_some_and(|g| !g.embedded && pet.embedded)
+        && let Some(old) = slot.take()
+    {
+        unsafe { DestroyWindow(old.hwnd) };
+    }
     if slot.is_none() {
         let Some((hwnd, embedded)) = Pet::create(pet.tray, true) else {
             return;
@@ -1665,6 +1948,53 @@ fn notification_state() -> Option<i32> {
     let mut state = 0;
     let hr = unsafe { SHQueryUserNotificationState(&mut state) };
     (hr == 0).then_some(state)
+}
+
+/// The snow's clock (PROTOCOL §5.5: moved every 60 ms). `last` is when the step before was due
+/// (0: none yet). None: not yet. Else how many seconds of falling this step is, and the new
+/// `last`. The timer's ticks come a little late (25 ms asked, 31 ms given), so the next step
+/// is due 60 ms after this one was due, not after the tick that made it: counted from the
+/// ticks, a step would take 62 ms or more. After a pause (lock, sleep) the snow goes on from
+/// where it stopped: one long step would send every flake past the bottom at once.
+fn snow_step(last: u64, now: u64) -> Option<(f32, u64)> {
+    const STEP_MS: u64 = 60;
+    if last == 0 || now < last {
+        return Some((0.0, now)); // the first step, or the clock went back: go on from here
+    }
+    match now - last {
+        late if late < STEP_MS => None,
+        late if late < 2 * STEP_MS => Some((STEP_MS as f32 / 1000.0, last + STEP_MS)),
+        _ => Some((2.0 * STEP_MS as f32 / 1000.0, now)),
+    }
+}
+
+/// Windows says a full-screen app runs somewhere (a `QUNS_*` value from `notification_state`).
+fn full_screen_state(state: Option<i32>) -> bool {
+    use windows_sys::Win32::UI::Shell::{QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN};
+    matches!(state, Some(QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN))
+}
+
+/// The window the user works in, in screen pixels.
+fn foreground_rect() -> Option<Rect> {
+    let mut r = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    let window = unsafe { GetForegroundWindow() };
+    (!window.is_null() && unsafe { GetWindowRect(window, &mut r) } != 0).then_some(Rect {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+    })
+}
+
+/// `window` covers the whole main monitor, whose corner is (0, 0) and size is `screen`: the
+/// taskbar the pet lives on is under it. A maximized window ends at the taskbar and does not.
+fn covers(window: Rect, (width, height): (i32, i32)) -> bool {
+    window.left <= 0 && window.top <= 0 && window.right >= width && window.bottom >= height
 }
 
 /// False under Do Not Disturb / quiet hours / presentation mode / a full-screen app; true when
@@ -1891,4 +2221,161 @@ fn system_is_ukrainian() -> bool {
     const LANG_UKRAINIAN: u16 = 0x22;
     (unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() } & 0x3FF)
         == LANG_UKRAINIAN
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_snow_moves_every_60_ms_whatever_the_timer_does() {
+        // the timer ticks every 31 or 32 ms: counted from the ticks, a step took 62 ms or more
+        let (mut last, mut now, mut steps, mut fallen) = (0u64, 1_000_000u64, 0u32, 0.0f32);
+        let start = now;
+        while now < start + 60_000 {
+            if let Some((dt, next)) = snow_step(last, now) {
+                assert!(last == 0 || dt == 0.06, "a step of {dt} s");
+                (last, steps, fallen) = (next, steps + 1, fallen + dt);
+            }
+            now += 31 + now % 2;
+        }
+        // a minute of snow: 1000 steps and 60 s of falling, the first step aside
+        assert!((999..=1001).contains(&steps), "{steps} steps");
+        assert!((fallen - 60.0).abs() < 0.1, "{fallen} s");
+    }
+
+    #[test]
+    fn the_taskbar_is_read_whole_only_when_it_may_have_changed() {
+        let read = Some(100_000);
+        // nothing happened and the last read is fresh: no read
+        assert!(!layout_read_due(false, false, 101_500, 0, read));
+        assert!(!layout_read_due(false, false, 109_999, 0, read));
+        // the app asks, the taskbar moved, or 10 s went by
+        assert!(layout_read_due(true, false, 101_500, 0, read));
+        assert!(layout_read_due(false, true, 101_500, 0, read));
+        assert!(layout_read_due(false, false, 110_000, 0, read));
+        // a window came to the front at 100 s: every look until 103 s reads
+        assert!(layout_read_due(false, false, 101_500, 103_000, read));
+        assert!(layout_read_due(false, false, 102_999, 103_000, read));
+        assert!(!layout_read_due(false, false, 103_000, 103_000, read));
+        // never read yet; and the clock set back an hour does not stop the reads for an hour
+        assert!(layout_read_due(false, false, 1, 0, None));
+        assert!(layout_read_due(false, false, 50_000, 0, Some(3_650_000)));
+        assert!(!layout_read_due(
+            false,
+            false,
+            50_000,
+            3_650_000,
+            Some(49_000)
+        ));
+    }
+
+    #[test]
+    fn a_taskbar_slid_off_its_screen_is_hidden() {
+        let rect = |left, top, right, bottom| Rect {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let screen = rect(0, 0, 2560, 1440);
+        // shown at each edge (measured 2026-12-16), and auto-hidden at the bottom (2026-12-21)
+        assert!(mostly_on(rect(0, 1392, 2560, 1440), screen));
+        assert!(mostly_on(rect(0, 0, 2560, 32), screen));
+        assert!(mostly_on(rect(0, 0, 48, 1440), screen));
+        assert!(mostly_on(rect(2512, 0, 2560, 1440), screen));
+        assert!(!mostly_on(rect(0, 1438, 2560, 1486), screen));
+        // hidden at the top, on the left and on the right: 2 px left on the screen
+        assert!(!mostly_on(rect(0, -46, 2560, 2), screen));
+        assert!(!mostly_on(rect(-46, 0, 2, 1440), screen));
+        assert!(!mostly_on(rect(2558, 0, 2606, 1440), screen));
+    }
+
+    #[test]
+    fn a_deadline_survives_the_clock_going_back() {
+        // set 2 s ahead, as the look at the transcripts is
+        assert!(!due(10_000, 9_000, 2_000));
+        assert!(due(10_000, 10_000, 2_000));
+        assert!(due(10_000, 10_001, 2_000));
+        // the clock went back an hour: due now, not in an hour
+        assert!(due(3_610_000, 10_000, 2_000));
+        // never set: due at once
+        assert!(due(0, 10_000, 2_000));
+    }
+
+    #[test]
+    fn the_taskbar_is_asked_again_less_and_less_often() {
+        let mut waits = vec![EMBED_WAIT_MS];
+        for _ in 0..8 {
+            waits.push(next_embed_wait(waits[waits.len() - 1]));
+        }
+        assert_eq!(
+            waits,
+            [
+                1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000, 60_000
+            ]
+        );
+    }
+
+    #[test]
+    fn only_a_cargo_target_folder_makes_a_dev_build() {
+        // this workspace's own `target` folder (the file itself need not exist)
+        let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap();
+        assert!(dev_build(&workspace.join("target/release/clawdy.exe")));
+        assert!(dev_build(&workspace.join("Target/debug/deps/clawdy.exe")));
+        // installed, also for a user whose name is "target"
+        for installed in [
+            r"C:\Users\someone\AppData\Local\Programs\Clawdy\clawdy.exe",
+            r"C:\Users\target\AppData\Local\Programs\Clawdy\clawdy.exe",
+        ] {
+            assert!(!dev_build(std::path::Path::new(installed)), "{installed}");
+        }
+    }
+
+    #[test]
+    fn the_snow_goes_on_from_where_it_stopped() {
+        assert_eq!(snow_step(0, 5_000), Some((0.0, 5_000)));
+        assert_eq!(snow_step(5_000, 5_059), None);
+        assert_eq!(snow_step(5_000, 5_060), Some((0.06, 5_060)));
+        assert_eq!(snow_step(5_000, 5_091), Some((0.06, 5_060)));
+        // a minute locked: one step of 0.12 s, not a minute of falling at once
+        assert_eq!(snow_step(5_000, 65_000), Some((0.12, 65_000)));
+        // the clock went back
+        assert_eq!(snow_step(5_000, 4_000), Some((0.0, 4_000)));
+    }
+
+    #[test]
+    fn only_a_window_over_the_whole_main_monitor_hides_the_pet() {
+        let screen = (2560, 1440);
+        let rect = |left, top, right, bottom| Rect {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        // a full-screen video or game on the main monitor
+        assert!(covers(rect(0, 0, 2560, 1440), screen));
+        // a maximized window ends at the taskbar (48 px), borders hanging over the other edges
+        assert!(!covers(rect(-8, -8, 2568, 1400), screen));
+        // full screen on a second monitor, to the right or to the left of the main one
+        assert!(!covers(rect(2560, 0, 4480, 1080), screen));
+        assert!(!covers(rect(-1920, 0, 0, 1080), screen));
+        // and Windows must say "full screen" first: the desktop itself covers the monitor too
+        use windows_sys::Win32::UI::Shell::{
+            QUNS_ACCEPTS_NOTIFICATIONS, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_QUIET_TIME,
+            QUNS_RUNNING_D3D_FULL_SCREEN,
+        };
+        assert!(full_screen_state(Some(QUNS_BUSY)));
+        assert!(full_screen_state(Some(QUNS_RUNNING_D3D_FULL_SCREEN)));
+        for seen in [
+            QUNS_ACCEPTS_NOTIFICATIONS,
+            QUNS_PRESENTATION_MODE,
+            QUNS_QUIET_TIME,
+        ] {
+            assert!(!full_screen_state(Some(seen)));
+        }
+        assert!(!full_screen_state(None));
+    }
 }

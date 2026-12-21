@@ -1081,6 +1081,7 @@ impl App {
             session_id: format!("desktop-chat:{title}"),
             cwd: Some(title.into()),
             notification_type: None,
+            agent: None,
             host: "desktop-chat".into(),
             claude_pid: None,
             transcript: None,
@@ -1173,11 +1174,7 @@ impl App {
                 Reminder::BubbleOnly => self.i18n.t("bubble.attention"),
                 Reminder::Return { oldest, count } => {
                     self.request(Shot::Wave);
-                    let waited = self.i18n.duration(now.saturating_sub(oldest));
-                    self.i18n.f(
-                        "bubble.return",
-                        &[("duration", waited), ("count", count.to_string())],
-                    )
+                    self.i18n.returned(now.saturating_sub(oldest), count)
                 }
             };
             self.say(text);

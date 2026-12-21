@@ -1078,6 +1078,117 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
       permission is lost on every update, because an ad-hoc signature changes with each build).
     - Not done yet: README/site for macOS (needs the first real release and its media).
 
+### 10.1 Task for the next Mac session (written on the Windows PC, 2026-12-21)
+
+**What happened.** The Mac work ran on Windows for the first time, was reviewed whole by three
+independent reviews, tested through the interface in every taskbar position and theme, and
+fixed. Much of that changed code the Mac shares: `core/` (sessions, behavior, hooks_install,
+i18n), the macOS helper and one call in `app.rs`. From the PC it is formatted, linted and
+type-checked for the Mac (`cargo clippy --target aarch64-apple-darwin --all-targets -- -D
+warnings` in `macos/` and for `clawdy-core`); **none of it has run on a Mac.** The record of the
+day is docs/windows.md, "Checked on the Windows PC (2026-12-21)" (what was found, fixed,
+measured, and what is known and not changed). PROTOCOL changed in §1 (settings file), §2
+(`agent`, `ts`, `term`, `host`), §3 (the helper's limits), §4 ("who asked"), §5.1, §5.3 (the
+ladder, "not seen"), §6 and §7 (retry after a failed download): read these first.
+
+Do the parts in this order. Tick a box when it is done and write what was seen under it, as
+docs/windows.md does.
+
+**A. Build and tests (before anything else)**
+
+- [ ] `git pull`, then in `macos/`: `cargo fmt --check`, `cargo clippy --all-targets --locked --
+      -D warnings`, `cargo test --locked`, and for the shared crate `cargo clippy --all-targets
+      --locked -p clawdy-core -- -D warnings`, `cargo test --locked -p clawdy-core`. On Windows
+      `core` has 90 tests; on the Mac one more runs, and it has **never run anywhere**:
+      `hooks_install::tests::a_private_settings_file_stays_private` (Unix-only). If it fails,
+      fix that first.
+- [ ] The Windows side still builds from the Mac: `cargo check --target x86_64-pc-windows-msvc
+      --all-targets` in `windows/` and in `core/`.
+- [ ] `macos/bundle.sh`, start the app, the pet shows in both places (top bar, next to the Dock).
+- [ ] CI: the first run of `macos.yml` after this push. It has a new step (lint of `core/`) and
+      its release job now shares a `concurrency` group (`release-<tag>`) with the Windows one.
+
+**B. Behaviour to check on the Mac** (what to do, what must be seen)
+
+- [ ] **Who asked** (the owner's decision; PROTOCOL §2 `agent`, §4). The helper sends `agent`
+      (`agent_id` of the hook's JSON) and only the asker's events end `attention`. On Windows a
+      real `claude -p` session showed that a subagent's `PreToolUse`, `PostToolUse`,
+      `SubagentStart` and `SubagentStop` carry `agent_id` and the main agent's do not (Claude
+      Code 2.1.353). On the Mac: in a real session start a subagent that works for a while (the
+      Agent tool) and let the main agent ask for a permission meanwhile. The pet must keep the
+      needs-permission scene and its reminders until the answer, and type after it. Then the
+      other way round (the subagent asks, the main agent works on).
+- [ ] **The ladder** (PROTOCOL §5.3, `core::behavior`). Two sessions waiting, the older for
+      over 5 min; a new turn in the newer one, Esc: no wave at once (the older one's past
+      reminders are not played again), its next reminder on time. Then answer both, wait, let
+      one finish again: its 5 min reminder comes with the bubble.
+- [ ] **An old interruption marker** (PROTOCOL §1). Esc in a turn: idle within about 2 s, as
+      before. Quit Clawdy, start it, type a new prompt in that same session: the pet types and
+      does not go idle (a marker more than 10 s older than the turn is ignored).
+- [ ] **The settings file** (`core::hooks_install::write_like`). `chmod 600
+      ~/.claude/settings.json`, remove one Clawdy hook by hand, start the app, wait for the
+      hooks pass: the hook is back, `ls -l` still shows `-rw-------`, no
+      `settings.json.clawdy-tmp-*` beside it. A file that starts with a byte order mark is
+      read and written back without it.
+- [ ] **The helper** (`macos/clawdy-hook`): the time (`ts`) is read first in `main`, before the
+      process table; the line has `"agent"`. Its run time must be what it was
+      (`tools/mac/measure.sh` or the timing used in §2).
+- [ ] **Texts**: the return greeting with one chat waiting reads "Waiting for you 25 min" (no
+      "· 1 chats"), with several "… · 2 chats" (`I18n::returned`, new key `bubble.return.one`
+      in both languages); a session whose `host` the app has no name for is listed as a
+      terminal.
+- [ ] Nothing else of `macos/` should notice: `sessions::interrupted` is gone (tests use
+      `interruption`), `hooks_install::install`, `uninstall`, `default_settings_path` and five
+      constants of `behavior` are private (nothing in `macos/` used them), a `claude_pid`
+      above `u32::MAX` is none.
+
+**C. Measure**
+
+- [ ] Load by thread, as on Windows that day. There the animation and the snow were never the
+      cost (0.1 % of a core); a whole read of the taskbar every 1.5 s was (0.54 % out of 0.70 %),
+      in 0.1.6 too. It is now made only when the taskbar may have changed (0.2–0.4 % in all).
+      Look the same way at the Mac's periodic reads: the Dock (`dock.rs`, 30 s), the
+      Accessibility reads of the menu bar, the Claude Desktop read (2 s), the process list (3 s).
+      Activity Monitor's CPU time per thread, or `tools/mac/measure.sh`.
+
+**D. Found by the review on the macOS side: fix, or bring to the owner**
+
+- [ ] `app.rs` `tick` returns before `decide` while a full-screen app covers the pet (and for a
+      status item over a full-screen Space). So the brain and the interruption watch do not run
+      then: an absence that begins and ends there is never greeted as a return, and an
+      interrupted turn is not noticed until the pet is seen again. PROTOCOL §5.3 says the base
+      state follows the sessions as always and a return is greeted when the pet is seen
+      (Windows does: it calls `decide` with `unseen` set).
+- [ ] With `CLAWDY_LOG` set, `focus.rs` prints the whole target, and for a Claude Desktop chat
+      that is its title; PROTOCOL §6 says titles are never logged. Windows had the same and now
+      logs the host and the process id only.
+- [ ] The helper sends `term_program`, `term_session_id` and `iterm_session_id`; the app reads
+      none of them (`core::sessions::Term::parse`). Use them or stop sending them, and make
+      PROTOCOL §2 say which.
+- [ ] While the screen is locked the 10 min hooks pass is paused on macOS (`upkeep` is not
+      reached) and runs on Windows. Pick one and write it into PROTOCOL §5.3.
+- [ ] Comments with a wrong fact: `procs.rs` (its head and near line 114) and `app.rs` near
+      line 1793 say "every 5 s", the constant is 3 s; `list.rs` line 1 cites PROTOCOL §4 for
+      the list (it is §5.4, and §5.3 for the snooze); `desktop.rs` near line 141 says "waiting
+      or idle: the main thread decides", the main thread always sends `Stop`.
+- [ ] To consider: `procs::Snapshot::pids` holds every process on the Mac. On Windows a dead
+      Claude's process number went to another program soon enough to keep a session "working"
+      for good while a tool ran (fixed there: only processes that can be Claude Code are kept).
+      macOS hands numbers out in order up to 99999, so it is far rarer; the same rule closes it.
+      `Store::has_process` (new in `core`) is used by Windows only; macOS reads Node's arguments.
+
+**E. The owner's decisions, not to be made alone**
+
+- The next `v*` tag publishes `Clawdy-X.Y.Z-macOS.zip` and the `.dmg` beside the Windows
+  installer (`macos.yml` has a release job), while both READMEs say the macOS app is in testing
+  with no release yet. Either the tag ships the Mac app (then the READMEs change), or that job
+  is held back.
+- A permission request while two tools of the **main** agent run at once: the other tool's end
+  still makes the pet type (Claude Code gives `PermissionRequest` no id of its tool call).
+- A lock and "away": the brain does not run while the screen is locked, so a return after a
+  lock is not greeted as one. PROTOCOL §5.3 says only "everything paused".
+- Windows only: the widest-scene rule for a narrow zone (docs/windows.md, "Known, not changed").
+
 ## 11. Acceptance checklist
 - [ ] Every Mac: 2 places, top bar by default.
 - [ ] Notched Mac (M4) at every "Looks like" scaling: the top bar pet never under the camera.

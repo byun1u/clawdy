@@ -225,9 +225,21 @@ pub fn toast_title(texts: &[String]) -> Option<String> {
 
 /// Runs forever on its own thread; turns each new Claude toast into a `desktop-chat` "Stop" event.
 pub fn watch(target: usize, msg: u32) {
-    let Some(mut store) = Store::open() else {
-        eprintln!("desktop toasts: notification store unavailable, chat tracking off");
+    if Sqlite::load().is_none() {
+        eprintln!("desktop toasts: no winsqlite3.dll, chat tracking off");
         return;
+    }
+    // the database can be busy or not there yet (the app starts with Windows): ask again
+    let mut waited = false;
+    let mut store = loop {
+        if let Some(store) = Store::open() {
+            break store;
+        }
+        if !waited {
+            eprintln!("desktop toasts: notification store not ready, trying again");
+            waited = true;
+        }
+        std::thread::sleep(REOPEN);
     };
     eprintln!("desktop toasts: watching");
     let mut failures = 0;
@@ -261,6 +273,7 @@ pub fn watch(target: usize, msg: u32) {
                 session_id: format!("desktop-chat:{title}"),
                 cwd: Some(title),
                 notification_type: None,
+                agent: None,
                 host: "desktop-chat".into(),
                 claude_pid: None,
                 transcript: None,

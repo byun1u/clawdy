@@ -71,8 +71,30 @@ impl I18n {
         }
     }
 
+    /// Where a session runs, for the list. A host the app has no name for (the helper's line
+    /// can hold any text) reads as a terminal.
     pub fn host(&self, host: &str) -> String {
-        self.t(&format!("host.{host}"))
+        self.strings
+            .get(&format!("host.{host}"))
+            .cloned()
+            .unwrap_or_else(|| self.t("host.cli"))
+    }
+
+    /// The greeting when the user comes back (PROTOCOL §5.3): how long the longest wait is, and
+    /// how many chats wait when there are several.
+    pub fn returned(&self, waited_ms: u64, count: usize) -> String {
+        let key = if count > 1 {
+            "bubble.return"
+        } else {
+            "bubble.return.one"
+        };
+        self.f(
+            key,
+            &[
+                ("duration", self.duration(waited_ms)),
+                ("count", count.to_string()),
+            ],
+        )
     }
 }
 
@@ -103,5 +125,32 @@ mod tests {
             i.f("bubble.waiting.many", &[("count", "3".into())]),
             "Waiting for you · 3 chats"
         );
+    }
+
+    #[test]
+    fn the_return_greeting_counts_chats_only_when_there_are_several() {
+        for (text, one, two) in [
+            (
+                EN,
+                "Waiting for you 25 min",
+                "Waiting for you 25 min · 2 chats",
+            ),
+            (UK, "Чекаю на тебе 25 хв", "Чекаю на тебе 25 хв · чатів: 2"),
+        ] {
+            let i = I18n {
+                strings: serde_json::from_str(text).unwrap(),
+            };
+            assert_eq!(i.returned(25 * 60_000, 1), one);
+            assert_eq!(i.returned(25 * 60_000, 2), two);
+        }
+    }
+
+    #[test]
+    fn a_host_without_a_name_reads_as_a_terminal() {
+        let i = I18n {
+            strings: serde_json::from_str(EN).unwrap(),
+        };
+        assert_eq!(i.host("vscode"), "VS Code");
+        assert_eq!(i.host("made-up"), "Terminal");
     }
 }

@@ -52,7 +52,7 @@ impl From<std::io::Error> for InstallError {
     }
 }
 
-pub fn default_settings_path() -> Option<PathBuf> {
+fn default_settings_path() -> Option<PathBuf> {
     let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var_os(home).map(|home| Path::new(&home).join(".claude").join("settings.json"))
 }
@@ -135,10 +135,10 @@ pub fn ensure_file(path: &Path, helper: &Path) -> Result<bool, InstallError> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(e.into()),
     };
-    let settings: Value = if text.trim().is_empty() {
+    let settings: Value = if json_text(&text).is_empty() {
         Value::Null
     } else {
-        serde_json::from_str(&text).map_err(|_| InstallError::InvalidJson)?
+        serde_json::from_str(json_text(&text)).map_err(|_| InstallError::InvalidJson)?
     };
     let ours = our_helpers(&settings);
     let mine = command_path(&command);
@@ -209,7 +209,7 @@ pub(crate) fn is_ours(hook: &Value) -> bool {
 }
 
 /// Removes every Clawdy hook; drops groups/events/the `hooks` key only if we emptied them.
-pub fn uninstall(settings: &mut Value) -> bool {
+fn uninstall(settings: &mut Value) -> bool {
     let Some(hooks) = settings.get_mut("hooks").and_then(Value::as_object_mut) else {
         return false;
     };
@@ -252,7 +252,7 @@ pub fn uninstall(settings: &mut Value) -> bool {
 }
 
 /// Replaces Clawdy's hooks with a fresh set pointing at `command`.
-pub fn install(settings: &mut Value, command: &str) {
+fn install(settings: &mut Value, command: &str) {
     uninstall(settings);
     if !settings.is_object() {
         *settings = Value::Object(Map::new());
@@ -333,8 +333,8 @@ pub fn apply_to_file(path: &Path, command: Option<&str>) -> Result<bool, Install
         Err(e) => return Err(e.into()),
     };
     let mut settings: Value = match &original {
-        Some(text) if !text.trim().is_empty() => {
-            serde_json::from_str(text).map_err(|_| InstallError::InvalidJson)?
+        Some(text) if !json_text(text).is_empty() => {
+            serde_json::from_str(json_text(text)).map_err(|_| InstallError::InvalidJson)?
         }
         _ => Value::Object(Map::new()),
     };
@@ -378,10 +378,40 @@ pub fn apply_to_file(path: &Path, command: Option<&str>) -> Result<bool, Install
     } else {
         path.to_path_buf()
     };
-    let tmp = target.with_extension("json.clawdy-tmp");
-    std::fs::write(&tmp, out)?;
-    std::fs::rename(&tmp, &target)?;
+    // a name of this process's own: the app and the installer may write at the same moment,
+    // and one must not rename the other's half-written file into place
+    let tmp = target.with_extension(format!("json.clawdy-tmp-{}", std::process::id()));
+    let written =
+        write_like(&tmp, out.as_bytes(), &target).and_then(|()| std::fs::rename(&tmp, &target));
+    if written.is_err() {
+        // the file is held by another program just now: leave nothing behind, try again later
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written?;
     Ok(true)
+}
+
+/// Writes `text` to the new file `tmp`, all of it on the disk before it takes the place of
+/// `like`, and with that file's access rights: a settings file its owner alone may read (it can
+/// hold tokens) stays so.
+fn write_like(tmp: &Path, text: &[u8], like: &Path) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::File::create(tmp)?;
+    #[cfg(unix)]
+    if let Ok(meta) = std::fs::metadata(like) {
+        file.set_permissions(meta.permissions())?;
+    }
+    #[cfg(not(unix))]
+    let _ = like; // Windows: a new file takes the folder's access rights, as the old one did
+    file.write_all(text)?;
+    file.sync_all()
+}
+
+/// The JSON in a settings file's text: without the byte order mark some Windows editors put
+/// first (Notepad, PowerShell 5's `Set-Content -Encoding UTF8`), which is not JSON, and without
+/// the white space around it. A file written back has no mark.
+fn json_text(text: &str) -> &str {
+    text.trim_start_matches('\u{feff}').trim()
 }
 
 #[cfg(test)]
@@ -476,6 +506,57 @@ mod tests {
             Err(InstallError::InvalidJson)
         ));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ not json");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_settings_file_stays_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("clawdy-mode-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.json");
+        std::fs::write(&file, user_settings().to_string()).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(matches!(apply_to_file(&file, Some(CMD)), Ok(true)));
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "the file its owner alone could read is open to others"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_not_invalid_json() {
+        let dir = std::env::temp_dir().join(format!("clawdy-bom-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.json");
+        let original = format!("\u{feff}{}\r\n", user_settings());
+        std::fs::write(&file, &original).unwrap();
+        let helper = dir.join("clawdy-hook.exe");
+        // kept by the app, as any file: our hooks added, the user's own left
+        assert!(matches!(ensure_file(&file, &helper), Ok(true)));
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(!text.starts_with('\u{feff}'), "written back with the mark");
+        let written: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(count_ours(&written), EVENTS.len());
+        assert_eq!(written["model"], "opus");
+        assert!(matches!(ensure_file(&file, &helper), Ok(false)));
+        // the backup is the file as it was, mark and all; nothing else is left beside it
+        let backup = std::fs::read_to_string(dir.join("settings.json.clawdy-bak")).unwrap();
+        assert_eq!(backup, original);
+        let mut names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["settings.json", "settings.json.clawdy-bak"]);
+        // and the uninstaller takes ours out of a file that still has the mark
+        std::fs::write(&file, format!("\u{feff}{text}")).unwrap();
+        assert!(matches!(apply_to_file(&file, None), Ok(true)));
+        let left: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(left, user_settings());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

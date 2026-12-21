@@ -25,6 +25,7 @@
   "settings.language.en": "English",
   "bubble.error": "Помилка",
   "bubble.return": "Чекаю на тебе {duration} · чатів: {count}",
+  "bubble.return.one": "Чекаю на тебе {duration}",
   "list.attention_for": "потрібен дозвіл {duration}",
   "list.error": "помилка",
   "settings.theme.default": "Стандартна",

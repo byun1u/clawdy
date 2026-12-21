@@ -43,7 +43,11 @@ pub struct Target {
 pub fn focus(target: Target) {
     std::thread::spawn(move || {
         if !focus_now(&target) {
-            eprintln!("focus: no window found for {target:?}");
+            // not the whole target: a chat's title is never logged (PROTOCOL §6)
+            eprintln!(
+                "focus: no window found for {} (process {:?})",
+                target.host, target.claude_pid
+            );
         }
     });
 }

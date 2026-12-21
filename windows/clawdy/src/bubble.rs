@@ -17,7 +17,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::gfx::{self, Dib, rgb};
-use crate::popup;
 use crate::taskbar::{Anchor, Edge, wide};
 
 pub const CLASS: &str = "ClawdyBubble";
@@ -36,9 +35,20 @@ pub struct Bubble {
 struct Shown {
     text: String,
     anchor: Anchor,
+    scale: f32,
     size: (i32, i32),
+    /// The text's own size, measured once: drawn again for a moved tail, it is not measured again.
+    text_size: (i32, i32),
     /// Where the tail is along the body's side (see `origin`).
     tail_at: i32,
+}
+
+/// What `render` drew: the bubble's size, where its tail is (see `origin`) and the text's size.
+#[derive(Default)]
+struct Drawn {
+    size: (i32, i32),
+    tail_at: i32,
+    text_size: (i32, i32),
 }
 
 impl Drop for Bubble {
@@ -73,15 +83,17 @@ impl Bubble {
     /// Shows `text` with the tail's tip at `anchor` (next to the pet, outside the taskbar),
     /// the bubble on the side away from the taskbar.
     pub fn show(&mut self, text: &str, anchor: Anchor, scale: f32) {
+        let mut measured = None;
         if let Some(s) = self
             .shown
             .as_mut()
-            .filter(|s| s.text == text && s.anchor.edge == anchor.edge)
+            .filter(|s| s.text == text && s.anchor.edge == anchor.edge && s.scale == scale)
         {
             if s.anchor == anchor {
                 return;
             }
-            let (x, y, tail_at) = origin(anchor, s.size, scale, popup::screen_size());
+            measured = Some(s.text_size).filter(|size| *size != (0, 0));
+            let (x, y, tail_at) = origin(anchor, s.size, scale, gfx::screen_size());
             if tail_at == s.tail_at {
                 // same bubble, the pet moved: just move the window
                 unsafe {
@@ -98,50 +110,58 @@ impl Bubble {
                 s.anchor = anchor;
                 return;
             }
-            // held at the screen's edge, the tail moves along the body: draw it again
+            // held at the screen's edge, the tail moves along the body: draw it again (on every
+            // step of a pet walking there, so with the text's size as it was measured)
         }
         let font = gfx::font((13.0 * scale).round() as i32, 600);
-        let drawn = self.render(text, anchor, scale, font);
+        let drawn = self.render(text, anchor, scale, font, measured);
         unsafe { DeleteObject(font as HGDIOBJ) };
         // remembered even when drawing failed, so it is not retried every tick
-        let (size, tail_at) = drawn.unwrap_or(((0, 0), 0));
+        let drawn = drawn.unwrap_or_default();
         self.shown = Some(Shown {
             text: text.to_owned(),
             anchor,
-            size,
-            tail_at,
+            scale,
+            size: drawn.size,
+            text_size: drawn.text_size,
+            tail_at: drawn.tail_at,
         });
     }
 
-    /// Draws the bubble and shows it; returns its size and where its tail is (see `origin`).
+    /// Draws the bubble and shows it. `measured`: the text's size, when the same text was drawn
+    /// before at this scale.
     fn render(
         &self,
         text: &str,
         anchor: Anchor,
         scale: f32,
         font: HFONT,
-    ) -> Option<((i32, i32), i32)> {
+        measured: Option<(i32, i32)>,
+    ) -> Option<Drawn> {
         let px = |v: f32| (v * scale).round() as i32;
         let (pad_x, pad_y, tail, radius) = (px(12.0), px(7.0), px(TAIL), px(RADIUS));
         let theme = gfx::theme();
 
-        // Measure the text.
-        let probe = Dib::new(1, 1)?;
-        let mut r = RECT {
-            left: 0,
-            top: 0,
-            right: 0,
-            bottom: 0,
+        let (tw, th) = match measured {
+            Some(size) => size,
+            None => {
+                let probe = Dib::new(1, 1)?;
+                let mut r = RECT {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                };
+                unsafe { SelectObject(probe.dc, font as HGDIOBJ) };
+                gfx::text(
+                    probe.dc,
+                    text,
+                    &mut r,
+                    DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX,
+                );
+                (r.right - r.left, r.bottom - r.top)
+            }
         };
-        unsafe { SelectObject(probe.dc, font as HGDIOBJ) };
-        gfx::text(
-            probe.dc,
-            text,
-            &mut r,
-            DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX,
-        );
-        drop(probe);
-        let (tw, th) = (r.right - r.left, r.bottom - r.top);
         let body = (tw + 2 * pad_x, th + 2 * pad_y);
         let (w, h, body_x, body_y) = match anchor.edge {
             Edge::Bottom => (body.0, body.1 + tail, 0, 0),
@@ -150,7 +170,7 @@ impl Bubble {
             Edge::Right => (body.0 + tail, body.1, 0, 0),
         };
 
-        let (x, y, tail_at) = origin(anchor, (w, h), scale, popup::screen_size());
+        let (x, y, tail_at) = origin(anchor, (w, h), scale, gfx::screen_size());
 
         let mut dib = Dib::new(w, h)?;
         let mask = shape(
@@ -235,7 +255,11 @@ impl Bubble {
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
             );
         }
-        Some(((w, h), tail_at))
+        Some(Drawn {
+            size: (w, h),
+            tail_at,
+            text_size: (tw, th),
+        })
     }
 
     pub fn hide(&mut self) {

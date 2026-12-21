@@ -35,6 +35,7 @@ When Claude waits for you, Clawdy reminds you at **5, 10, 20 and 35 minutes**: a
 - **You are away** (no mouse or keyboard for 5 min): no reminders. When you come back, one bubble tells you how long it has been waiting and how many chats wait.
 - **You opened the list:** reminders pause for 15 min.
 - **Do Not Disturb** or a presentation: no bubbles.
+- **A full-screen app covers Clawdy** (a video, a game): a reminder waits and plays once when you can see Clawdy again.
 - **Locked screen:** everything pauses.
 
 No sounds, ever.
@@ -100,7 +101,7 @@ On a side taskbar, when Claude needs your approval, the second Clawdy comes out 
 
 **Languages:** English and Ukrainian, picked from your system language (anything else: English).
 
-**Light:** native code, no browser engine, nothing else to install (no runtimes, no Python). The app and its hook helper together are about 1 MB; it uses about 20 MB of RAM and next to no CPU, and redraws only when a frame changes.
+**Light:** native code, no browser engine, nothing else to install (no runtimes, no Python). The app and its hook helper together are about 1.2 MB; it uses about 20 MB of RAM and next to no CPU, and redraws only when a frame changes.
 
 ---
 
@@ -117,7 +118,7 @@ On a side taskbar, when Claude needs your approval, the second Clawdy comes out 
 
 A moved Claude folder (`CLAUDE_CONFIG_DIR`) gets the hooks too, when the app can see the variable (on a Mac: set it with `launchctl setenv` too, apps started from the Dock do not get your shell's variables).
 
-**Privacy:** Clawdy never reads your prompts, files or answers. For Claude Desktop chats it reads only the title line of Claude's own notifications, locally. When you stop Claude mid-answer no hook runs, so while a session is working Clawdy looks at the last lines of its transcript file for Claude Code's "interrupted" marker; it keeps nothing of it. The hook passes only the event name, the session id, the folder, the transcript file's path, Claude's process id and the terminal tab id to Clawdy on your own machine, through a channel only your Windows account can use (see [PROTOCOL.md](docs/PROTOCOL.md)). None of it leaves your computer. The only thing Clawdy sends out is a question to GitHub, "what is the latest version?", when it starts and once a day, plus the download of a new version.
+**Privacy:** Clawdy never reads your prompts, files or answers. For Claude Desktop chats it reads only the title line of Claude's own notifications, locally. When you stop Claude mid-answer no hook runs, so while a session is working or asks for a permission Clawdy looks at the last lines of its transcript file for Claude Code's "interrupted" marker; it keeps nothing of it. The hook passes only the event name and time, the kind of notification, the session id, the folder, the transcript file's path, Claude's process id, where Claude runs (a terminal, VS Code or Claude Desktop), the id Claude Code gives a subagent and the terminal tab id to Clawdy on your own machine, through a channel only your Windows account can use (see [PROTOCOL.md](docs/PROTOCOL.md)). None of it leaves your computer. The only thing Clawdy sends out is a question to GitHub, "what is the latest version?", when it starts and once a day, plus the download of a new version.
 
 **What the installer changes:** it adds Clawdy's hooks to `~/.claude/settings.json`. Your own hooks and settings stay as they are, a backup is saved as `settings.json.clawdy-bak`, and uninstalling removes only Clawdy's entries. If you install Claude Code later, Clawdy adds its hooks the first time Claude starts.
 
@@ -144,7 +145,7 @@ Coming soon.
 
 ## Questions
 
-**I don't see the pet.** Is it running? Start **Clawdy** from the Start menu (after **Quit** it stays off until you start it again or sign in with "Start with the system" on). Clawdy lives on the main monitor, in the free room of the taskbar: when the side you picked is full of icons it moves to the other side, and it hides only when there is no room on either.
+**I don't see the pet.** Is it running? Start **Clawdy** from the Start menu (after **Quit** it stays off until you start it again or sign in with "Start with the system" on). Right after a start from the Start menu the pet can stay out of sight until your next click anywhere: Windows lets nothing onto the taskbar while the Start menu holds it. Clawdy lives on the main monitor, in the free room of the taskbar: when the side you picked is full of icons it moves to the other side, and it hides only when there is no room on either.
 
 **Clawdy shows nothing while Claude works.** The hooks may be missing, for example if `~/.claude/settings.json` was replaced. Run `clawdy.exe --install-hooks` from the install folder (or reinstall), then start a new Claude session.
 
@@ -175,8 +176,10 @@ Windows builds are going to be signed through the SignPath Foundation program fo
 ```
 docs/            protocol, per-platform guides, media for this README
 shared/          what both apps use: i18n strings, sprite atlases, icon
+core/            Rust crate with the logic both apps share: sessions, behaviour, animation, hooks
 windows/         Rust workspace: clawdy (app) + clawdy-hook (hook helper), installer
 macos/           Rust workspace: Clawdy.app (menu bar, Dock) + clawdy-hook
+site/            the website
 tools/           GIF previews and README media from the sprite atlases
 ```
 

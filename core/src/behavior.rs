@@ -9,12 +9,12 @@ const MIN: u64 = 60_000;
 const WAIT_REMINDERS: [u64; 4] = [5, 10, 20, 35];
 /// "Needs permission" also reminds immediately.
 const ATTN_REMINDERS: [u64; 5] = [0, 5, 10, 20, 35];
-pub const LADDER_IDLE_MS: u64 = 35 * MIN;
-pub const LADDER_SLEEP_MS: u64 = 50 * MIN;
-pub const WALK_FROM_MS: u64 = 5 * MIN;
-pub const IDLE_TO_SLEEP_MS: u64 = 10 * MIN;
+const LADDER_IDLE_MS: u64 = 35 * MIN;
+const LADDER_SLEEP_MS: u64 = 50 * MIN;
+const WALK_FROM_MS: u64 = 5 * MIN;
+const IDLE_TO_SLEEP_MS: u64 = 10 * MIN;
 pub const AWAY_MS: u64 = 5 * MIN;
-pub const RETURN_IDLE_MS: u64 = 15 * MIN;
+const RETURN_IDLE_MS: u64 = 15 * MIN;
 pub const SNOOZE_MS: u64 = 15 * MIN;
 pub const BUBBLE_MS: u64 = 8_000;
 
@@ -92,7 +92,14 @@ fn due(elapsed: u64, attention: bool) -> usize {
 
 impl Brain {
     fn track(&mut self, newest: u64, attention: bool, elapsed: u64) {
-        if self.ladder_since != Some(newest) {
+        if self.ladder_since.is_some_and(|since| newest < since) {
+            // The newest wait is gone (answered, interrupted, its session ended) and an older
+            // one is the newest now: the ladder goes on from that one's time. Its steps already
+            // past are not played again, or a reminder would come right after the user's Esc.
+            self.ladder_since = Some(newest);
+            self.ladder_attention = attention;
+            self.fired = due(elapsed, attention);
+        } else if self.ladder_since != Some(newest) {
             // A new reply restarts the ladder.
             self.ladder_since = Some(newest);
             self.ladder_attention = attention;
@@ -114,6 +121,10 @@ impl Brain {
             self.away = away_now;
         }
         let snoozed = w.now < w.snooze_until;
+        if w.wait.is_none() {
+            // nobody waits: the next wait starts a ladder of its own, whatever its time
+            self.ladder_since = None;
+        }
 
         if w.working > 0 {
             let mut remind = None;
@@ -247,6 +258,39 @@ mod tests {
         assert_eq!(bases[6], Base::Waiting(Phase::Walk));
         assert_eq!(bases[36], Base::Waiting(Phase::Idle));
         assert_eq!(bases[50], Base::Waiting(Phase::Sleep));
+    }
+
+    #[test]
+    fn an_older_wait_left_alone_does_not_replay_its_reminders() {
+        let mut b = Brain::default();
+        let mut at = vec![];
+        for m in 0..=21 {
+            // one session waits from minute 0; another from minute 11 until its turn is
+            // interrupted at minute 13
+            let newest = if (11..13).contains(&m) { 11 } else { 0 };
+            if b.decide(&world(m * MIN, wait(newest * MIN, false)))
+                .1
+                .is_some()
+            {
+                at.push(m);
+            }
+        }
+        // 5 and 10 for the first one; none at 13, when it is the only one left; then its 20
+        assert_eq!(at, vec![5, 10, 20]);
+    }
+
+    #[test]
+    fn a_wait_after_a_time_with_none_has_a_ladder_of_its_own() {
+        let mut b = Brain::default();
+        // a session waits from minute 10 and is answered at 12
+        assert_eq!(b.decide(&world(11 * MIN, wait(10 * MIN, false))).1, None);
+        assert_eq!(b.decide(&world(12 * MIN, None)).1, None);
+        // a wait that began before that one (a chat's notification read late, a clock set
+        // back) is not "the older one left": its reminder plays
+        assert_eq!(
+            b.decide(&world(13 * MIN, wait(7 * MIN, false))).1,
+            Some(Reminder::Wave)
+        );
     }
 
     /// Runs minute by minute with the pet not seen in `unseen` (minutes, inclusive).

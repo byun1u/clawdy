@@ -7,7 +7,6 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateSolidBrush, DT_CENTER,
     DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DeleteDC,
@@ -29,9 +28,6 @@ pub const CLASS: &str = "ClawdyPopup";
 const TIMER_REFRESH: usize = 1;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_APP_REFOCUS: u32 = WM_APP + 50;
-const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
-const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
-const DWMWCP_ROUND: u32 = 2;
 
 #[derive(Clone, Debug)]
 pub struct Row {
@@ -70,11 +66,6 @@ thread_local! {
     static CLOSED_AT: RefCell<Option<Instant>> = const { RefCell::new(None) };
 }
 
-/// Screen size of the main monitor (the pet lives on its taskbar; its corner is 0,0).
-pub fn screen_size() -> (i32, i32) {
-    unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
-}
-
 /// Top-left corner of a `w`×`h` window opened from `anchor`, `gap` away from the taskbar and
 /// kept `gap` inside the screen.
 pub fn place(
@@ -111,7 +102,7 @@ pub fn set_rows(rows: Vec<Row>) {
     let resize = POPUP.with(|p| {
         let mut g = p.try_borrow_mut().ok()?;
         let s = g.as_mut()?;
-        let grew = rows.len().max(1) != s.rows.len().max(1);
+        let resized = rows.len().max(1) != s.rows.len().max(1);
         s.rows = rows;
         if s.hover.is_some_and(|i| i >= s.rows.len()) {
             s.hover = None;
@@ -123,7 +114,7 @@ pub fn set_rows(rows: Vec<Row>) {
             s.hwnd,
             s.anchor,
             gap,
-            grew.then_some(header + row_h * (s.rows.len().max(1) as i32) + pad),
+            resized.then_some(header + row_h * (s.rows.len().max(1) as i32) + pad),
         ))
     });
     let Some((hwnd, anchor, gap, new_h)) = resize else {
@@ -134,7 +125,7 @@ pub fn set_rows(rows: Vec<Row>) {
             let mut r: RECT = std::mem::zeroed();
             GetWindowRect(hwnd, &mut r);
             let w = r.right - r.left;
-            let (x, y) = place(anchor, w, h, gap, screen_size());
+            let (x, y) = place(anchor, w, h, gap, gfx::screen_size());
             SetWindowPos(hwnd, null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
         }
         InvalidateRect(hwnd, null(), 0);
@@ -151,7 +142,9 @@ pub fn contains(hwnd: HWND) -> bool {
 }
 
 pub fn close() {
-    let hwnd = POPUP.with(|p| p.borrow().as_ref().map(|s| s.hwnd));
+    // `try_borrow`, as `menu::close`: a close that comes while the list is being changed (the
+    // screen locks in that moment) is left for the next one, not a panic
+    let hwnd = POPUP.with(|p| p.try_borrow().ok().and_then(|s| s.as_ref().map(|s| s.hwnd)));
     if let Some(h) = hwnd {
         unsafe { DestroyWindow(h) };
     }
@@ -164,7 +157,7 @@ pub fn open(rows: Vec<Row>, anchor: Anchor, scale: f32, i18n: Rc<I18n>) {
     let px = |v: f32| (v * scale).round() as i32;
     let (w, header, row_h, pad) = (px(300.0), px(34.0), px(42.0), px(6.0));
     let h = header + row_h * (rows.len().max(1) as i32) + pad;
-    let (x, y) = place(anchor, w, h, px(8.0), screen_size());
+    let (x, y) = place(anchor, w, h, px(8.0), gfx::screen_size());
 
     let class = wide(CLASS);
     let title = wide("Clawdy");
@@ -193,21 +186,7 @@ pub fn open(rows: Vec<Row>, anchor: Anchor, scale: f32, i18n: Rc<I18n>) {
     }
     eprintln!("popup: opened at {x},{y} {w}x{h}");
     let theme = gfx::theme();
-    let dark: u32 = (theme.bg < 0x808080) as u32;
-    unsafe {
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE as _,
-            (&dark as *const u32).cast(),
-            4,
-        );
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_WINDOW_CORNER_PREFERENCE as _,
-            (&DWMWCP_ROUND as *const u32).cast(),
-            4,
-        );
-    }
+    gfx::dress(hwnd, &theme);
     let fonts = [
         gfx::font(px(12.0), 600),
         gfx::font(px(13.0), 600),
@@ -233,12 +212,6 @@ pub fn open(rows: Vec<Row>, anchor: Anchor, scale: f32, i18n: Rc<I18n>) {
         eprintln!("popup: SetForegroundWindow -> {fg}");
         SetTimer(hwnd, TIMER_REFRESH, 30_000, None);
     }
-}
-
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
 }
 
 fn layout(scale: f32) -> (i32, i32, i32) {
@@ -429,7 +402,7 @@ fn paint(hwnd: HWND, s: &State) {
             );
         }
 
-        let now = now_ms();
+        let now = crate::now_ms();
         let null_pen = GetStockObject(NULL_PEN);
         for (i, row) in s.rows.iter().enumerate() {
             let top = header + i as i32 * row_h;

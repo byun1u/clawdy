@@ -28,8 +28,8 @@ forwards one event line to the running Clawdy app.
 |---|---|---|
 | `SessionStart` | — | session appears (state `idle`) |
 | `UserPromptSubmit` | — | → `working` |
-| `PreToolUse`, `PostToolUse`, `PostToolUseFailure` | `*` | still `working` (heartbeat) |
-| `SubagentStart`, `SubagentStop`, `PreCompact` | — | still `working` |
+| `PreToolUse`, `PostToolUse`, `PostToolUseFailure` | `*` | still `working` (heartbeat); a session that is `waiting` stays so, and one in `attention` goes on working only on an event of the one who asked (§4) |
+| `SubagentStart`, `SubagentStop`, `PreCompact` | — | still `working`, with the same two exceptions |
 | `PostCompact` | — | the compaction is over: a session that was `working` before it goes on working; one that was not in a turn (`/compact` at the prompt) is `idle` again |
 | `PermissionRequest` | `*` | → `attention` (Claude needs an approval) |
 | `Notification` | — | `notification_type` = `permission_prompt` / `elicitation_dialog` → `attention`; other types ignored |
@@ -47,8 +47,11 @@ transcript (§2 `transcript`) every 2 s: only when the file changed, it reads th
 newest user entry that is not a tool result is that marker, the session → `idle` (no reminders: the
 user stopped it). One marker stops one turn: the app remembers which marker it acted on for each
 session, so the same one read again (the next prompt or a `/compact` made the session `working` before
-Claude Code wrote anything new) does not stop the new turn. Only the marker's id is kept, nothing
-else of the transcript, and nothing is logged.
+Claude Code wrote anything new) does not stop the new turn. A marker written more than 10 s before
+the session began to work (or to ask) is an older turn's and stops nothing: a session resumed, or
+the app started anew, finds such a marker as the newest entry until Claude Code writes the new
+prompt (the marker's `timestamp` against the event's `ts`; a marker without one counts as new).
+Only the marker's id is kept, nothing else of the transcript, and nothing is logged.
 
 ### settings.json entry (written by the installer / first run)
 
@@ -68,10 +71,16 @@ Rules for editing `settings.json` (both platforms):
 - Our entries are recognised **only** by the command containing `clawdy-hook`. Re-running the
   installer replaces our entries (no duplicates); uninstall removes only them.
 - Write a backup `settings.json.clawdy-bak` before the first change.
-- If `~/.claude` does not exist yet, do nothing. The app retries each time it sees Claude start:
-  if `settings.json` has no `clawdy-hook` entry, it adds ours (installed copies only, not dev builds).
+- If `~/.claude` does not exist yet, do nothing. The app looks again at its start, when Claude
+  starts and every 10 min, one pass at a time (installed copies only, not dev builds).
 - If the file is not valid JSON, or valid JSON of another shape (root not an object, `hooks` not an
   object of arrays), do not touch it (the app logs it with `--log`; the installer goes on silently).
+  A byte order mark before the JSON (Notepad, Windows PowerShell 5) is not an error: the file is
+  read without it and written back without it.
+- The new file is written beside the old one under a name of the writing process's own
+  (`settings.json.clawdy-tmp-<pid>`), all of it on the disk before it is renamed into place; if
+  that fails, the temporary file is removed and the next pass tries again. On macOS the new file
+  gets the old one's access rights first: a file only its owner may read stays so.
 - A symlinked `settings.json` (dotfiles sync) keeps its link: the file it points to is written.
 
 ## 2. Helper → app message
@@ -87,7 +96,8 @@ One UTF-8 JSON object per line, terminated by `\n`. Unknown fields must be ignor
   "notification_type": null,
   "host": "cli",
   "claude_pid": 12345,
-  "term": { "wt_session": "…", "term_program": null, "term_session_id": null, "iterm_session_id": null, "tmux_pane": null, "tty": null },
+  "agent": null,
+  "term": { "wt_session": "…", "tmux_pane": null, "tmux": null, "wezterm_pane": null, "kitty_window_id": null, "kitty_listen_on": null, "tty": null },
   "transcript": "C:\\Users\\me\\.claude\\projects\\D--Work-Projects-foo\\6f1c….jsonl",
   "ts": 1765843200000
 }
@@ -96,14 +106,15 @@ One UTF-8 JSON object per line, terminated by `\n`. Unknown fields must be ignor
 | Field | Source |
 |---|---|
 | `event`, `session_id`, `cwd`, `notification_type` | copied from the hook stdin JSON (`hook_event_name` → `event`) |
-| `host` | from the ancestor processes of the helper: Claude Desktop → `desktop-code`; VS Code → `vscode`; otherwise `cli` |
+| `host` | from the ancestor processes of the helper: Claude Desktop → `desktop-code`; VS Code → `vscode`; otherwise `cli`. The list names a host it does not know as a terminal |
 | `claude_pid` | the nearest ancestor Claude Code process (`core::procs`: the native installer's binary, npm's `bin/claude.exe` or its platform package's `claude`, Windows `claude.exe`, an old npm release under Node by its command line): used to drop the session when the process dies and to find its terminal window |
-| `term` | env vars that identify the terminal tab: Windows `WT_SESSION`; macOS `TERM_PROGRAM`, `TERM_SESSION_ID`, `ITERM_SESSION_ID`, `WEZTERM_PANE`, `KITTY_WINDOW_ID`, `KITTY_LISTEN_ON`; any `TMUX_PANE` and `TMUX` (the server's socket). macOS also `tty`: the controlling terminal of `claude_pid` (`/dev/ttys003`), which Terminal.app and iTerm2 can find a tab by. The app keeps the latest per session to bring that pane forward (tmux `select-pane`, `wezterm cli activate-pane`, `kitten @ focus-window`) |
-| `transcript` | `transcript_path` from the hook stdin JSON: to notice an interrupted turn (§1). The app reads only an absolute path of the form `…/projects/<project>/<session>.jsonl` with no `..` in it (Claude's folder is `~/.claude` or wherever `CLAUDE_CONFIG_DIR` points), so another process that writes to the pipe cannot make it read other kinds of files |
-| `ts` | Unix time, milliseconds |
+| `agent` | `agent_id` from the hook stdin JSON: Claude Code sets it when the hook runs inside a subagent (an id it makes up, like `agent-abc123`); absent or null for the main agent. Only to tell who asks for a permission from who merely works on (§4). A value of 128 characters or more is dropped |
+| `term` | env vars that identify the terminal tab: Windows `WT_SESSION`; macOS `WEZTERM_PANE`, `KITTY_WINDOW_ID`, `KITTY_LISTEN_ON` (its helper also sends `TERM_PROGRAM`, `TERM_SESSION_ID` and `ITERM_SESSION_ID`, which the app does not read yet); any `TMUX_PANE` and `TMUX` (the server's socket). A value of 512 characters or more is dropped. macOS also `tty`: the controlling terminal of `claude_pid` (`/dev/ttys003`), which Terminal.app and iTerm2 can find a tab by. The app keeps the latest per session to bring that pane forward (tmux `select-pane`, `wezterm cli activate-pane`, `kitten @ focus-window`) |
+| `transcript` | `transcript_path` from the hook stdin JSON: to notice an interrupted turn (§1). The app reads only an absolute path of the form `…/projects/<project>/<session>.jsonl` with no `..` in it (Claude's folder is `~/.claude` or wherever `CLAUDE_CONFIG_DIR` points), so another process that writes to the pipe cannot make it read other kinds of files; and only a path on this computer, not a network one (`\\server\share\…`, `\\wsl$\…`): a server that does not answer would hold the app. A session with such a path is followed without the interruption check |
+| `ts` | Unix time, milliseconds: when the helper started (read before anything else, so two hooks of one session a few ms apart keep their order). The app ignores an event older than the session's last one, and takes a time more than 5 s ahead of its own clock as that limit |
 
 Never forward prompt text, tool input or tool output. Privacy: only the fields above (tool names
-are not sent: the app does not need them). The transcript's text never leaves the app's memory.
+and a subagent's kind are not sent: the app does not need them). The transcript's text never leaves the app's memory.
 
 ## 3. Transport
 
@@ -122,9 +133,9 @@ Only the user's own processes may use the endpoint:
 
 Helper rules — **the helper must never slow Claude Code down or change its behaviour**:
 - It gives up quickly: on Windows four tries to open the pipe (a 4 ms wait when it is busy, a 2 ms
-  pause when it is not there yet); on macOS a 200 ms limit on the write and 500 ms for the whole
-  run. If the app is not running or the write fails, exit silently.
-- **Always exit 0. Never write to stdout or stderr** (Claude Code feeds some hook stdout into the conversation).
+  pause when it is not there yet); on macOS a 200 ms limit on the write. On both, 500 ms for
+  the whole run, whatever blocks. If the app is not running or the write fails, exit silently.
+- **Always exit 0**, also after a panic. **Never write to stdout or stderr** (Claude Code feeds some hook stdout into the conversation).
 - No network, no files, no config reads. Target run time < 20 ms.
 
 ## 4. Session model in the app
@@ -137,7 +148,18 @@ idle ──UserPromptSubmit──▶ working ──Stop──▶ waiting ──U
 ```
 
 - `waiting_since` = `ts` of the `Stop` (or of the first `attention` event). Shown as "waiting 5 min".
+- **Who asked.** A session holds the main agent and its subagents, and they work side by side:
+  while one waits for the user's answer to a permission request, the others go on sending tool
+  events. So `attention` remembers who asked (`agent` of the `PermissionRequest`, or of the
+  `Notification` that began it), and only an event of that same one (the tool it was allowed
+  to run, its next tool, its `SubagentStop`) makes the session `working` again; the others'
+  events change nothing. `UserPromptSubmit`, `Stop`, `StopFailure`, an interruption and
+  `SessionEnd` end it as always. A helper that sends no `agent` (0.1.6) makes everyone the main
+  agent: as before this rule. Not told apart: two tools the main agent runs at once (Claude
+  Code gives a `PermissionRequest` no id of its tool call).
 - A session is dropped on `SessionEnd`, or when `claude_pid` no longer exists (checked every 3 s).
+  On Windows a process number is soon given to another program, so there the process must also
+  still be one the helper can name: `claude.exe` or `node.exe`.
 - The app keeps sessions in memory only.
 
 ## 5. Mascot behaviour (approved 2026-12-16)
@@ -156,8 +178,10 @@ the laptop clips and the permission scene are mirrored as a whole.
 | 4 | **idle** | Claude running, nothing working or waiting, activity in the last 10 min | `idle` |
 | 5 | **sleeping** | Claude not running; **or** no activity for 10 min (stays asleep until something starts; the user coming back does not wake it); **or** the ladder reached sleep | `lie_down` → `sleep` |
 
-"Activity" = any hook event, or Claude being started. While another session works, a
-needs-permission reminder still shows its bubble (no scene).
+"Activity" = any hook event, or Claude being started. "Claude running" = a Claude Code or Claude
+Desktop process exists, or a followed session's process is alive (on Windows that is how Claude
+Code from an old npm release, which runs under `node.exe`, is seen between its turns). While
+another session works, a needs-permission reminder still shows its bubble (no scene).
 
 ### 5.2 One-shot events (played once, then back to the base state)
 
@@ -167,7 +191,10 @@ needs-permission reminder still shows its bubble (no scene).
 
 ### 5.3 Reminder ladder (waiting and needs permission)
 
-Clock = time since the **newest** reply (a new reply restarts the ladder).
+Clock = time since the **newest** reply (a new reply restarts the ladder). When the newest wait
+goes away (answered, interrupted, its session ended) and an older one is left, the clock is that
+one's: its steps already past are not played again, so no reminder comes right after the user's
+Esc.
 
 | Time | waiting | needs permission |
 |---|---|---|
@@ -183,10 +210,13 @@ Modifiers:
   running. On return, if something waits: wake up if asleep, wave, bubble
   "Waiting for you 25 min · 2 chats" (longest wait, count), then idle for 15 min, then sleep.
   If nothing waits, a sleeping pet keeps sleeping.
-- **not seen**: a full-screen app covers the bar the pet lives on (Windows: the taskbar; macOS:
-  §1.1 of docs/macos.md) → a reminder that is due waits, and the newest one due plays once when the
-  pet is seen again (a return that happened meanwhile is greeted then too); the ladder clock keeps
-  running, and the base state follows the sessions as always.
+- **not seen**: a full-screen app covers the bar the pet lives on (Windows: the taskbar, which is
+  on the main monitor: Windows reports a full-screen app and the window in front covers that
+  whole monitor, so one on another monitor does not count; macOS: §1.1 of docs/macos.md) → a
+  reminder that is due waits, and the newest one due plays once when the pet is seen again (a
+  return that happened meanwhile is greeted then too); a bubble that is showing is hidden and
+  comes back for the rest of its 8 s; the ladder clock keeps running, and the base state follows
+  the sessions as always.
 - **Do Not Disturb** (Windows notifications off / quiet hours / presentation; macOS: a Focus, where
   the app can tell, docs/macos.md §1.2): no bubbles.
 - **locked screen**: everything paused, the list and the menu closed; re-evaluated on unlock. The
@@ -277,13 +307,16 @@ accessibility tree unless a screen reader is on). Sources:
   "Permission requests"; the user must keep them on in Claude → Settings → Notifications). Windows
   stores shown toasts in `%LOCALAPPDATA%\Microsoft\Windows\Notifications\wpndatabase.db` (SQLite,
   WAL). Clawdy opens it **read-only** through the system `winsqlite3.dll` every 3 s and reads only rows
-  of the handler `Claude_<publisher>!Claude`, newer than the last seen `ArrivalTime` (FILETIME).
+  of the handler `Claude_<publisher>!Claude` (or `com.squirrel.AnthropicClaude.…`, a per-user
+  install), newer than the last seen `ArrivalTime` (FILETIME).
   - Each new toast → a session `host = "desktop-chat"`, `session_id = "desktop-chat:<title>"`, state
     `waiting`, `since` = arrival time. Title = first `<text>` of the toast unless it is just "Claude",
     else the second `<text>` (shortened).
   - When the Claude Desktop window comes to the foreground, all `desktop-chat` sessions are cleared
     (the user has seen them). There is no `working` state for chats (toasts only arrive at the end).
-  - Undocumented store: if the schema changes, the feature switches itself off silently.
+  - Undocumented store: if the schema changes, the feature stays off silently. A store that is
+    busy or not there yet (at sign-in) is asked again every 30 s; without `winsqlite3.dll` the
+    feature is off for good. Titles stay in memory: never written to disk or logs.
   - `UserNotificationListener` was rejected: it needs package identity (MSIX / sparse package).
 - **macOS (implemented 2026-12-18, needs the Accessibility permission):** Claude Desktop's web
   content joins the accessibility tree when Clawdy sets `AXManualAccessibility` on its app element
@@ -306,19 +339,21 @@ accessibility tree unless a screen reader is on). Sources:
   - Titles stay in memory: never written to disk or logs.
 - Possible fallback (not implemented): Claude Desktop process activity → aggregate `working`.
 
-Opening: `claude://claude.ai/chat/{conversation-id}` when the id is known, otherwise just
-activate the Claude Desktop window.
+Opening: the Claude Desktop window is brought forward. (`claude://claude.ai/chat/{conversation-id}`
+would open the chat itself; not built, since neither source gives the conversation's id.)
 
 ## 7. Updates
 The apps update themselves from the project's GitHub Releases (`releases/latest`: no drafts, no
 pre-releases). Only installed copies update; a development build never does.
 
-- **When:** right after the app starts, then every 24 h while it runs (15 min after a check that
-  failed). A newer release found this way is downloaded and installed at once, without asking.
+- **When:** right after the app starts, then every 24 h while it runs (15 min after a check, or
+  a download it started, that failed). A newer release found this way is downloaded and
+  installed at once, without asking.
 - **Menu:** "Check for updates" checks now. If a newer release exists the item becomes
   "Update to X.Y.Z" (installs on click); a bubble says the result: "Clawdy X.Y.Z is available",
-  "Clawdy is up to date" or "Could not check for updates". While a check runs the item reads
-  "Checking for updates…" and is disabled.
+  "Clawdy is up to date" or "Could not check for updates" (also when the download or the
+  install failed). While a check or a download runs the item reads "Checking for updates…" and
+  is disabled.
 - **Version:** the release tag `vX.Y.Z` is the app's version (CI refuses a tag that differs from
   the version in the source). Newer = higher X.Y.Z.
 - **Download:** the release asset named like the platform's installer (Windows:

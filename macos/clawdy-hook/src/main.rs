@@ -24,16 +24,21 @@ const SEND_TIMEOUT: Duration = Duration::from_millis(200);
 const DEADLINE: Duration = Duration::from_millis(500);
 
 fn main() {
+    // When the hook ran: read first, before the steps that take a varying time (the process
+    // table). Two hooks of one session started a few ms apart keep their order in the app.
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
     // Any failure, even a panic: exit silently with 0 (the hook runs before `panic = "abort"`).
     std::panic::set_hook(Box::new(|_| std::process::exit(0)));
     std::thread::spawn(|| {
         std::thread::sleep(DEADLINE);
         std::process::exit(0);
     });
-    let _ = run();
+    let _ = run(ts);
 }
 
-fn run() -> Option<()> {
+fn run(ts: u64) -> Option<()> {
     let mut input = String::new();
     std::io::stdin()
         .take(MAX_STDIN)
@@ -53,6 +58,8 @@ fn run() -> Option<()> {
         "transcript": hook.get("transcript_path"),
         "host": host,
         "claude_pid": claude_pid,
+        // set by Claude Code when the hook runs inside a subagent (PROTOCOL §2)
+        "agent": hook.get("agent_id"),
         "term": {
             "term_program": env("TERM_PROGRAM"),
             "term_session_id": env("TERM_SESSION_ID"),
@@ -64,7 +71,7 @@ fn run() -> Option<()> {
             "kitty_listen_on": env("KITTY_LISTEN_ON"),
             "tty": claude_pid.and_then(tty),
         },
-        "ts": SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_millis() as u64,
+        "ts": ts,
     });
     let mut line = serde_json::to_vec(&message).ok()?;
     line.push(b'\n');
