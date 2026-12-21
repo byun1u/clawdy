@@ -325,7 +325,8 @@ mod tests {
 
     #[test]
     fn centered_without_widgets_matches_real_taskbar() {
-        // Measured on a 2560 px taskbar (2026-12-16): Start 774..819, last app ends at 1787, tray starts at 2302.
+        // Measured on a 2560 px taskbar (2026-12-16): Start 774..819, last app ends at 1787, tray
+        // starts at 2302.
         let buttons = [span(774, 819), span(819, 863), span(1743, 1787)];
         let l = compute(
             1,
@@ -420,7 +421,8 @@ mod tests {
 
     #[test]
     fn vertical_taskbar_zones_run_along_y() {
-        // Measured on a left taskbar (2026-12-16): icons centered from y 314 to 1126, tray from 1236.
+        // Measured on a left taskbar (2026-12-16): icons centered from y 314 to 1126, tray from
+        // 1236.
         let bar = Rect {
             left: 0,
             top: 0,

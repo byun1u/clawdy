@@ -17,9 +17,15 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::gfx::{self, Dib, rgb};
+use crate::popup;
 use crate::taskbar::{Anchor, Edge, wide};
 
 pub const CLASS: &str = "ClawdyBubble";
+/// Sizes at 100 % scale: the tail's length, the body's corner radius, and the room kept between
+/// the bubble and the screen's edge.
+const TAIL: f32 = 6.0;
+const RADIUS: f32 = 7.0;
+const MARGIN: f32 = 4.0;
 
 pub struct Bubble {
     hwnd: HWND,
@@ -31,6 +37,8 @@ struct Shown {
     text: String,
     anchor: Anchor,
     size: (i32, i32),
+    /// Where the tail is along the body's side (see `origin`).
+    tail_at: i32,
 }
 
 impl Drop for Bubble {
@@ -70,9 +78,12 @@ impl Bubble {
             .as_mut()
             .filter(|s| s.text == text && s.anchor.edge == anchor.edge)
         {
-            if s.anchor != anchor {
+            if s.anchor == anchor {
+                return;
+            }
+            let (x, y, tail_at) = origin(anchor, s.size, scale, popup::screen_size());
+            if tail_at == s.tail_at {
                 // same bubble, the pet moved: just move the window
-                let (x, y) = origin(anchor, s.size);
                 unsafe {
                     SetWindowPos(
                         self.hwnd,
@@ -85,24 +96,33 @@ impl Bubble {
                     );
                 }
                 s.anchor = anchor;
+                return;
             }
-            return;
+            // held at the screen's edge, the tail moves along the body: draw it again
         }
         let font = gfx::font((13.0 * scale).round() as i32, 600);
-        let size = self.render(text, anchor, scale, font);
+        let drawn = self.render(text, anchor, scale, font);
         unsafe { DeleteObject(font as HGDIOBJ) };
         // remembered even when drawing failed, so it is not retried every tick
+        let (size, tail_at) = drawn.unwrap_or(((0, 0), 0));
         self.shown = Some(Shown {
             text: text.to_owned(),
             anchor,
-            size: size.unwrap_or((0, 0)),
+            size,
+            tail_at,
         });
     }
 
-    /// Draws the bubble and shows it; returns its size.
-    fn render(&self, text: &str, anchor: Anchor, scale: f32, font: HFONT) -> Option<(i32, i32)> {
+    /// Draws the bubble and shows it; returns its size and where its tail is (see `origin`).
+    fn render(
+        &self,
+        text: &str,
+        anchor: Anchor,
+        scale: f32,
+        font: HFONT,
+    ) -> Option<((i32, i32), i32)> {
         let px = |v: f32| (v * scale).round() as i32;
-        let (pad_x, pad_y, tail, radius) = (px(12.0), px(7.0), px(6.0), px(7.0));
+        let (pad_x, pad_y, tail, radius) = (px(12.0), px(7.0), px(TAIL), px(RADIUS));
         let theme = gfx::theme();
 
         // Measure the text.
@@ -130,8 +150,18 @@ impl Bubble {
             Edge::Right => (body.0 + tail, body.1, 0, 0),
         };
 
+        let (x, y, tail_at) = origin(anchor, (w, h), scale, popup::screen_size());
+
         let mut dib = Dib::new(w, h)?;
-        let mask = shape((w, h), (body_x, body_y), body, tail, radius, anchor.edge);
+        let mask = shape(
+            (w, h),
+            (body_x, body_y),
+            body,
+            tail,
+            tail_at,
+            radius,
+            anchor.edge,
+        );
         let (bg, border) = (0xFF00_0000 | theme.bg, 0xFF00_0000 | theme.muted);
         {
             let buf = dib.pixels();
@@ -173,7 +203,6 @@ impl Bubble {
             }
         }
 
-        let (x, y) = origin(anchor, (w, h));
         let dst = POINT { x, y };
         let size = SIZE { cx: w, cy: h };
         let src = POINT { x: 0, y: 0 };
@@ -206,7 +235,7 @@ impl Bubble {
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
             );
         }
-        Some((w, h))
+        Some(((w, h), tail_at))
     }
 
     pub fn hide(&mut self) {
@@ -216,23 +245,59 @@ impl Bubble {
     }
 }
 
-/// Top-left corner of a `w`×`h` bubble whose tail tip is at `anchor`.
-fn origin(anchor: Anchor, (w, h): (i32, i32)) -> (i32, i32) {
+/// Top-left corner of a `w`×`h` bubble whose tail points at `anchor`, and where the tail is
+/// along the body's side (from the bubble's left or top edge). The bubble is centred on the
+/// anchor and kept on the screen (PROTOCOL §5.4): near the screen's edge only the body shifts,
+/// and the tail stays at the pet as far as the straight part of the body's side goes.
+fn origin(
+    anchor: Anchor,
+    (w, h): (i32, i32),
+    scale: f32,
+    (screen_w, screen_h): (i32, i32),
+) -> (i32, i32, i32) {
+    let px = |v: f32| (v * scale).round() as i32;
+    let (margin, inset) = (px(MARGIN), px(RADIUS) + px(TAIL));
+    let fit = |at: i32, size: i32, total: i32| {
+        (at - size / 2).clamp(margin, (total - size - margin).max(margin))
+    };
+    // a side too short for a straight part keeps the tail in its middle
+    let tail_at = |at: i32, size: i32| {
+        if size < 2 * inset {
+            size / 2
+        } else {
+            at.clamp(inset, size - inset)
+        }
+    };
     match anchor.edge {
-        Edge::Bottom => (anchor.x - w / 2, anchor.y - h),
-        Edge::Top => (anchor.x - w / 2, anchor.y),
-        Edge::Left => (anchor.x, anchor.y - h / 2),
-        Edge::Right => (anchor.x - w, anchor.y - h / 2),
+        Edge::Bottom | Edge::Top => {
+            let x = fit(anchor.x, w, screen_w);
+            let y = if anchor.edge == Edge::Bottom {
+                anchor.y - h
+            } else {
+                anchor.y
+            };
+            (x, y, tail_at(anchor.x - x, w))
+        }
+        Edge::Left | Edge::Right => {
+            let x = if anchor.edge == Edge::Left {
+                anchor.x
+            } else {
+                anchor.x - w
+            };
+            let y = fit(anchor.y, h, screen_h);
+            (x, y, tail_at(anchor.y - y, h))
+        }
     }
 }
 
 /// A rounded body (`body` size at `body_at`) inside a `w`×`h` canvas, with a tail of length
-/// `tail` pointing at the taskbar's `edge` from the middle of the body's side.
+/// `tail` pointing at the taskbar's `edge` from `tail_at` along the body's side.
 fn shape(
     (w, h): (i32, i32),
     (bx, by): (i32, i32),
     (bw, bh): (i32, i32),
     tail: i32,
+    tail_at: i32,
     r: i32,
     edge: Edge,
 ) -> Vec<bool> {
@@ -249,14 +314,59 @@ fn shape(
             };
             // distance into the tail from its base, and offset from the tail's centre line
             let (depth, off) = match edge {
-                Edge::Bottom => (y - bh, x - w / 2),
-                Edge::Top => (tail - 1 - y, x - w / 2),
-                Edge::Left => (tail - 1 - x, y - h / 2),
-                Edge::Right => (x - bw, y - h / 2),
+                Edge::Bottom => (y - bh, x - tail_at),
+                Edge::Top => (tail - 1 - y, x - tail_at),
+                Edge::Left => (tail - 1 - x, y - tail_at),
+                Edge::Right => (x - bw, y - tail_at),
             };
             let in_tail = (0..tail).contains(&depth) && off.abs() < tail - depth;
             mask[(y * w + x) as usize] = in_body || in_tail;
         }
     }
     mask
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SCREEN: (i32, i32) = (2560, 1440);
+
+    #[test]
+    fn bubble_stays_on_screen_and_its_tail_at_the_pet() {
+        let at = |x, y, edge| Anchor { x, y, edge };
+        let size = (200, 40);
+        // room on both sides: centred on the anchor, the tail in the middle of the side
+        assert_eq!(
+            origin(at(2000, 1390, Edge::Bottom), size, 1.0, SCREEN),
+            (1900, 1350, 100)
+        );
+        assert_eq!(
+            origin(at(2510, 700, Edge::Right), size, 1.0, SCREEN),
+            (2310, 680, 20)
+        );
+        // the pet at the left end of the taskbar: the body moves in, the tail stays at the pet
+        assert_eq!(
+            origin(at(26, 1390, Edge::Bottom), size, 1.0, SCREEN),
+            (4, 1350, 22)
+        );
+        // nearer the corner than the body's round corner: the tail stops at the straight part
+        assert_eq!(
+            origin(at(10, 1390, Edge::Bottom), size, 1.0, SCREEN),
+            (4, 1350, 13)
+        );
+        assert_eq!(
+            origin(at(2550, 50, Edge::Top), size, 1.0, SCREEN),
+            (2356, 50, 187)
+        );
+        assert_eq!(
+            origin(at(50, 10, Edge::Left), size, 1.0, SCREEN),
+            (50, 4, 13)
+        );
+        // a bubble that was not drawn (no size) never asks for a redraw
+        assert_eq!(
+            origin(at(26, 1390, Edge::Bottom), (0, 0), 1.0, SCREEN),
+            (26, 1390, 0)
+        );
+    }
 }

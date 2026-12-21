@@ -1,5 +1,6 @@
-//! Step 2 test window: the pet from `clawdy-core` playing every state in turn, at the size the
-//! main display's menu bar allows (docs/macos.md §1 size rule). Not part of the finished app.
+//! The test window (`--test-window`): the pet from `clawdy-core` playing every state in turn, at
+//! the size the main display's menu bar allows (docs/macos.md §1 size rule), in a window of its
+//! own. `STATES` and `STATE_MS` also drive `--demo` and `--state` in the app itself (`app.rs`).
 //!
 //! Flags: `--state <name>` keeps one state, `--new-year`, `--light` (light-bar colours),
 //! `--compact`, `--zoom <n>` (bigger, to look at the pixels).
@@ -77,7 +78,7 @@ pub fn run(mtm: MainThreadMarker, args: &[String]) {
     let atlas = Atlas::load_for(flag("--new-year"), compact, light);
     let cell = px_per_cell as f64 / scale * zoom; // points per art cell
 
-    // A zone three pets long, as the walking ear (docs/macos.md §3).
+    // A zone three pets long, as the widened status item (`topbar::WALK_PETS`).
     let zone_w = (atlas.fw * 3) as usize;
     let h = atlas.fh as usize;
     let margin = 12.0;

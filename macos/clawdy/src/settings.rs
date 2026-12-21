@@ -1,7 +1,8 @@
 //! The user's settings in `UserDefaults` (domain `io.github.byun1u.clawdy`): where Clawdy lives
 //! and the Dock's side (docs/macos.md §1). The first run stores the default
-//! (`placement::default_place`: the top bar); after that the user's choice is kept. A `notch`
-//! saved by an earlier build is read as no choice: the default again. Values are plain strings, so they can be set from a terminal:
+//! (`placement::DEFAULT_PLACE`: the top bar); after that the user's choice is kept. A `notch`
+//! saved by an earlier build is read as no choice: the default again. Values are plain
+//! strings, so they can be set from a terminal:
 //! `defaults write io.github.byun1u.clawdy place dock` (the app picks it up within 5 s).
 
 use objc2_foundation::{NSString, NSUserDefaults};
@@ -56,7 +57,7 @@ pub fn load() -> Choice {
     let place = match get(PLACE).as_deref().and_then(parse_place) {
         Some(p) => p,
         None => {
-            let p = placement::default_place();
+            let p = placement::DEFAULT_PLACE;
             set(PLACE, place_name(p));
             p
         }
@@ -137,14 +138,13 @@ pub fn set_place(p: PlaceKind) {
     set(PLACE, place_name(p));
 }
 
-/// The side for a place (the top bar has none).
-pub fn set_side(p: PlaceKind, s: Side) {
-    let v = match s {
-        Side::Left => "left",
-        Side::Right => "right",
-    };
-    match p {
-        PlaceKind::Dock => set(DOCK_SIDE, v),
-        PlaceKind::TopBar => {}
-    }
+/// The Dock's side (the top bar has none: the pet is always next to the status icons).
+pub fn set_dock_side(s: Side) {
+    set(
+        DOCK_SIDE,
+        match s {
+            Side::Left => "left",
+            Side::Right => "right",
+        },
+    );
 }

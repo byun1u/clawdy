@@ -18,7 +18,8 @@ use objc2_quartz_core::{CALayer, CATransaction, kCAFilterNearest};
 use clawdy_core::anim::{Atlas, Player};
 use clawdy_core::scenes::Guest;
 
-/// One frame image: clip, frame, mirrored, and the second pet's pose when its contact shadow is drawn
+/// One frame image: clip, frame, mirrored, and the second pet's pose when its contact shadow is
+/// drawn.
 type ImageKey = (&'static str, usize, bool, Option<(&'static str, usize)>);
 /// Frame images kept (the default atlas has fewer; a 112-cell scene frame is 17 KB).
 const CACHE_MAX: usize = 128;
@@ -33,6 +34,13 @@ pub struct PetLayer {
     /// A vertical zone (side Dock) this many points high: positions run down from its top, the
     /// frame's top along y (as on the Windows vertical taskbar).
     vertical: Option<f64>,
+}
+
+/// `CLAWDY_FRAMES=1`: each frame shown is written to stderr with its time (µs), to check the
+/// frame times against the atlas.
+fn frame_log() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("CLAWDY_FRAMES").is_some())
 }
 
 impl PetLayer {
@@ -71,6 +79,12 @@ impl PetLayer {
         }
         let new_image = self.last.is_none_or(|(k, _)| k != key);
         self.last = Some((key, pos));
+        if new_image && frame_log() {
+            let us = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_micros());
+            eprintln!("clawdy frame {us} {} {}", p.clip, p.frame);
+        }
 
         let clip = atlas.clip(p.clip);
         // where the pet's own frame sits inside a wide clip (as `Atlas::draw` mirrors it)
@@ -305,6 +319,12 @@ impl Drop for StepSnow {
 }
 
 impl StepSnow {
+    /// Takes the snow away together with the layer it was made in (a status item's snow has a
+    /// layer of its own).
+    pub fn remove_with_parent(self) {
+        self.parent.removeFromSuperlayer();
+    }
+
     /// Snow over `w` × `h` points of `parent` (bottom-left origin), behind what is added after.
     pub fn new(parent: &CALayer, w: f64, h: f64, cell: f64, scale: f64, light: bool) -> StepSnow {
         let mut s = StepSnow {

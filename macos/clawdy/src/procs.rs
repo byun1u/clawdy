@@ -8,7 +8,8 @@ use std::collections::HashSet;
 use clawdy_core::procs::{is_claude_code, is_claude_code_node};
 use std::time::Duration;
 
-const EVERY: Duration = Duration::from_secs(5);
+/// As on Windows (PROTOCOL §4).
+const EVERY: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {

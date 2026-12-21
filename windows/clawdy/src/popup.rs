@@ -70,8 +70,8 @@ thread_local! {
     static CLOSED_AT: RefCell<Option<Instant>> = const { RefCell::new(None) };
 }
 
-/// Screen size of the main monitor.
-fn screen_size() -> (i32, i32) {
+/// Screen size of the main monitor (the pet lives on its taskbar; its corner is 0,0).
+pub fn screen_size() -> (i32, i32) {
     unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
 }
 

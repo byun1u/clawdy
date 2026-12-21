@@ -39,7 +39,7 @@
 | Блукання | Після **першого** нагадування (5 хв без відповіді) маскот починає ходити туди-сюди в межах своєї вільної зони таскбара. Кожні наступні 5 хв знову маше й показує бульбашку. Зупиняється, щойно сесій, що чекають, не лишилося або користувач відповів |
 | Стек Windows | **Rust + windows-rs** (Win32, Direct2D, DirectComposition, UIA). Окремий крихітний `*-hook.exe` для хуків. Інсталятор на **Inno Setup** |
 | Стек macOS | **Rust + `objc2` (AppKit, Core Animation)**, змінено 2026-12-17 після замірів (див. 4.1). Спільні з Windows: протокол хуків (JSON), спрайт-атлас, рядки i18n і крейт `clawdy-core` з логікою (анімація, сцени, сесії, нагадування, встановлення хуків) |
-| macOS: розміщення | Якщо є notch (`NSScreen.safeAreaInsets.top > 0` / `auxiliaryTopLeftArea`), у налаштуваннях можна вибрати «notch» або «menu bar», за замовчуванням notch. Якщо notch немає, лише menu bar |
+| macOS: розміщення | Якщо є notch (`NSScreen.safeAreaInsets.top > 0` / `auxiliaryTopLeftArea`), у налаштуваннях можна вибрати «notch» або «menu bar», за замовчуванням notch. Якщо notch немає, лише menu bar. **Замінено 2026-12-18:** окремого місця біля notch немає (спробували на M4 і відмовились, рішення користувача), місць два: menu bar (за замовчуванням) і поруч із Dock; див. docs/macos.md §1 і §3 |
 | Назва і арт | **Clawdy** (репозиторій `clawdy`). Без «Claude» у назві, з позначкою «unofficial fan project», кадри **власні** (не вирізані з застосунку Anthropic) |
 | Підпис | Windows: заявка в SignPath Foundation. macOS: Apple Developer ID ($99/рік) |
 | Документація | README.md та README.uk.md з GIF-демо (`docs/media/`), `CLAUDE.md` для агента, `docs/macos.md` — усе потрібне, щоб збирати на Mac |

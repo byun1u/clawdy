@@ -4,25 +4,26 @@
 //! `--print-screen` prints it; `--debug-layout` draws it. Reading only: no permission needed.
 
 use objc2::MainThreadMarker;
+use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use std::ptr::NonNull;
 
 use block2::RcBlock;
 use objc2_app_kit::{
-    NSAnimatablePropertyContainer, NSAnimationContext, NSApplicationActivationPolicy, NSScreen,
-    NSWindow, NSWindowCollectionBehavior, NSWorkspace,
+    NSAnimatablePropertyContainer, NSAnimationContext, NSApplicationActivationPolicy, NSEvent,
+    NSScreen, NSWindow, NSWindowCollectionBehavior, NSWorkspace,
 };
-use objc2_core_foundation::{CFArray, CFString};
+use objc2_core_foundation::{CFArray, CFRetained, CFString, CFUUID};
 use objc2_core_graphics::{
-    CGDisplayIsBuiltin, CGWindowListCopyWindowInfo, CGWindowListOption, kCGNullWindowID,
-    kCGWindowAlpha, kCGWindowBounds, kCGWindowIsOnscreen, kCGWindowLayer, kCGWindowName,
-    kCGWindowOwnerName, kCGWindowOwnerPID,
+    CGWindowListCopyWindowInfo, CGWindowListOption, kCGNullWindowID, kCGWindowAlpha,
+    kCGWindowBounds, kCGWindowIsOnscreen, kCGWindowLayer, kCGWindowName, kCGWindowOwnerName,
+    kCGWindowOwnerPID,
 };
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSRect, NSString, NSUserDefaults};
 
 use crate::placement::{
-    Choice, DockPrefs, Geometry, PlaceKind, Readings, Rect, Screen, Side, default_place,
-    dock_sides, layout, offered,
+    Choice, DEFAULT_PLACE, DockPrefs, Geometry, PLACES, Readings, Rect, Screen, Side, dock_sides,
+    layout,
 };
 
 pub fn screens(mtm: MainThreadMarker) -> Vec<Screen> {
@@ -38,7 +39,6 @@ pub fn screens(mtm: MainThreadMarker) -> Vec<Screen> {
                 safe_top: s.safeAreaInsets().top,
                 aux_left: rect(s.auxiliaryTopLeftArea()),
                 aux_right: rect(s.auxiliaryTopRightArea()),
-                builtin: CGDisplayIsBuiltin(display_id),
                 main: main.as_ref().is_some_and(|m| **m == *s),
             });
             sc.name = s.localizedName().to_string();
@@ -84,8 +84,11 @@ pub fn dock_prefs() -> DockPrefs {
     }
 }
 
-/// Everything `placement::layout` needs, read now. Status items, app menus and Dock icons come
-/// in steps 4–5 (window list, Accessibility); until then they are unknown.
+/// The readings for the `--print-screen` report (`report`, its only caller): `dock_readings`
+/// plus the status items' left edge from the window list (layer 25). The app menus' edge and the
+/// Dock icons' frames stay unknown here. The running app does not call this: it takes
+/// `dock_readings` (the Dock place adds the icons from AX, `dock.rs`) and reads the menu bar's
+/// two edges with AX (`menubar.rs`).
 pub fn readings(mtm: MainThreadMarker) -> Readings {
     let status_left = system_windows(mtm)
         .iter()
@@ -238,16 +241,19 @@ pub fn system_windows(mtm: MainThreadMarker) -> Vec<SysWindow> {
 
 /// An app shows a window over the whole main display: its own full-screen Space, or a full-screen
 /// mode of its own (video calls, games, presentations). The Dock and the menu bar are hidden then,
-/// and the pet hides with them, as on Windows (a child of the taskbar). A normal window never
+/// and the pet's own windows do not show over the app, as on Windows (a child of the taskbar
+/// hides with it). In the top bar place the pet still shows in the menu bar of an app's
+/// full-screen Space while that bar is slid down (app.rs `follow_bar`). A normal window never
 /// covers the menu bar, so a layer-0 window as big as the display is full screen. Reading only:
-/// bounds, layers and owners need no permission. About 1 ms on the M1.
-pub fn full_screen_app(mtm: MainThreadMarker) -> bool {
+/// bounds, layers and owners need no permission. About 0.2 ms on the M1 (the window list).
+/// `spaces`: the Spaces as just read (`spaces`).
+pub fn full_screen_app(mtm: MainThreadMarker, spaces: Option<Spaces>) -> bool {
     let Some(main) = NSScreen::screens(mtm).firstObject() else {
         return false;
     };
     // an app's own full-screen Space: on a Mac with a notch its window starts below the camera's
     // strip (M4: 1710×1073 under a 1107 pt display), so the window's size alone misses it
-    if spaces().is_some_and(|s| s.current_full) {
+    if spaces.is_some_and(|s| s.current_full) {
         return true;
     }
     let size = main.frame().size;
@@ -304,10 +310,18 @@ pub const EVERY: NSWindowCollectionBehavior = NSWindowCollectionBehavior(
 pub const FOLLOW: NSWindowCollectionBehavior = NSWindowCollectionBehavior(
     NSWindowCollectionBehavior::MoveToActiveSpace.0 | NSWindowCollectionBehavior::IgnoresCycle.0,
 );
+/// The same two, also allowed in an app's full-screen Space: the bubble, the list and the menu
+/// (`EVERY_FULL`), the pet's copy in a full-screen app's slid-down menu bar (`FOLLOW_FULL`).
+pub const EVERY_FULL: NSWindowCollectionBehavior =
+    NSWindowCollectionBehavior(EVERY.0 | NSWindowCollectionBehavior::FullScreenAuxiliary.0);
+pub const FOLLOW_FULL: NSWindowCollectionBehavior =
+    NSWindowCollectionBehavior(FOLLOW.0 | NSWindowCollectionBehavior::FullScreenAuxiliary.0);
 
-/// The main display's Spaces as the WindowServer lists them: is any an app's full-screen Space,
-/// and is one next to the Space shown (Ctrl+arrow and swipes go to a neighbour, with no notice
-/// until they end). Not public API: looked up at run time; None without it.
+/// The Spaces of the display with the menu bar (the pet's), as the WindowServer lists them: is
+/// any an app's full-screen Space, is one next to the Space shown (Ctrl+arrow and swipes go to a
+/// neighbour, with no notice until they end), and is the Space shown one. Not public API: looked
+/// up at run time; None without it (and off the main thread). About 0.05 ms on the M1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Spaces {
     pub any_full: bool,
     pub next_to_full: bool,
@@ -318,75 +332,105 @@ pub struct Spaces {
 pub fn spaces() -> Option<Spaces> {
     type MainConnection = unsafe extern "C" fn() -> i32;
     type CopySpaces = unsafe extern "C" fn(i32) -> *const CFArray;
-    let find = |n: &std::ffi::CStr| unsafe { libc::dlsym(libc::RTLD_DEFAULT, n.as_ptr()) };
+    let mtm = MainThreadMarker::new()?;
     let (conn, copy) = (
-        find(c"CGSMainConnectionID"),
-        find(c"CGSCopyManagedDisplaySpaces"),
+        symbol(c"CGSMainConnectionID")?,
+        symbol(c"CGSCopyManagedDisplaySpaces")?,
     );
-    if conn.is_null() || copy.is_null() {
-        return None;
-    }
     let conn: MainConnection = unsafe { std::mem::transmute(conn) };
     let copy: CopySpaces = unsafe { std::mem::transmute(copy) };
     let list = unsafe { copy(conn()) };
-    let list = std::ptr::NonNull::new(list.cast_mut())?;
+    let list = NonNull::new(list.cast_mut())?;
     // Copy rule: ours to release
-    let list = unsafe { objc2_core_foundation::CFRetained::from_raw(list) };
-    let displays: &NSArray<NSDictionary<NSString, AnyObject>> =
-        unsafe { &*(&*list as *const CFArray).cast() };
+    let list = unsafe { CFRetained::from_raw(list) };
+    // not public API: every element is checked to be what it is read as
+    let displays: &NSArray<AnyObject> = unsafe { &*(&*list as *const CFArray).cast() };
+    let dict = |o: Retained<AnyObject>| {
+        let d = o.downcast::<NSDictionary>().ok()?;
+        // keys and values are checked where they are read
+        Some(unsafe { Retained::cast_unchecked::<NSDictionary<NSString, AnyObject>>(d) })
+    };
+    let displays: Vec<_> = displays.iter().filter_map(dict).collect();
+    // With "Displays have separate Spaces" every display has its own Spaces: only those of the
+    // pet's display count (a film in full screen on another display is not over the pet). The
+    // list names each display by its UUID, or the only one as "Main"; a list that names none we
+    // know is read as before, its first display.
+    let own = primary_uuid(mtm);
+    let named = |d: &NSDictionary<NSString, AnyObject>| {
+        d.objectForKey(&NSString::from_str("Display Identifier"))
+            .and_then(|v| v.downcast::<NSString>().ok())
+            .map(|s| s.to_string())
+    };
+    let d = displays
+        .iter()
+        .find(|d| {
+            let name = named(d);
+            name.is_some() && (name == own || name.as_deref() == Some("Main"))
+        })
+        .or_else(|| displays.first())?;
     let id = |d: &NSDictionary<NSString, AnyObject>| {
         d.objectForKey(&NSString::from_str("ManagedSpaceID"))
             .and_then(|v| v.downcast::<NSNumber>().ok())
             .map(|n| n.longLongValue())
     };
-    let mut any_full = false;
-    let mut next_to_full = false;
-    let mut current_full = false;
-    for d in displays.iter() {
-        let current = d
-            .objectForKey(&NSString::from_str("Current Space"))
-            .and_then(|v| v.downcast::<NSDictionary>().ok())
-            .and_then(|c| {
-                let c: &NSDictionary<NSString, AnyObject> =
-                    unsafe { &*(&*c as *const NSDictionary).cast() };
-                id(c)
-            });
-        let Some(spaces) = d
-            .objectForKey(&NSString::from_str("Spaces"))
-            .and_then(|v| v.downcast::<NSArray>().ok())
-        else {
-            continue;
-        };
-        let spaces: &NSArray<NSDictionary<NSString, AnyObject>> =
-            unsafe { &*(&*spaces as *const NSArray).cast() };
-        let kinds: Vec<(Option<i64>, bool)> = spaces
-            .iter()
-            .map(|s| {
-                let full = s
-                    .objectForKey(&NSString::from_str("type"))
-                    .and_then(|v| v.downcast::<NSNumber>().ok())
-                    .is_some_and(|n| n.longLongValue() != 0);
-                (id(&s), full)
-            })
-            .collect();
-        any_full |= kinds.iter().any(|k| k.1);
-        if let Some(i) = kinds.iter().position(|k| k.0.is_some() && k.0 == current) {
-            let full = |j: Option<usize>| j.and_then(|j| kinds.get(j)).is_some_and(|k| k.1);
-            next_to_full |= full(i.checked_sub(1)) || full(Some(i + 1));
-            current_full |= full(Some(i));
-        }
+    let current = d
+        .objectForKey(&NSString::from_str("Current Space"))
+        .and_then(dict)
+        .and_then(|c| id(&c));
+    let list = d
+        .objectForKey(&NSString::from_str("Spaces"))
+        .and_then(|v| v.downcast::<NSArray>().ok())?;
+    // (id, an app's full-screen Space)
+    let kinds: Vec<(Option<i64>, bool)> = list
+        .iter()
+        .filter_map(dict)
+        .map(|s| {
+            let full = s
+                .objectForKey(&NSString::from_str("type"))
+                .and_then(|v| v.downcast::<NSNumber>().ok())
+                .is_some_and(|n| n.longLongValue() != 0);
+            (id(&s), full)
+        })
+        .collect();
+    let shown = kinds.iter().position(|k| k.0.is_some() && k.0 == current);
+    Some(around(
+        &kinds.iter().map(|k| k.1).collect::<Vec<_>>(),
+        shown,
+    ))
+}
+
+/// `full`: which of a display's Spaces, in order, are apps' full-screen Spaces; `shown`: the one
+/// shown now.
+fn around(full: &[bool], shown: Option<usize>) -> Spaces {
+    let at = |i: Option<usize>| i.and_then(|i| full.get(i)).copied().unwrap_or(false);
+    Spaces {
+        any_full: full.contains(&true),
+        next_to_full: shown.is_some_and(|i| at(i.checked_sub(1)) || at(Some(i + 1))),
+        current_full: at(shown),
     }
-    Some(Spaces {
-        any_full,
-        next_to_full,
-        current_full,
-    })
+}
+
+/// A system function that is in no header we link (None when this macOS does not have it).
+fn symbol(name: &std::ffi::CStr) -> Option<*mut std::ffi::c_void> {
+    let p = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
+    (!p.is_null()).then_some(p)
+}
+
+/// The UUID of the display with the menu bar, as the Spaces list names it.
+fn primary_uuid(mtm: MainThreadMarker) -> Option<String> {
+    type CreateUuid = unsafe extern "C" fn(u32) -> *const CFUUID;
+    let create: CreateUuid =
+        unsafe { std::mem::transmute(symbol(c"CGDisplayCreateUUIDFromDisplayID")?) };
+    let screen = NSScreen::screens(mtm).firstObject()?;
+    let uuid = NonNull::new(unsafe { create(display_id(&screen)) }.cast_mut())?;
+    // Create rule: ours to release
+    let uuid = unsafe { CFRetained::from_raw(uuid) };
+    Some(CFUUID::new_string(None, Some(&uuid))?.to_string())
 }
 
 /// The mouse and the menu bar over a full-screen app (app.rs `follow_bar`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BarMouse {
-    /// "Show the menu bar in full screen" is on: it never hides.
-    pub always: bool,
     /// At the screen's top edge (the bar slides down).
     pub at_top: bool,
     /// Where a shown bar stays (the bar and the app's title bar under it).
@@ -395,20 +439,34 @@ pub struct BarMouse {
 
 /// `keep`: how far down from the screen's top a shown bar stays (`full_screen_keep`).
 pub fn bar_mouse(mtm: MainThreadMarker, keep: f64) -> BarMouse {
-    let always = NSUserDefaults::standardUserDefaults()
-        .persistentDomainForName(&NSString::from_str("NSGlobalDomain"))
-        .and_then(|d| d.objectForKey(&NSString::from_str("AppleMenuBarVisibleInFullscreen")))
-        .and_then(|v| v.downcast::<NSNumber>().ok())
-        .is_some_and(|n| n.boolValue());
-    let top = NSScreen::screens(mtm)
-        .firstObject()
-        .map_or(0.0, |s| s.frame().origin.y + s.frame().size.height);
-    let y = objc2_app_kit::NSEvent::mouseLocation().y;
-    BarMouse {
-        always,
-        at_top: y >= top - 1.0,
-        in_bar: y >= top - keep,
+    let Some(f) = NSScreen::screens(mtm).firstObject().map(|s| s.frame()) else {
+        return BarMouse::default();
+    };
+    let p = NSEvent::mouseLocation();
+    bar_zone((p.x, p.y), rect(f), keep)
+}
+
+/// `p`: the mouse; `screen`: the display with the menu bar (AppKit points, y up). Only on that
+/// display: one beside it may reach as high, one above it is higher.
+fn bar_zone(p: (f64, f64), screen: Rect, keep: f64) -> BarMouse {
+    let top = screen.y + screen.h;
+    if p.0 < screen.x || p.0 >= screen.max_x() || p.1 > top + 1.0 {
+        return BarMouse::default();
     }
+    let at_top = p.1 >= top - 1.0;
+    BarMouse {
+        at_top,
+        in_bar: at_top || p.1 >= top - keep,
+    }
+}
+
+/// "Automatically hide and show the menu bar" leaves it shown in full screen: it never slides
+/// away there (the setting is in the global domain, which the standard defaults search).
+pub fn bar_stays_in_full_screen() -> bool {
+    NSUserDefaults::standardUserDefaults()
+        .objectForKey(&NSString::from_str("AppleMenuBarVisibleInFullscreen"))
+        .and_then(|v| v.downcast::<NSNumber>().ok())
+        .is_some_and(|n| n.boolValue())
 }
 
 /// How far down from the screen's top the menu bar of a full-screen app stays shown: macOS slides
@@ -463,20 +521,35 @@ pub fn full_screen_keep(mtm: MainThreadMarker, bar_h: f64) -> f64 {
     bottom.map_or(4.0 * bar_h, |b| b + bar_h + 8.0)
 }
 
-/// A pop-up menu of another app is open (one of the menu bar's menus keeps the bar shown). Our
-/// own bubble, list and menu are at that level too: not counted.
-pub fn menu_open(mtm: MainThreadMarker) -> bool {
+/// A menu of the menu bar is open (it keeps a full-screen app's bar shown): a window at the
+/// pop-up menu level that hangs from the bar, `bar_h` high, on the display with the menu bar.
+/// Our own bubble, list and menu are at that level too, and so may be another app's floating
+/// window anywhere on a display: not counted.
+pub fn menu_open(mtm: MainThreadMarker, bar_h: f64) -> bool {
+    let Some(f) = NSScreen::screens(mtm).firstObject().map(|s| s.frame()) else {
+        return false;
+    };
     let me = std::process::id() as i64;
     system_windows(mtm)
         .iter()
-        .any(|w| w.layer == 101 && w.pid != me)
+        .any(|w| w.layer == 101 && w.pid != me && hangs_from_bar(w.bounds, rect(f), bar_h))
+}
+
+/// A window (`w`, AppKit points) whose top is at the menu bar's bottom, give or take half a bar
+/// (a menu opens right under its title; a status item's menu a few points lower).
+fn hangs_from_bar(w: Rect, screen: Rect, bar_h: f64) -> bool {
+    let top = w.y + w.h;
+    let bar_bottom = screen.y + screen.h - bar_h;
+    w.max_x() > screen.x && w.x < screen.max_x() && (top - bar_bottom).abs() <= bar_h / 2.0
 }
 
 /// The pet's windows and a full-screen app (app.rs): shown (`Shown`); invisible at once when a
 /// window as big as the display shows on the pet's desktop (`Pinned`); visible again once that
 /// app is in its own full-screen Space, where the pet is not (`Away`: it stays on its desktop
 /// and slides back in with it); still on the pet's desktop a moment later, a full-screen mode on
-/// the desktop itself (a call, a game): ordered out (`Hidden`). It never shows over either.
+/// the desktop itself (a call, a game): ordered out (`Hidden`). These windows never show over
+/// either. Over an app's full-screen Space the top bar place shows a copy of the pet, its bubble
+/// and the click target in the menu bar while it is slid down (app.rs `follow_bar`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Cover {
     Shown,
@@ -543,12 +616,24 @@ pub fn follow(w: &NSWindow) {
     }
 }
 
+/// Where a window `size` long goes along one axis to stay between `min` and `max`, as near to
+/// `at` as that allows. A window longer than the room keeps its `min` end in (`near_min`) or
+/// its `max` end (`f64::clamp` panics there: a waiting list taller than the display).
+pub fn keep_in(at: f64, size: f64, (min, max): (f64, f64), near_min: bool) -> f64 {
+    let last = max - size;
+    if last < min {
+        if near_min { min } else { last }
+    } else {
+        at.max(min).min(last)
+    }
+}
+
 /// One of the pet's windows on every Space or on one (`EVERY` / `FOLLOW`).
 pub fn set_spaces(w: &NSWindow, every: bool) {
     w.setCollectionBehavior(if every { EVERY } else { FOLLOW });
 }
 
-/// The `--print-screen` report (later also "Copy diagnostics"): no personal data.
+/// The `--print-screen` report: no personal data.
 pub fn report(mtm: MainThreadMarker) -> String {
     use std::fmt::Write;
     let mut s = String::new();
@@ -557,10 +642,9 @@ pub fn report(mtm: MainThreadMarker) -> String {
     for (i, sc) in screens(mtm).iter().enumerate() {
         let _ = writeln!(
             s,
-            "display {i}: {}{}{} (id {})",
+            "display {i}: {}{} (id {})",
             sc.name,
             if sc.main { ", main" } else { "" },
-            if sc.builtin { ", built-in" } else { "" },
             sc.display_id
         );
         let _ = writeln!(s, "  frame       {}", sc.frame);
@@ -595,19 +679,19 @@ pub fn report(mtm: MainThreadMarker) -> String {
         }
     }
     let r = readings(mtm);
-    let names: Vec<_> = offered().iter().map(|p| format!("{p:?}")).collect();
+    let names: Vec<_> = PLACES.iter().map(|p| format!("{p:?}")).collect();
     let _ = writeln!(
         s,
         "places offered: {} (default {:?})",
         names.join(", "),
-        default_place()
+        DEFAULT_PLACE
     );
     let _ = writeln!(
         s,
         "dock sides with room for every animation: {:?}",
         dock_sides(&r)
     );
-    for place in [PlaceKind::TopBar, PlaceKind::Dock] {
+    for place in PLACES {
         let c = Choice {
             place,
             dock_side: Side::Right,
@@ -641,4 +725,119 @@ pub fn report(mtm: MainThreadMarker) -> String {
         );
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const M1: Rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 1440.0,
+        h: 900.0,
+    };
+
+    #[test]
+    fn spaces_around_the_one_shown() {
+        // desktop, desktop, an app's full-screen Space, desktop
+        let full = [false, false, true, false];
+        let s = around(&full, Some(0));
+        assert!(s.any_full && !s.next_to_full && !s.current_full);
+        let s = around(&full, Some(1));
+        assert!(s.any_full && s.next_to_full && !s.current_full);
+        let s = around(&full, Some(2));
+        assert!(s.any_full && !s.next_to_full && s.current_full);
+        let s = around(&full, Some(3));
+        assert!(s.next_to_full && !s.current_full);
+        // two full-screen Spaces side by side
+        let s = around(&[false, true, true], Some(1));
+        assert!(s.next_to_full && s.current_full);
+        // desktops only; the Space shown not in the list; no Spaces at all
+        let none = Spaces {
+            any_full: false,
+            next_to_full: false,
+            current_full: false,
+        };
+        assert_eq!(around(&[false, false], Some(1)), none);
+        let s = around(&full, None);
+        assert!(s.any_full && !s.next_to_full && !s.current_full);
+        assert_eq!(around(&[], Some(0)), none);
+        assert_eq!(around(&[], None), none);
+    }
+
+    #[test]
+    fn mouse_and_a_full_screen_apps_menu_bar() {
+        let zone = |x, y| bar_zone((x, y), M1, 120.0);
+        let (top, bar, out) = (
+            BarMouse {
+                at_top: true,
+                in_bar: true,
+            },
+            BarMouse {
+                at_top: false,
+                in_bar: true,
+            },
+            BarMouse::default(),
+        );
+        assert_eq!(zone(700.0, 900.0), top);
+        assert_eq!(zone(700.0, 899.0), top);
+        assert_eq!(zone(700.0, 898.5), bar);
+        assert_eq!(zone(700.0, 780.0), bar);
+        assert_eq!(zone(700.0, 779.5), out);
+        assert_eq!(zone(0.0, 900.0), top);
+        // another display beside this one, as high or higher: not this display's top edge
+        assert_eq!(zone(1440.0, 900.0), out);
+        assert_eq!(zone(2000.0, 899.0), out);
+        assert_eq!(zone(-1.0, 900.0), out);
+        // another display above this one
+        assert_eq!(zone(700.0, 901.5), out);
+        assert_eq!(zone(700.0, 1500.0), out);
+        // the bar not yet slid down: no depth known, only the top edge counts
+        assert_eq!(bar_zone((700.0, 899.5), M1, 0.0), top);
+        assert_eq!(bar_zone((700.0, 880.0), M1, 0.0), BarMouse::default());
+        // a display that is not at the origin (the menu bar's display is, but the maths holds)
+        let side = Rect {
+            x: 1440.0,
+            y: 200.0,
+            w: 1920.0,
+            h: 1080.0,
+        };
+        assert_eq!(bar_zone((2000.0, 1280.0), side, 96.0), top);
+        assert_eq!(bar_zone((2000.0, 1200.0), side, 96.0), bar);
+        assert_eq!(bar_zone((700.0, 1280.0), side, 96.0), out);
+    }
+
+    #[test]
+    fn only_menus_under_the_bar_keep_it() {
+        let w = |x, y, w, h| Rect { x, y, w, h };
+        // the File menu of an app, under a 30 pt bar: its top at 870
+        assert!(hangs_from_bar(w(60.0, 600.0, 220.0, 270.0), M1, 30.0));
+        // a status item's menu, a few points lower
+        assert!(hangs_from_bar(w(1100.0, 560.0, 300.0, 304.0), M1, 30.0));
+        // a submenu beside it and a floating panel of some app: not from the bar
+        assert!(!hangs_from_bar(w(280.0, 500.0, 200.0, 300.0), M1, 30.0));
+        assert!(!hangs_from_bar(w(400.0, 300.0, 300.0, 200.0), M1, 30.0));
+        // a window as high as the display (a dimming overlay)
+        assert!(!hangs_from_bar(M1, M1, 30.0));
+        // a menu under the bar of another display
+        assert!(!hangs_from_bar(w(1500.0, 600.0, 220.0, 270.0), M1, 30.0));
+        // the M4's 34 pt bar
+        let m4 = w(0.0, 0.0, 1710.0, 1107.0);
+        assert!(hangs_from_bar(w(60.0, 800.0, 220.0, 273.0), m4, 34.0));
+    }
+
+    #[test]
+    fn a_window_stays_on_the_display() {
+        // room for it: as near to where it wants to be as the display allows
+        assert_eq!(keep_in(500.0, 280.0, (4.0, 1436.0), true), 500.0);
+        assert_eq!(keep_in(-50.0, 280.0, (4.0, 1436.0), true), 4.0);
+        assert_eq!(keep_in(1400.0, 280.0, (4.0, 1436.0), true), 1156.0);
+        // exactly as long as the room
+        assert_eq!(keep_in(300.0, 866.0, (4.0, 870.0), false), 4.0);
+        // longer than the room (20 waiting chats on a 900 pt display): no panic, and the end
+        // asked for stays in
+        assert_eq!(keep_in(34.0, 1000.0, (4.0, 870.0), false), -130.0);
+        assert_eq!(keep_in(34.0, 1000.0, (4.0, 870.0), true), 4.0);
+    }
 }

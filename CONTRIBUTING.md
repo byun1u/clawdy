@@ -5,7 +5,8 @@ Thanks for your interest in Clawdy! Bug reports and ideas are very welcome: open
 
 ## Building
 - Windows: [docs/windows.md](docs/windows.md) (Rust stable, MSVC; Inno Setup for the installer).
-- macOS: coming soon.
+- macOS: [docs/macos.md](docs/macos.md) (Rust stable, Xcode command line tools; Apple silicon,
+  macOS 15+). The app is in testing: it is built from source, there is no release yet.
 
 ## Before you send a pull request
 - How the pet behaves is specified in [docs/PROTOCOL.md](docs/PROTOCOL.md): change it there first,

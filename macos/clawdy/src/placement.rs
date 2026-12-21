@@ -1,6 +1,6 @@
-//! Where the pet lives (docs/macos.md §1–4 and the step 0b rules): one pure function from what the
-//! system reported (plain values, in points) to frames. No AppKit here, so it is unit-tested with
-//! a table of Macs and displays; `screens.rs` fills the values in.
+//! Where the pet lives (docs/macos.md §1–4 and the step 0b rules): one pure function from what
+//! the system reported (plain values, in points) to frames. No AppKit here, so it is unit-tested
+//! with a table of Macs and displays; `screens.rs` fills the values in.
 //!
 //! Coordinates are AppKit global points: origin at the bottom left of the main display, y up.
 
@@ -68,7 +68,6 @@ pub struct Geometry {
     pub safe_top: f64,
     pub aux_left: Rect,
     pub aux_right: Rect,
-    pub builtin: bool,
     pub main: bool,
 }
 
@@ -76,7 +75,6 @@ pub struct Geometry {
 pub struct Screen {
     pub name: String,
     pub display_id: u32,
-    pub builtin: bool,
     pub main: bool,
     pub frame: Rect,
     pub visible: Rect,
@@ -115,7 +113,6 @@ impl Screen {
             None
         };
         Screen {
-            builtin: g.builtin,
             main: g.main,
             frame,
             visible,
@@ -216,11 +213,10 @@ pub struct Pet {
 }
 
 impl Pet {
-    /// In the menu bar: feet on the icons' line (`menu_ground`), the biggest pet
-    /// whose body fits up to the bar's top (up to `CUT_ROWS` cut), at most 1 pt per cell.
-    /// In the menu bar: nothing cut above the head in either theme (the jump
-    /// peaks and the New Year pompom use the top rows), standing up to 3 pt below the icons'
-    /// line to keep the size (the user's choice: the whole frame in the bar).
+    /// In the menu bar: feet on the icons' line (`menu_ground`), the biggest pet whose frame
+    /// fits up to the bar's top, at most 1 pt per cell. Nothing is cut above the head in either
+    /// theme (the jump peaks and the New Year pompom use the top rows). To keep a size it may
+    /// stand up to 3 pt below the icons' line (the user's choice: the whole frame in the bar).
     pub fn menu_bar(bar_h: f64, scale: f64) -> Pet {
         Pet::sized(bar_h - menu_ground(bar_h), scale, 1.0, 0, 3.0)
     }
@@ -298,7 +294,7 @@ pub enum PlaceKind {
     Dock,
 }
 
-/// The user's settings: the place and a side for each place that has one.
+/// The user's settings: the place and the Dock's side.
 #[derive(Clone, Copy, Debug)]
 pub struct Choice {
     pub place: PlaceKind,
@@ -368,10 +364,32 @@ pub struct Layout {
     pub icons: Option<(f64, f64, f64)>,
 }
 
-/// The places Settings offers (a place beside the notch was tried on the M4 and dropped: the
-/// camera housing has no pixels around the camera, docs/macos.md §3).
-pub fn offered() -> Vec<PlaceKind> {
-    vec![PlaceKind::TopBar, PlaceKind::Dock]
+/// The places the menu offers, the first one the default on the first run (a place beside the
+/// notch was tried on the M4 and dropped: the camera housing has no pixels around the camera,
+/// docs/macos.md §3).
+pub const PLACES: [PlaceKind; 2] = [PlaceKind::TopBar, PlaceKind::Dock];
+pub const DEFAULT_PLACE: PlaceKind = PLACES[0];
+
+/// §2: the menu bar's free space, from the frontmost app's menus (`menus_right`; unknown: from
+/// `no_menus`) to the status items (`status_left`), a gap off both, and never under the camera
+/// (`notch_right`: the status items are right of the notch, so is the pet, §3). Whole points;
+/// shorter than the pet (or even negative) when there is no room.
+pub fn bar_space(
+    menus_right: Option<f64>,
+    status_left: f64,
+    notch_right: Option<f64>,
+    no_menus: f64,
+) -> (f64, f64) {
+    let left = menus_right.map_or(no_menus, |m| m + GAP);
+    (
+        right_of_camera(left, notch_right).ceil(),
+        (status_left - GAP).floor(),
+    )
+}
+
+/// `x`, or the first place right of the camera housing when `x` is under or left of it.
+pub fn right_of_camera(x: f64, notch_right: Option<f64>) -> f64 {
+    notch_right.map_or(x, |n| x.max(n + GAP))
 }
 
 /// The Dock's sides Settings may offer now: those with room for every animation (a side without
@@ -383,11 +401,6 @@ pub fn dock_sides(r: &Readings) -> Vec<Side> {
             matches!(dock(r, side), Ok(Layout { place: Placed::Dock { side: s, .. }, .. }) if s == side)
         })
         .collect()
-}
-
-/// First run: the top bar.
-pub fn default_place() -> PlaceKind {
-    PlaceKind::TopBar
 }
 
 /// Where the pet goes now. Falls back as docs/macos.md §1 says: a place that is not available
@@ -434,12 +447,9 @@ fn status_item(r: &Readings, screen: usize, why: Why) -> Layout {
     }
 }
 
-fn odd_screen(s: &Screen) -> Option<&'static str> {
-    if s.frame.is_empty() || s.scale <= 0.0 {
-        Some("display size")
-    } else {
-        None
-    }
+/// A display whose size or scale cannot be right.
+fn odd_screen(s: &Screen) -> bool {
+    s.frame.is_empty() || s.scale <= 0.0
 }
 
 /// §2: the free space between the app menus and the status items, home next to the status items.
@@ -447,8 +457,8 @@ fn top_bar(r: &Readings, screen: usize) -> Layout {
     let Some(s) = r.screens.get(screen) else {
         return status_item(r, screen, Why::Odd("no display"));
     };
-    if let Some(odd) = odd_screen(s) {
-        return status_item(r, screen, Why::Odd(odd));
+    if odd_screen(s) {
+        return status_item(r, screen, Why::Odd("display size"));
     }
     if s.menu_bar_h <= 0.0 {
         // the menu bar hides itself: a status item shows and hides with it
@@ -463,12 +473,13 @@ fn top_bar(r: &Readings, screen: usize) -> Layout {
     let pet = s.top_bar_pet();
     let f = s.frame;
     // without the app menus' edge (no Accessibility), keep to the right half (§2)
-    let mut left = r.menus_right.map_or(f.x + f.w / 2.0, |m| m + GAP).max(f.x);
-    // never under the camera: the status items are right of the notch, so is the pet (§3)
-    if let Some(n) = s.notch {
-        left = left.max(n.max_x() + GAP);
-    }
-    let right = (status_left - GAP).min(f.max_x());
+    let (left, right) = bar_space(
+        r.menus_right,
+        status_left,
+        s.notch.map(|n| n.max_x()),
+        f.x + f.w / 2.0,
+    );
+    let (left, right) = (left.max(f.x), right.min(f.max_x()));
     if right - left < pet.w {
         return status_item(r, screen, Why::NoRoom);
     }
@@ -522,7 +533,7 @@ fn dock(r: &Readings, side: Side) -> Result<Layout, Option<Why>> {
         }
         None => return Err(Some(Why::Unavailable)),
     };
-    if odd_screen(s).is_some() {
+    if odd_screen(s) {
         return Err(Some(Why::Odd("display size")));
     }
     let f = s.frame;
@@ -651,7 +662,6 @@ mod tests {
         dock: Option<(DockEdge, f64)>,
         /// (safe top, notch width): the auxiliary areas are the rest of the top strip
         notch: Option<(f64, f64)>,
-        builtin: bool,
         main: bool,
     }
 
@@ -689,7 +699,6 @@ mod tests {
                 safe_top,
                 aux_left,
                 aux_right,
-                builtin: self.builtin,
                 main: self.main,
             })
         }
@@ -703,7 +712,6 @@ mod tests {
             menu,
             dock: Some((DockEdge::Bottom, 60.0)),
             notch: None,
-            builtin: true,
             main: true,
         }
     }
@@ -723,7 +731,6 @@ mod tests {
 
     fn external() -> Mac {
         Mac {
-            builtin: false,
             scale: 1.0,
             ..mac(2560.0, 1440.0, 24.0)
         }
@@ -756,9 +763,32 @@ mod tests {
     }
 
     #[test]
-    fn places_offered_and_default() {
-        assert_eq!(offered(), vec![PlaceKind::TopBar, PlaceKind::Dock]);
-        assert_eq!(default_place(), PlaceKind::TopBar);
+    fn the_menu_bars_free_space() {
+        // M1, 1440 pt: menus end at 378, status items start at 882
+        assert_eq!(bar_space(Some(378.0), 882.0, None, 0.0), (382.0, 878.0));
+        // half points come from AX: whole points, inside the space
+        assert_eq!(bar_space(Some(378.5), 767.5, None, 0.0), (383.0, 763.0));
+        // the app menus unknown: from where the caller says
+        assert_eq!(bar_space(None, 882.0, None, 761.0), (761.0, 878.0));
+        // M4, notch 762.5..947.5: short menus do not bring the pet under the camera
+        assert_eq!(
+            bar_space(Some(300.0), 1300.0, Some(947.5), 0.0),
+            (952.0, 1296.0)
+        );
+        // long menus (past the notch) are the edge themselves
+        assert_eq!(
+            bar_space(Some(1000.0), 1300.0, Some(947.5), 0.0),
+            (1004.0, 1296.0)
+        );
+        // status items right next to the camera: no room (shorter than any pet)
+        let (l, r) = bar_space(Some(300.0), 980.0, Some(947.5), 0.0);
+        assert!(r - l < 39.0, "{l}..{r}");
+        // menus that reach the status items: a negative space, not a panic
+        let (l, r) = bar_space(Some(900.0), 880.0, None, 0.0);
+        assert!(r < l);
+        assert_eq!(right_of_camera(700.0, Some(947.5)), 951.5);
+        assert_eq!(right_of_camera(1000.0, Some(947.5)), 1000.0);
+        assert_eq!(right_of_camera(700.0, None), 700.0);
     }
 
     #[test]
@@ -859,7 +889,8 @@ mod tests {
         };
         let l = layout(&r, choice(PlaceKind::TopBar));
         assert_eq!(l.place, Placed::TopBar);
-        assert_eq!(l.zone.x, 947.5 + GAP);
+        // whole points, as the panel is placed
+        assert_eq!(l.zone.x, (947.5 + GAP).ceil());
         // status items right next to the camera: no room, the status item
         let r = Readings {
             status_left: Some(980.0),

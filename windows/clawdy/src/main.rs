@@ -81,6 +81,8 @@ const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
 const WTS_SESSION_LOCK: usize = 7;
 const WTS_SESSION_UNLOCK: usize = 8;
 const LAYOUT_POLL: Duration = Duration::from_millis(1500);
+/// How long one answer of `notification_state` is used: a tick comes every 25 ms.
+const NOTIFY_STATE_MS: u64 = 1_000;
 const PROCS_POLL: Duration = Duration::from_secs(3);
 
 static CONTROLLER: AtomicUsize = AtomicUsize::new(0);
@@ -139,6 +141,9 @@ struct App {
     snooze_until: u64,
     bubble_text: Option<String>,
     bubble_until: u64,
+    /// What Windows last said about notifications (`notification_state`), and when (Unix ms).
+    notify: Option<i32>,
+    notify_at: u64,
     /// The screen is locked: everything pauses.
     paused: bool,
     /// Put the pet at its home position at the next tick (start, side change).
@@ -283,6 +288,8 @@ fn main() {
             snooze_until: 0,
             bubble_text: None,
             bubble_until: 0,
+            notify: None,
+            notify_at: 0,
             paused: false,
             relocate: true,
             new_year: settings.theme.is_new_year(),
@@ -418,13 +425,6 @@ fn ensure_hooks() {
 
 /// `--install-hooks` / `--uninstall-hooks`: used by the installer and for development.
 fn run_hooks_command(args: &[String]) -> i32 {
-    let settings = arg_value(args, "--settings")
-        .map(PathBuf::from)
-        .or_else(hooks_install::default_settings_path);
-    let Some(settings) = settings else {
-        eprintln!("cannot find the user profile");
-        return 2;
-    };
     let command = if args.iter().any(|a| a == "--install-hooks") {
         let helper = std::env::current_exe()
             .ok()
@@ -437,20 +437,31 @@ fn run_hooks_command(args: &[String]) -> i32 {
     } else {
         None
     };
-    match hooks_install::apply_to_file(&settings, command.as_deref()) {
-        Ok(changed) => {
-            eprintln!(
-                "{}: {}",
-                settings.display(),
-                if changed { "updated" } else { "no change" }
-            );
-            0
+    // one file when it is named; else every file the app keeps hooks in (a moved Claude folder
+    // too: the uninstaller must not leave hooks there that point at a deleted helper)
+    let results = match arg_value(args, "--settings") {
+        Some(path) => {
+            let path = PathBuf::from(path);
+            let result = hooks_install::apply_to_file(&path, command.as_deref());
+            vec![(path, result)]
         }
-        Err(e) => {
-            eprintln!("{}: {e}", settings.display());
-            1
+        None => {
+            let config = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
+            hooks_install::apply_everywhere(config.as_deref(), command.as_deref())
+        }
+    };
+    if results.is_empty() {
+        eprintln!("cannot find the user profile");
+        return 2;
+    }
+    for (settings, result) in &results {
+        match result {
+            Ok(true) => eprintln!("{}: updated", settings.display()),
+            Ok(false) => eprintln!("{}: no change", settings.display()),
+            Err(e) => eprintln!("{}: {e}", settings.display()),
         }
     }
+    hooks_install::exit_code(&results)
 }
 
 /// Set by the UI thread when it needs the taskbar layout again (after a position change or a
@@ -568,8 +579,12 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                     Some(OneShot::Done) => app.player.request(Shot::Done),
                     Some(OneShot::Error) => {
                         app.player.request(Shot::Error);
-                        let text = app.i18n.t("bubble.error");
-                        app.show_bubble(text, now_ms());
+                        // away: nobody is there to read the bubble, the clip still plays
+                        // (PROTOCOL §5.3)
+                        if user_idle_ms() < behavior::AWAY_MS {
+                            let text = app.i18n.t("bubble.error");
+                            app.show_bubble(text, now_ms());
+                        }
                     }
                     None => {}
                 }
@@ -642,6 +657,12 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 WTS_SESSION_UNLOCK => app.paused = false,
                 _ => {}
             });
+            if wp == WTS_SESSION_LOCK {
+                // the list and the menu do not stay open on a locked screen (PROTOCOL §5.3);
+                // closed outside the borrow above, as everywhere: their procedures run at once
+                popup::close();
+                menu::close();
+            }
             0
         }
         WM_APP_DESKTOP_SEEN => {
@@ -1076,7 +1097,9 @@ impl App {
         let dt = if self.snow_at == 0 {
             0.0
         } else {
-            (now - self.snow_at) as f32 / 1000.0
+            // after a pause (lock, sleep) the snow goes on from where it stopped (PROTOCOL
+            // §5.5): one long step would send every flake past the bottom at once
+            ((now - self.snow_at) as f32 / 1000.0).min(0.12)
         };
         self.snow_at = now;
         let Some(pet) = self.pet.as_ref() else {
@@ -1137,9 +1160,27 @@ impl App {
         }
     }
 
+    /// What Windows says about notifications, asked at most once a second: one answer serves
+    /// both "not seen" and Do Not Disturb (PROTOCOL §5.3).
+    fn notify_state(&mut self, now: u64) -> Option<i32> {
+        // the first condition: the clock went back
+        if now < self.notify_at || now >= self.notify_at + NOTIFY_STATE_MS {
+            self.notify_at = now;
+            self.notify = notification_state();
+        }
+        self.notify
+    }
+
+    /// A full-screen app covers the taskbar the pet lives on (PROTOCOL §5.3 "not seen"), by the
+    /// answer the tick has just read; false when Windows cannot tell.
+    fn unseen(&self) -> bool {
+        use windows_sys::Win32::UI::Shell::{QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN};
+        matches!(self.notify, Some(QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN))
+    }
+
     /// Shows a bubble for 8 s, unless Windows notifications are off (Do Not Disturb etc.).
     fn show_bubble(&mut self, text: String, now: u64) {
-        if !notifications_allowed() {
+        if !notifications_allowed(self.notify_state(now)) {
             return;
         }
         self.bubble_text = Some(text);
@@ -1156,6 +1197,7 @@ impl App {
             self.interrupts_at = now + 2_000;
             self.interrupts.check(&mut self.store);
         }
+        self.notify_state(now); // for `unseen` here and a reminder's bubble below
         let world = World {
             now,
             claude_running: self.claude_running,
@@ -1165,10 +1207,16 @@ impl App {
             last_activity: self.last_activity.max(self.store.last_event),
             user_idle_ms: user_idle_ms(),
             snooze_until: self.snooze_until,
+            unseen: self.unseen(),
         };
         let (base, remind) = self.brain.decide(&world);
         if self.last_base != Some(base) {
             eprintln!("state: {base:?}");
+            if base == Base::Idle {
+                // the beanie falls 3-6 minutes after the pet became idle (PROTOCOL §5.5): not at
+                // once on coming back to idle after a long time of work
+                self.next_hat_fall = now + 180_000 + (now.wrapping_mul(2654435761) % 180_000);
+            }
             self.last_base = Some(base);
         }
         if let Some(r) = remind {
@@ -1610,12 +1658,20 @@ fn user_idle_ms() -> u64 {
     unsafe { GetTickCount() }.wrapping_sub(info.dwTime) as u64
 }
 
-/// False under Do Not Disturb / quiet hours / presentation mode / a full-screen app.
-fn notifications_allowed() -> bool {
-    use windows_sys::Win32::UI::Shell::{QUNS_ACCEPTS_NOTIFICATIONS, SHQueryUserNotificationState};
+/// What Windows says about showing notifications now (a `QUNS_*` value); None when it cannot
+/// tell.
+fn notification_state() -> Option<i32> {
+    use windows_sys::Win32::UI::Shell::SHQueryUserNotificationState;
     let mut state = 0;
     let hr = unsafe { SHQueryUserNotificationState(&mut state) };
-    hr != 0 || state == QUNS_ACCEPTS_NOTIFICATIONS
+    (hr == 0).then_some(state)
+}
+
+/// False under Do Not Disturb / quiet hours / presentation mode / a full-screen app; true when
+/// Windows cannot tell.
+fn notifications_allowed(state: Option<i32>) -> bool {
+    use windows_sys::Win32::UI::Shell::QUNS_ACCEPTS_NOTIFICATIONS;
+    state.is_none_or(|s| s == QUNS_ACCEPTS_NOTIFICATIONS)
 }
 
 /// Closes the list and the menu when a mouse button goes down anywhere else (the pet itself

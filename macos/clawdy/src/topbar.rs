@@ -4,13 +4,20 @@
 //!   whole free space, from the frontmost app's menus to the status items (both read with AX by
 //!   `menubar.rs`). The pet walks the whole space; a new status icon knocks it away to the left,
 //!   longer app menus knock it to the right (PROTOCOL §5.4 knock rule, `core::fit::knock_dir`).
-//!   It sits above the menu bar but not over fullscreen apps (no `.fullScreenAuxiliary`).
+//!   It sits above the menu bar, on desktops only (no `.fullScreenAuxiliary`). Over an app's
+//!   full-screen Space a copy of it shows in that app's menu bar while the bar is slid down
+//!   (`mirror`, called from app.rs `follow_bar`).
 //! - **Status item** (no Accessibility yet, or no reading, or an auto-hiding menu bar): the pet
 //!   inside our own `NSStatusItem` button. macOS keeps its room next to the status icons and
-//!   hides it with the bar; walking widens the item to the left. On macOS 27 other apps' status
-//!   items are not in the window list (step 0b rule 6), so without AX this is the reliable way.
+//!   shows and hides it with the bar, over a full-screen app too. Walking widens the item to
+//!   the left (`WALK_PETS`); before it widens it is made again, so that it is the leftmost item
+//!   and grows into the free space (`go_leftmost`). On macOS 27 other apps' status items are
+//!   not in the window list (step 0b rule 6), so without AX this is the reliable way.
 //!
-//! It starts as a status item and moves to the panel once AX gives both edges.
+//! It starts as a status item and moves to the panel once AX gives a free space at least a pet
+//! long (`move_to_panel`; the status items' edge is needed, the app menus' edge is not). It
+//! moves back when that space gets shorter than the pet (`move_to_item`). On a Mac with a notch
+//! the pet never goes under or left of the camera (`placement::right_of_camera`).
 
 use std::ptr::NonNull;
 
@@ -19,8 +26,8 @@ use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAppearanceCustomization, NSApplication,
-    NSBackingStoreType, NSColor, NSPanel, NSStatusBar, NSStatusItem, NSWindow,
-    NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
+    NSBackingStoreType, NSColor, NSPanel, NSStatusBar, NSStatusItem, NSWindow, NSWindowStyleMask,
+    NSWorkspace,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{
@@ -36,16 +43,16 @@ use clawdy_core::fit::{Span, knock_dir};
 use crate::ax;
 use crate::bubble::Toward;
 use crate::l10n;
-use crate::menubar::{Bar, Watch};
+use crate::menubar::{Bar, Observers, Reads};
 use crate::pet::{PetLayer, StepSnow};
-use crate::placement::{GAP, Pet};
+use crate::placement::{self, GAP, Pet};
 use crate::screens::{self, Cover};
 
 /// Walking widens the status item to about this many pet lengths.
 const WALK_PETS: f64 = 3.0;
 /// NSStatusWindowLevel: above the menu bar (24), with the status items.
 const PANEL_LEVEL: isize = 25;
-/// Asked for Accessibility once (§1.2: never again after a "no"; the menu will offer it).
+/// Asked for Accessibility once (§1.2: never again after a "no"; the menu offers it).
 const ASKED_KEY: &str = "askedAccessibility";
 
 enum Host {
@@ -87,15 +94,21 @@ pub struct TopBar {
     fronted: bool,
     bar: Option<Bar>,
     /// Workspace observers that wake the bar reader.
-    watch: Watch,
+    watch: Observers,
     /// New Year: snow over the pet (PROTOCOL §5.5), in the bar's light or dark style.
     new_year: bool,
     /// New Year snow behind the pet: in the status item, or across the panel.
     snow: Option<StepSnow>,
     /// New Year with a status item: a click-through panel over the free space left of it (from
-    /// the screen centre), where the GPU snow falls along the bar.
+    /// the screen centre), where the snow falls along the bar (`StepSnow`, stepped by the app).
     snow_panel: Option<(Retained<NSPanel>, f64, StepSnow)>,
     light: bool,
+    /// An app's full-screen Space exists (or the Spaces cannot be read): its menu bar shows a
+    /// copy of the status item of its own, drawn again only when the button displays (`tick`).
+    full_spaces: bool,
+    /// The pet moved between the panel and a status item since the controller last asked
+    /// (`take_host_changed`).
+    host_changed: bool,
     /// The pet's copy in the menu bar over an app's full-screen Space (`mirror`).
     /// New Year: with its own snow (white: that bar is black). With a status item (macOS slides
     /// the item itself down) it is only the snow over the free space.
@@ -126,22 +139,11 @@ pub fn start(mtm: MainThreadMarker, new_year: bool) -> TopBar {
     };
     let atlas = Atlas::load_for(new_year, size.compact, !dark);
     let pet = item_pet(&host, cell, size.bottom_in(bar_h));
-    let mut snow = None;
-    if new_year && let Host::Item { root, .. } = &host {
-        // stepped by the app: render-server particles never show in a status item
-        let area = CALayer::new();
-        area.setFrame(CGRect::new(
-            CGPoint::new(0.0, -(menu_h - bar_h) / 2.0),
-            CGSize::new(home_len, menu_h),
-        ));
-        root.addSublayer(&area);
-        snow = Some(StepSnow::new(&area, home_len, menu_h, cell, scale, !dark));
-    }
 
     // Accessibility: read the bar with it when granted; ask once otherwise (§1.2). An
     // auto-hiding menu bar (no strip) stays a status item, which hides with the bar.
     let bar = if menu_h > 0.0 && ax::trusted() {
-        Some(Bar::start())
+        Some(Bar::start(Reads::TopBar))
     } else {
         if menu_h > 0.0 {
             ask_once(mtm);
@@ -166,13 +168,16 @@ pub fn start(mtm: MainThreadMarker, new_year: bool) -> TopBar {
         fronted: false,
         watch: bar.as_ref().map(Bar::watch).unwrap_or_default(),
         new_year,
-        snow,
+        snow: None,
         snow_panel: None,
         shown: true,
         light: !dark,
         bar,
+        full_spaces: true,
+        host_changed: false,
         mirror: None,
     };
+    top.snow = top.item_snow(bar_h);
     top.player.x = top.bounds().home;
     top
 }
@@ -239,7 +244,15 @@ fn item_pet(host: &Host, cell: f64, bottom: f64) -> PetLayer {
     pet
 }
 
-fn make_panel(mtm: MainThreadMarker, left: f64, right: f64, y: f64, h: f64) -> Retained<NSPanel> {
+/// A click-through panel over the bar from `left` to `right`. `copy`: the pet's copy in a
+/// full-screen app's menu bar (`TopBar::mirror`): allowed in that Space, and unseen until it is
+/// faded in.
+fn make_panel(
+    mtm: MainThreadMarker,
+    (left, right): (f64, f64),
+    (y, h): (f64, f64),
+    copy: bool,
+) -> Retained<NSPanel> {
     let rect = NSRect::new(NSPoint::new(left, y), NSSize::new(right - left, h));
     let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
         mtm.alloc(),
@@ -255,8 +268,16 @@ fn make_panel(mtm: MainThreadMarker, left: f64, right: f64, y: f64, h: f64) -> R
     // clicks reach the app menus under it (the pet's own clicks: the hit panel, app.rs)
     panel.setIgnoresMouseEvents(true);
     panel.setLevel(PANEL_LEVEL);
-    // all Spaces, but not over fullscreen apps: no .fullScreenAuxiliary (§1.1)
-    panel.setCollectionBehavior(screens::FOLLOW);
+    // on one Space, brought along to each desktop (`screens::FOLLOW`), never into an app's
+    // full-screen Space: only the copy goes there (§1.1)
+    panel.setCollectionBehavior(if copy {
+        screens::FOLLOW_FULL
+    } else {
+        screens::FOLLOW
+    });
+    if copy {
+        panel.setAlphaValue(0.0);
+    }
     if let Some(view) = panel.contentView() {
         view.setWantsLayer(true);
     }
@@ -290,14 +311,15 @@ impl TopBar {
     /// None while the status items are unknown.
     fn free_space(&self) -> Option<(f64, f64)> {
         let e = self.bar.as_ref()?.get();
-        let right = e.status_left? - GAP;
-        let mut left = e
-            .menus_right
-            .map_or(right - self.size.w * WALK_PETS, |m| m + GAP);
-        if let Some(n) = self.notch_right {
-            left = left.max(n + GAP);
-        }
-        Some((left.ceil(), right.floor()))
+        let status_left = e.status_left?;
+        // the app menus unknown: room for a walk left of the status items
+        let no_menus = status_left - GAP - self.size.w * WALK_PETS;
+        Some(placement::bar_space(
+            e.menus_right,
+            status_left,
+            self.notch_right,
+            no_menus,
+        ))
     }
 
     /// Room to the left of the status item: up to the screen centre, at most `WALK_PETS` pets.
@@ -313,7 +335,7 @@ impl TopBar {
             s.frame().origin.x + s.frame().size.width / 2.0
         });
         // not under the camera
-        let centre = self.notch_right.map_or(centre, |n| centre.max(n + GAP));
+        let centre = placement::right_of_camera(centre, self.notch_right);
         let room = f.origin.x + f.size.width - centre;
         (self.size.w * WALK_PETS + GAP)
             .min(room)
@@ -375,7 +397,7 @@ impl TopBar {
             return;
         };
         let left = screen.frame().origin.x + screen.frame().size.width / 2.0;
-        let left = self.notch_right.map_or(left, |n| left.max(n + GAP));
+        let left = placement::right_of_camera(left, self.notch_right);
         let right = f.origin.x;
         if f.size.height <= 0.0 || right - left < 10.0 {
             return;
@@ -395,7 +417,7 @@ impl TopBar {
                 snow.moved(0.0, 0.0, w, self.strip_h); // the left edge stays (the centre)
             }
             None => {
-                let p = make_panel(mtm, left, right, self.strip_y, self.strip_h);
+                let p = make_panel(mtm, (left, right), (self.strip_y, self.strip_h), false);
                 let Some(layer) = p.contentView().and_then(|v| v.layer()) else {
                     return;
                 };
@@ -451,6 +473,52 @@ impl TopBar {
         log("status item made again, left of the others, before it widens");
     }
 
+    /// New Year: the snow over a status item `bar_h` high (the button; the bar is higher).
+    fn item_snow(&self, bar_h: f64) -> Option<StepSnow> {
+        let Host::Item { root, .. } = &self.host else {
+            return None;
+        };
+        if !self.new_year {
+            return None;
+        }
+        // stepped by the app: render-server particles never show in a status item
+        let area = CALayer::new();
+        area.setFrame(CGRect::new(
+            CGPoint::new(0.0, -(self.strip_h - bar_h) / 2.0),
+            CGSize::new(self.home_len, self.strip_h),
+        ));
+        root.addSublayer(&area);
+        Some(StepSnow::new(
+            &area,
+            self.home_len,
+            self.strip_h,
+            self.cell,
+            self.scale,
+            self.light,
+        ))
+    }
+
+    /// Moves from the panel back into a status item: the free space became shorter than the
+    /// pet (more status icons, longer app menus), and macOS keeps a status item's room (§2 "No
+    /// room"). Before this the panel stayed where it was, the pet over other apps' icons.
+    fn move_to_item(&mut self, mtm: MainThreadMarker) {
+        log("no room in the free space: a status item again");
+        if let Some((p, _, _)) = self.mirror.take() {
+            p.orderOut(None);
+        }
+        if let Host::Panel { panel, .. } = &self.host {
+            panel.orderOut(None);
+        }
+        let (host, bar_h) = make_item(mtm, self.home_len);
+        self.pet = item_pet(&host, self.cell, self.size.bottom_in(bar_h));
+        self.host = host;
+        self.snow = self.item_snow(bar_h);
+        self.len = self.home_len;
+        self.fronted = false;
+        self.host_changed = true;
+        self.player.x = self.bounds().home;
+    }
+
     /// Moves from the status item into the panel over the free space.
     fn move_to_panel(&mut self, mtm: MainThreadMarker, left: f64, right: f64) {
         log(&format!(
@@ -468,7 +536,16 @@ impl TopBar {
                 bar.poke();
             }
         }
-        let panel = make_panel(mtm, left, right, self.strip_y, self.strip_h);
+        // a copy made for the status item (its snow only) is not the panel's: made again
+        if let Some((p, _, _)) = self.mirror.take() {
+            p.orderOut(None);
+        }
+        let panel = make_panel(mtm, (left, right), (self.strip_y, self.strip_h), false);
+        if !self.shown {
+            // a full-screen app is in front: unseen until the controller has looked (`set_cover`)
+            panel.setAlphaValue(0.0);
+        }
+        self.host_changed = true;
         let pet = PetLayer::new(
             self.cell,
             CGPoint::new(0.0, self.size.bottom_in(self.strip_h)),
@@ -634,8 +711,8 @@ impl TopBar {
         self.player.x = self.bounds().home;
     }
 
-    /// The pet's window is on the Space shown now (the status item: always, the bar hides it
-    /// with the full-screen app).
+    /// The pet's window is on the Space shown now. The status item: always (it is in the menu
+    /// bar of every Space and slides down with it over a full-screen app).
     pub fn on_active_space(&self) -> bool {
         match &self.host {
             Host::Panel { panel, .. } => panel.isOnActiveSpace(),
@@ -643,8 +720,9 @@ impl TopBar {
         }
     }
 
-    /// A full-screen app (`screens::Cover`): the panel place and its snow (a status item is in
-    /// the bar and hides with it).
+    /// A full-screen app (`screens::Cover`): the panel, and a status item's snow panel. The
+    /// status item itself is never covered: it is in the menu bar and slides down with it over a
+    /// full-screen app (app.rs `look`, `item_full`).
     pub fn set_cover(&mut self, cover: Cover) {
         let panels = match &self.host {
             Host::Panel { panel, .. } => Some(panel),
@@ -673,15 +751,10 @@ impl TopBar {
             let f = to;
             let p = make_panel(
                 mtm,
-                f.origin.x,
-                f.origin.x + f.size.width,
-                f.origin.y,
-                f.size.height,
+                (f.origin.x, f.origin.x + f.size.width),
+                (f.origin.y, f.size.height),
+                true,
             );
-            p.setCollectionBehavior(NSWindowCollectionBehavior(
-                screens::FOLLOW.0 | NSWindowCollectionBehavior::FullScreenAuxiliary.0,
-            ));
-            p.setAlphaValue(0.0);
             let pet = with_pet.then(|| {
                 PetLayer::new(
                     self.cell,
@@ -734,6 +807,87 @@ impl TopBar {
         if (p.alphaValue() - want).abs() > 0.01 {
             // as the bar: in quickly, out at once
             screens::fade(p, want, if shown { 0.05 } else { 0.03 });
+        }
+    }
+
+    /// Whether an app's full-screen Space exists now (`screens::Spaces::any_full`; true when
+    /// that cannot be read).
+    pub fn set_full_spaces(&mut self, mtm: MainThreadMarker, any: bool) {
+        if any && !self.full_spaces {
+            // the new Space's bar shows the pet as it is now
+            self.full_spaces = true;
+            self.redraw_item(mtm);
+        }
+        self.full_spaces = any;
+    }
+
+    /// Status item: the button displays again. The menu bar of an app's full-screen Space shows
+    /// a copy of the item of its own, and a copy is redrawn only with the button: a bar sliding
+    /// in showed the pet as it was first drawn (asleep) and it jumped up to its pose (the user
+    /// saw, measured on the M4, macOS 27). So on every new frame while such a Space exists;
+    /// not otherwise: a display of the button costs about five wake-ups of the app (measured
+    /// on the M1: 8.9 a second asleep against 2.4 without).
+    fn redraw_item(&self, mtm: MainThreadMarker) {
+        if let Host::Item { item, .. } = &self.host
+            && let Some(b) = item.button(mtm)
+        {
+            objc2_app_kit::NSView::setNeedsDisplay(&b, true);
+        }
+    }
+
+    /// The pet's theme changed (the setting, or the date under Automatic): the other atlas and
+    /// the snow, where the pet is, as on Windows. The place is not started again: a pet that
+    /// walks goes on walking.
+    pub fn set_theme(&mut self, new_year: bool, now: u64) {
+        if new_year == self.new_year {
+            return;
+        }
+        self.new_year = new_year;
+        self.atlas = Atlas::load_for(new_year, self.size.compact, self.light);
+        self.player.atlas_changed(&self.atlas, now);
+        self.pet.invalidate();
+        // the snow comes or goes with the theme; the copy in a full-screen app's bar is made
+        // again when it is next shown
+        if let Some(s) = self.snow.take()
+            && matches!(self.host, Host::Item { .. })
+        {
+            s.remove_with_parent();
+        }
+        if let Some((p, _, _)) = self.snow_panel.take() {
+            p.orderOut(None);
+        }
+        if let Some((p, _, _)) = self.mirror.take() {
+            p.orderOut(None);
+        }
+        match &self.host {
+            Host::Item { root, .. } => {
+                let bar_h = root.bounds().size.height;
+                self.snow = self.item_snow(bar_h);
+            }
+            Host::Panel { panel, left, right } => {
+                if new_year && let Some(layer) = panel.contentView().and_then(|v| v.layer()) {
+                    self.snow = Some(StepSnow::new(
+                        &layer,
+                        right - left,
+                        self.strip_h,
+                        self.cell,
+                        self.scale,
+                        self.light,
+                    ));
+                }
+            }
+        }
+    }
+
+    /// Whether the pet moved between the panel and a status item since this was last asked.
+    pub fn take_host_changed(&mut self) -> bool {
+        std::mem::take(&mut self.host_changed)
+    }
+
+    /// Reads the menu bar again now (the screen was unlocked).
+    pub fn read_bar(&self) {
+        if let Some(bar) = &self.bar {
+            bar.poke();
         }
     }
 
@@ -810,26 +964,19 @@ fn tick(t: &mut TopBar, mtm: MainThreadMarker, now: u64, base: Base) -> u64 {
         t.slow_at = now + 1_000;
         t.follow_look(mtm);
     }
-    // an app without a Dock icon (most menu bar apps) came or went: no notice for those
-    if slow
-        && let Some(bar) = &t.bar
-        && crate::menubar::refresh_apps()
-    {
-        bar.poke();
-    }
     // Accessibility granted later (the system prompt): start reading the bar
     if slow && t.bar.is_none() && t.strip_h > 0.0 && ax::trusted() {
-        let bar = Bar::start();
+        let bar = Bar::start(Reads::TopBar);
         t.watch = bar.watch();
         t.bar = Some(bar);
     }
-    if let Some((l, r)) = t.free_space()
-        && r - l >= t.size.w
-    {
-        match t.host {
-            Host::Item { .. } => t.move_to_panel(mtm, l, r),
-            Host::Panel { .. } => t.follow(l, r, now),
-        }
+    match (t.free_space(), &t.host) {
+        (Some((l, r)), Host::Item { .. }) if r - l >= t.size.w => t.move_to_panel(mtm, l, r),
+        (Some((l, r)), Host::Panel { .. }) if r - l >= t.size.w => t.follow(l, r, now),
+        // shorter than the pet by more than the gap (a clock a digit wider must not send the
+        // pet back and forth)
+        (Some((l, r)), Host::Panel { .. }) if r - l < t.size.w - GAP => t.move_to_item(mtm),
+        _ => {}
     }
     let b = t.bounds();
     t.player.x = t.player.x.clamp(b.min_x, b.max_x);
@@ -859,15 +1006,8 @@ fn tick(t: &mut TopBar, mtm: MainThreadMarker, now: u64, base: Base) -> u64 {
             t.fronted = false;
         }
     }
-    if t.pet.render(&t.atlas, &t.player)
-        && let Host::Item { item, .. } = &t.host
-        && let Some(b) = item.button(mtm)
-    {
-        // a new frame: the button displays again. Each Space's menu bar (an app's full-screen
-        // one too) shows its own copy of the item, and a copy is redrawn only with the button: a
-        // bar sliding in showed the pet as it was first drawn (asleep) and it jumped up to its
-        // pose (the user saw, measured on the M4, macOS 27)
-        objc2_app_kit::NSView::setNeedsDisplay(&b, true);
+    if t.pet.render(&t.atlas, &t.player) && t.full_spaces {
+        t.redraw_item(mtm);
     }
     t.place_snow_panel(mtm);
     let mut snow_ms = t.snow.as_mut().map_or(u64::MAX, |s| s.step(now));

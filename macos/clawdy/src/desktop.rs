@@ -9,17 +9,21 @@
 //! are found once by a walk and then read alone (a handful of calls); a walk again when they stop
 //! answering.
 
-use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use objc2_application_services::AXUIElement;
-use objc2_core_foundation::{CFArray, CFBoolean, CFRetained, CFString, Type};
+use objc2_core_foundation::{CFArray, CFBoolean, CFRetained, CFString, CFType, Type};
 
 use crate::ax;
 
 const EVERY: Duration = Duration::from_secs(2);
 /// After the attribute is set, Chromium builds the tree (about 2 s on the M1).
 const SETTLE: Duration = Duration::from_secs(2);
+/// A reply still in progress is reported again this often (see `run`).
+const STILL_WORKING: Duration = Duration::from_secs(300);
+/// A window that shows no chat is walked again at least this often (`NoChat`).
+const WALK_AGAIN: Duration = Duration::from_secs(10);
 /// A walk stops after this many nodes (a page of the size seen has ~300).
 const MAX_NODES: usize = 4000;
 
@@ -153,12 +157,14 @@ fn run(on_chat: impl Fn(Chat)) {
     let mut pid: Option<i32> = None;
     let mut reader = Reader::default();
     let mut labels = Labels::english();
-    // the chats whose reply is in progress, by title
-    let mut working: HashSet<String> = HashSet::new();
+    // the chats whose reply is in progress, by title, and when the app was last told so
+    let mut working: HashMap<String, Instant> = HashMap::new();
+    // processes looked at that are not Claude Desktop (their Info.plist is not read again)
+    let mut others: HashMap<i32, u64> = HashMap::new();
     let mut logged = false;
     loop {
         if pid.is_none_or(|p| unsafe { libc::kill(p, 0) } != 0) {
-            let found = find_pid();
+            let found = find_pid(&mut others);
             let found_pid = found.as_ref().map(|f| f.0);
             if found_pid != pid {
                 reader = Reader::default();
@@ -190,11 +196,19 @@ fn run(on_chat: impl Fn(Chat)) {
                 logged = true;
             }
             for (title, &stop) in &shown {
-                if stop && working.insert(title.clone()) {
+                // said again now and then: a session that says nothing for 10 min counts as
+                // no longer working (`sessions::STALE_WORKING_MS`), and a long reply says
+                // nothing else
+                if stop
+                    && working
+                        .get(title)
+                        .is_none_or(|t| t.elapsed() >= STILL_WORKING)
+                {
+                    working.insert(title.clone(), Instant::now());
                     on_chat(Chat::Working(title.clone()));
                 }
             }
-            working.retain(|w| match shown.get(w) {
+            working.retain(|w, _| match shown.get(w) {
                 Some(true) => true,
                 Some(false) => {
                     on_chat(Chat::Finished(w.clone()));
@@ -213,7 +227,9 @@ fn run(on_chat: impl Fn(Chat)) {
 
 /// Claude Desktop's process and its app folder: the main executable of an app whose bundle id
 /// is Claude Desktop's, whatever the folder is called.
-fn find_pid() -> Option<(i32, std::path::PathBuf)> {
+/// `others`: the processes already found to be something else (kept to those still running):
+/// their `Info.plist` is not read again every 2 s while Claude Desktop is not running.
+fn find_pid(others: &mut HashMap<i32, u64>) -> Option<(i32, std::path::PathBuf)> {
     let n = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
     let mut pids = vec![0i32; (n.max(0) as usize) + 64];
     let n = unsafe {
@@ -223,25 +239,49 @@ fn find_pid() -> Option<(i32, std::path::PathBuf)> {
         )
     };
     pids.truncate(n.max(0) as usize);
+    others.retain(|p, _| pids.contains(p));
     let mut buf = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-    pids.into_iter().filter(|&p| p > 0).find_map(|p| {
+    for p in pids.into_iter().filter(|&p| p > 0) {
         let len = unsafe { libc::proc_pidpath(p, buf.as_mut_ptr().cast(), buf.len() as u32) };
-        let path = std::str::from_utf8(buf.get(..len.max(0) as usize)?).ok()?;
-        // the app's own executable (`X.app/Contents/MacOS/X`), not a helper inside it
-        // not a helper app nested inside it (`Claude.app/Contents/Frameworks/Claude Helper.app`)
-        let (app, exe) = path.split_once(".app/Contents/MacOS/")?;
-        if exe.contains('/') || app.contains(".app/") {
-            return None;
+        // not readable now (it is starting, or it is not ours to look at): asked again
+        let Some(path) = buf
+            .get(..len.max(0) as usize)
+            .filter(|b| !b.is_empty())
+            .and_then(|b| std::str::from_utf8(b).ok())
+        else {
+            continue;
+        };
+        // looked at before, and still the same program (a process may become another one)
+        let seen = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            path.hash(&mut h);
+            h.finish()
+        };
+        if others.get(&p) == Some(&seen) {
+            continue;
         }
-        let app = std::path::PathBuf::from(format!("{app}.app"));
-        let plist = std::fs::read(app.join("Contents/Info.plist")).ok()?;
+        // the app's own executable (`X.app/Contents/MacOS/X`), not a helper inside it, nor a
+        // helper app nested inside it (`Claude.app/Contents/Frameworks/Claude Helper.app`)
+        let app = path
+            .split_once(".app/Contents/MacOS/")
+            .filter(|(app, exe)| !exe.contains('/') && !app.contains(".app/"))
+            .map(|(app, _)| std::path::PathBuf::from(format!("{app}.app")));
+        let Some(app) = app else {
+            others.insert(p, seen);
+            continue;
+        };
+        let Ok(plist) = std::fs::read(app.join("Contents/Info.plist")) else {
+            continue;
+        };
         // the exact id (a helper's is `….helper`)
         let id = format!(">{BUNDLE_ID}<");
-        plist
-            .windows(id.len())
-            .any(|w| w == id.as_bytes())
-            .then_some((p, app))
-    })
+        if plist.windows(id.len()).any(|w| w == id.as_bytes()) {
+            return Some((p, app));
+        }
+        others.insert(p, seen);
+    }
+    None
 }
 
 /// Every window of Claude Desktop, each with its own toolbars (a chat per window).
@@ -270,9 +310,11 @@ impl Reader {
         if self.windows.len() != windows.len() {
             self.windows = windows.iter().map(|_| Parts::default()).collect();
         }
+        // what has the keyboard: it changes when the user opens a chat (`Parts::read`)
+        let focus = ax::attr(&app, "AXFocusedUIElement");
         let mut out = HashMap::new();
         for (parts, w) in self.windows.iter_mut().zip(&windows) {
-            if let Some((stop, Some(title))) = parts.read(w, l) {
+            if let Some((stop, Some(title))) = parts.read(w, l, focus.as_deref()) {
                 let s = out.entry(title).or_insert(false);
                 *s |= stop;
             }
@@ -286,11 +328,34 @@ impl Reader {
 struct Parts {
     composer: Option<CFRetained<AXUIElement>>,
     header: Option<CFRetained<AXUIElement>>,
+    /// The window showed no chat at the last walk (the home page, the Code tab, the settings).
+    no_chat: Option<NoChat>,
+}
+
+/// A window without a chat is not walked every 2 s: a walk asks Claude Desktop two or three
+/// things for each of its ~300 elements, hundreds of questions a second for as long as it stays
+/// so. It is walked again when the keyboard focus moved (the user opened a chat, clicked into
+/// its composer), then once more at the next two reads (the chat's page takes a moment to
+/// come), and every `WALK_AGAIN` in any case.
+struct NoChat {
+    at: Instant,
+    focus: Option<CFRetained<CFType>>,
+    /// Reads left at which it is walked anyway.
+    soon: u8,
 }
 
 impl Parts {
     /// (a reply in progress, the window's chat title), or None when it does not answer.
-    fn read(&mut self, window: &AXUIElement, l: &Labels) -> Option<(bool, Option<String>)> {
+    /// `focus`: what has the keyboard in Claude Desktop now.
+    fn read(
+        &mut self,
+        window: &AXUIElement,
+        l: &Labels,
+        focus: Option<&CFType>,
+    ) -> Option<(bool, Option<String>)> {
+        // a chat was read here last time: when it is not found now (its header is drawn again
+        // for a moment), the next two reads walk again
+        let had_chat = self.composer.is_some() && self.header.is_some();
         if let (Some(c), Some(h)) = (&self.composer, &self.header) {
             let composer = labels(c);
             let title = labels(h).iter().find_map(|t| l.title_of(t));
@@ -298,7 +363,21 @@ impl Parts {
                 return Some((composer.iter().any(|x| l.stop.contains(x)), title));
             }
         }
-        self.walk(window, l)
+        let mut soon = if had_chat { 2 } else { 0 };
+        if let Some(n) = &self.no_chat {
+            let moved = n.focus.as_deref() != focus;
+            if !moved && n.soon == 0 && n.at.elapsed() < WALK_AGAIN {
+                return Some((false, None));
+            }
+            soon = if moved { 2 } else { n.soon.saturating_sub(1) };
+        }
+        let found = self.walk(window, l);
+        self.no_chat = matches!(found, Some((_, None))).then(|| NoChat {
+            at: Instant::now(),
+            focus: focus.map(|f| f.retain()),
+            soon,
+        });
+        found
     }
 
     /// Finds the toolbars from the window down.

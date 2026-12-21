@@ -9,7 +9,7 @@ Clawdy is a small pixel-art character that lives in the free space of the Window
 - Claude needs your approval (a permission prompt): a second pet runs in and slaps its hand.
 - A long task is done: it jumps in confetti. A session failed: it looks around, confused.
 - Click the pet to see the list of waiting sessions; click a row to bring that session's existing window or terminal tab to the front.
-- Works on bottom, small and left/right (vertical) taskbars. A New Year theme (beanie, scarf, snow) runs from 15 December to 15 January.
+- Works on bottom, top, small and left/right (vertical) taskbars. A New Year theme (beanie, scarf, snow) runs from 15 December to 15 January.
 
 How it works: the installer merges small hooks into `~/.claude/settings.json` (keeping a backup; uninstalling removes only Clawdy's hooks). The hook helper finishes in about 10 ms and never blocks Claude. Clawdy does not read prompts, files or answers and sends nothing about you anywhere; its only network access is a daily update check against GitHub Releases. It needs only Windows 11 and Claude: no runtimes and no admin rights. Written in Rust, native Win32, very light on CPU and memory.
 

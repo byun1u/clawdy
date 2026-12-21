@@ -30,6 +30,7 @@ forwards one event line to the running Clawdy app.
 | `UserPromptSubmit` | — | → `working` |
 | `PreToolUse`, `PostToolUse`, `PostToolUseFailure` | `*` | still `working` (heartbeat) |
 | `SubagentStart`, `SubagentStop`, `PreCompact` | — | still `working` |
+| `PostCompact` | — | the compaction is over: a session that was `working` before it goes on working; one that was not in a turn (`/compact` at the prompt) is `idle` again |
 | `PermissionRequest` | `*` | → `attention` (Claude needs an approval) |
 | `Notification` | — | `notification_type` = `permission_prompt` / `elicitation_dialog` → `attention`; other types ignored |
 | `Stop` | — | → `waiting` (Claude finished and waits for the user); start the waiting clock |
@@ -41,9 +42,13 @@ forwards one event line to the running Clawdy app.
 **Interrupted turns.** When the user interrupts Claude (Esc, or rejecting a tool call), no hook runs:
 not `Stop`, not `idle_prompt` (checked 2026-12-18, Claude Code 2.1). Claude Code then writes a user
 entry `[Request interrupted by user…]` to the session's transcript at once. So while a session is
-`working`, the app looks at its transcript (§2 `transcript`) every 2 s: only when the file changed, it
-reads the last 16 KB; when the newest user entry that is not a tool result is that marker, the session
-→ `idle` (no reminders: the user stopped it). Nothing of the transcript is kept or logged.
+`working` or `needs-permission` (the user may reject the tool call it asks about), the app looks at its
+transcript (§2 `transcript`) every 2 s: only when the file changed, it reads the last 16 KB; when the
+newest user entry that is not a tool result is that marker, the session → `idle` (no reminders: the
+user stopped it). One marker stops one turn: the app remembers which marker it acted on for each
+session, so the same one read again (the next prompt or a `/compact` made the session `working` before
+Claude Code wrote anything new) does not stop the new turn. Only the marker's id is kept, nothing
+else of the transcript, and nothing is logged.
 
 ### settings.json entry (written by the installer / first run)
 
@@ -94,7 +99,7 @@ One UTF-8 JSON object per line, terminated by `\n`. Unknown fields must be ignor
 | `host` | from the ancestor processes of the helper: Claude Desktop → `desktop-code`; VS Code → `vscode`; otherwise `cli` |
 | `claude_pid` | the nearest ancestor Claude Code process (`core::procs`: the native installer's binary, npm's `bin/claude.exe` or its platform package's `claude`, Windows `claude.exe`, an old npm release under Node by its command line): used to drop the session when the process dies and to find its terminal window |
 | `term` | env vars that identify the terminal tab: Windows `WT_SESSION`; macOS `TERM_PROGRAM`, `TERM_SESSION_ID`, `ITERM_SESSION_ID`, `WEZTERM_PANE`, `KITTY_WINDOW_ID`, `KITTY_LISTEN_ON`; any `TMUX_PANE` and `TMUX` (the server's socket). macOS also `tty`: the controlling terminal of `claude_pid` (`/dev/ttys003`), which Terminal.app and iTerm2 can find a tab by. The app keeps the latest per session to bring that pane forward (tmux `select-pane`, `wezterm cli activate-pane`, `kitten @ focus-window`) |
-| `transcript` | `transcript_path` from the hook stdin JSON: to notice an interrupted turn (§1). The app reads it only under a `.claude/projects` folder (`.claude\projects` on Windows) and only a `.jsonl` file, so another process that writes to the pipe cannot make it read other files |
+| `transcript` | `transcript_path` from the hook stdin JSON: to notice an interrupted turn (§1). The app reads only an absolute path of the form `…/projects/<project>/<session>.jsonl` with no `..` in it (Claude's folder is `~/.claude` or wherever `CLAUDE_CONFIG_DIR` points), so another process that writes to the pipe cannot make it read other kinds of files |
 | `ts` | Unix time, milliseconds |
 
 Never forward prompt text, tool input or tool output. Privacy: only the fields above (tool names
@@ -116,7 +121,9 @@ Only the user's own processes may use the endpoint:
 - At most 16 clients are read at once and 64 KB per client; the app keeps at most 256 sessions.
 
 Helper rules — **the helper must never slow Claude Code down or change its behaviour**:
-- Connect timeout 200 ms. If the app is not running or the write fails, exit silently.
+- It gives up quickly: on Windows four tries to open the pipe (a 4 ms wait when it is busy, a 2 ms
+  pause when it is not there yet); on macOS a 200 ms limit on the write and 500 ms for the whole
+  run. If the app is not running or the write fails, exit silently.
 - **Always exit 0. Never write to stdout or stderr** (Claude Code feeds some hook stdout into the conversation).
 - No network, no files, no config reads. Target run time < 20 ms.
 
@@ -130,7 +137,7 @@ idle ──UserPromptSubmit──▶ working ──Stop──▶ waiting ──U
 ```
 
 - `waiting_since` = `ts` of the `Stop` (or of the first `attention` event). Shown as "waiting 5 min".
-- A session is dropped on `SessionEnd`, or when `claude_pid` no longer exists (checked every few seconds; Windows: 3 s).
+- A session is dropped on `SessionEnd`, or when `claude_pid` no longer exists (checked every 3 s).
 - The app keeps sessions in memory only.
 
 ## 5. Mascot behaviour (approved 2026-12-16)
@@ -143,7 +150,7 @@ the laptop clips and the permission scene are mirrored as a whole.
 
 | # | State | When | Clip |
 |---|---|---|---|
-| 1 | **working** | ≥ 1 session working (silent > 10 min counts as not working, unless a tool is running: `PreToolUse` with nothing after it, in a session whose process is alive) | `typing`; frame time by number of working sessions 1/2/3/4/≥5: 83/66/54/46/40 ms. If every working session is compacting: `compacting` |
+| 1 | **working** | ≥ 1 session working (silent > 10 min counts as not working, unless a tool is running: `PreToolUse` with nothing after it, in a session whose process is alive) | `typing`; frame time by number of working sessions 1/2/3/4/≥5: 83/66/53/45/39 ms (83 ms × 1, 0.8, 0.65, 0.55, 0.48, cut to whole ms). If every working session is compacting: `compacting` |
 | 2 | **needs permission** | nobody working, ≥ 1 session waiting for an approval or an answer | ladder below |
 | 3 | **waiting** | nobody working, ≥ 1 session waiting (also after an error) | ladder below |
 | 4 | **idle** | Claude running, nothing working or waiting, activity in the last 10 min | `idle` |
@@ -171,17 +178,27 @@ Clock = time since the **newest** reply (a new reply restarts the ladder).
 
 Modifiers:
 - **seen**: opening the list snoozes reminders for 15 min (sessions stay in the list).
-- **away**: no keyboard/mouse input for 5 min → no reminders, no walking, no bubbles; the ladder
-  clock keeps running. On return, if something waits: wake up if asleep, wave, bubble
+- **away**: no keyboard/mouse input for 5 min → no reminders, no walking, no bubbles (the "Error"
+  bubble too: nobody is there to read it; the `error` clip still plays); the ladder clock keeps
+  running. On return, if something waits: wake up if asleep, wave, bubble
   "Waiting for you 25 min · 2 chats" (longest wait, count), then idle for 15 min, then sleep.
   If nothing waits, a sleeping pet keeps sleeping.
-- **Do Not Disturb** (Windows notifications off / quiet hours / presentation): no bubbles.
-- **locked screen**: everything paused; re-evaluated on unlock.
-- Bubble: 8 s.
+- **not seen**: a full-screen app covers the bar the pet lives on (Windows: the taskbar; macOS:
+  §1.1 of docs/macos.md) → a reminder that is due waits, and the newest one due plays once when the
+  pet is seen again (a return that happened meanwhile is greeted then too); the ladder clock keeps
+  running, and the base state follows the sessions as always.
+- **Do Not Disturb** (Windows notifications off / quiet hours / presentation; macOS: a Focus, where
+  the app can tell, docs/macos.md §1.2): no bubbles.
+- **locked screen**: everything paused, the list and the menu closed; re-evaluated on unlock. The
+  sessions are still followed.
+- Bubble: 8 s. Opening the list ends it (seen); the menu only hides it while it is open.
 
 ### 5.4 Taskbar position, size and icons (Windows)
 The taskbar can be on any edge and small or default size. Bubbles and the list always open away
-from the taskbar.
+from the taskbar, and are kept on the screen. Beside a vertical bar the bubble's tail points at
+the pet two thirds of the frame down from its top. In the open list "waiting N min" is brought up
+to date every 30 s and when a session changes; a click on a row brings that session forward, a
+click beside the rows does nothing, Esc or a click elsewhere closes the list.
 
 **Size.** There are two pets with the same clips: full (52×38 frame) and compact (39×28, made from
 the full one by `tools/compact_atlas.py`). The app picks the biggest that fits the taskbar's
@@ -222,10 +239,12 @@ bar's status items act as icons. Places and sizes: docs/macos.md §1–4.
 Setting: **Default**, **New Year** or **Automatic** (New Year from 15 December to 15 January).
 New Year uses its own atlas with the same clips, each dressed in a knitted beanie and a red-green
 striped scarf, plus:
-- `hat_fall`: in the idle state only, every 3–6 min (random): the beanie slides off, the pet looks
-  at it, squats and puts it back on (~2.4 s).
+- `hat_fall`: in the idle state only, 3–6 min (random) after the pet became idle and every 3–6 min
+  while it stays idle: the beanie slides off, the pet looks at it, squats and puts it back on
+  (~2.4 s).
 - snow: a few pixels slowly falling around the pet all the time, whatever it does (drawn by the
-  app, behind the pet): white `#F2F2F2` on a dark taskbar; on a light one (Windows light mode)
+  app, behind the pet; moved every 60 ms: 3–7 pet pixels a second down, now and then one device
+  pixel sideways; after a pause it goes on from where it stopped): white `#F2F2F2` on a dark taskbar; on a light one (Windows light mode)
   two blue-greys at 2×2 pet pixels, `#6F87A8` for far flakes and `#4F6A8F` for near (faster)
   ones, so they show (a light taskbar is about `#DADDD6`).
 - on a light taskbar the pet's pale colours would vanish too, so they are swapped while drawing
@@ -237,7 +256,7 @@ striped scarf, plus:
 - in `knocked` the beanie flies off at the hit and lands beside the pet; the pet picks it up and
   puts it back on, and the scarf flutters while it tumbles and shakes (~2.1 s).
 
-### 5.6 Transitions (always played to the end, ≤ ~1 s)
+### 5.6 Transitions (always played to the end, ≤ ~1.4 s: `working_intro` is 1.33 s)
 
 | From → to | Played in between |
 |---|---|
@@ -294,8 +313,8 @@ activate the Claude Desktop window.
 The apps update themselves from the project's GitHub Releases (`releases/latest`: no drafts, no
 pre-releases). Only installed copies update; a development build never does.
 
-- **When:** right after the app starts, then every 24 h while it runs. A newer release found this
-  way is downloaded and installed at once, without asking.
+- **When:** right after the app starts, then every 24 h while it runs (15 min after a check that
+  failed). A newer release found this way is downloaded and installed at once, without asking.
 - **Menu:** "Check for updates" checks now. If a newer release exists the item becomes
   "Update to X.Y.Z" (installs on click); a bubble says the result: "Clawdy X.Y.Z is available",
   "Clawdy is up to date" or "Could not check for updates". While a check runs the item reads
@@ -311,9 +330,9 @@ pre-releases). Only installed copies update; a development build never does.
   choice, merges the hooks and starts the app again.
 - **Install (macOS):** the zip is unpacked with `ditto`; the new `Clawdy.app` must pass
   `codesign --verify --deep --strict`, and when the running app has a team identifier
-  (Developer ID) the new one must have the same. The running app is renamed into that folder,
-  the new one takes its place (same volume: two renames, undone if the second fails), it is
-  started with `open` and the old one quits; the next start deletes the folder. Login item,
+  (Developer ID) the new one must have the same. The running app and the new one change places
+  in one step (same volume: `renamex_np` with `RENAME_SWAP`, so there is never a moment without
+  an app), the new one is started with `open` and the old one quits; the next start deletes the folder. Login item,
   hooks (same helper path) and, with a Developer ID, the Accessibility permission stay. The
   manual download is `Clawdy-X.Y.Z.dmg` (the app and a link to Applications).
 - **Network:** one HTTPS request to `api.github.com` per check (no data about the user or Claude

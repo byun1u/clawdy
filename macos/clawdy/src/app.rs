@@ -4,13 +4,23 @@
 //! - The user's place and the Dock's side come from `settings` (the first run saves the
 //!   default). `--place` / `--side` on the command line override them for testing, unsaved.
 //! - The place used is the chosen one when it is available now; else the fallback
-//!   (`placement::layout`: a Dock side without room for every animation → the top bar). It goes back by itself when the chosen place returns.
+//!   (`placement::layout`: a Dock side without room for every animation → the top bar). It goes
+//!   back by itself when the chosen place returns.
 //! - Checked again when the settings change (read every 5 s: a few keys), when displays or
 //!   their scaling change (`NSApplicationDidChangeScreenParametersNotification`, which also
 //!   restarts the place for the new geometry), when an app launches or quits (the Dock's room),
 //!   and every 30 s. A light/dark switch or a new wallpaper (the top bar's look) restarts it too;
 //!   a restart keeps the same pet (`Player::moved`).
 //! - A locked screen pauses everything (`com.apple.screenIsLocked`), as on Windows.
+//! - A full-screen app (`look`, `screens::Cover`): the pet's windows do not show over it. It is
+//!   looked for when the Space changes, often for a moment after an app switch or a click, else
+//!   every 2 s. A status item is in the menu bar itself and is never covered (`item_full`).
+//! - The top bar place over an app's full-screen Space (`follow_bar`): a copy of the pet shows
+//!   in that app's menu bar while the bar is slid down, with its bubble and its clicks. The bar
+//!   gives no notice, so the mouse is followed by its move events (`watch_mouse`, `on_move`).
+//! - Spaces (`look`, `pin`, `set_spaces`): on a desktop the pet's windows are on every Space.
+//!   Next to an app's full-screen Space, and for a moment after an app came to the front, they
+//!   are on one Space and brought along to each desktop, so they never show in a full-screen one.
 //! - Updates (PROTOCOL §7, `update.rs`): checked at start and every 24 h, and from the menu.
 //! - States: hook events from the socket (`hooks.rs`) and the process watcher
 //!   (`procs.rs`) feed `core::sessions::Store`; `core::behavior::Brain` turns that into the base
@@ -63,15 +73,16 @@ use crate::hooks;
 use crate::l10n;
 use crate::list::{List, Row};
 use crate::menu::{Action, Item, Menu};
+use crate::menubar;
 use crate::placement::Why;
 use crate::placement::{self, Choice, PlaceKind, Placed, Side};
 use crate::procs::{self, Snapshot};
-use crate::screens::{self, Cover};
+use crate::screens::{self, BarMouse, Cover};
 use crate::settings;
 use crate::topbar::{self, TopBar};
 use crate::update;
 use clawdy_core::i18n::Language;
-use objc2_app_kit::{NSApplication, NSWindowCollectionBehavior};
+use objc2_app_kit::NSApplication;
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
 
 /// Make sure of the hooks this often (ms).
@@ -91,15 +102,29 @@ const COVER_FRAME_FOR_MS: u64 = 500;
 /// After an app came to the front, the pet stays on this desktop this long (ms): long enough
 /// for a switch to the app's full-screen Space to end and be noticed.
 const PIN_MS: u64 = 1_500;
-/// Over an app's full-screen Space the mouse is looked at this often (ms); the menu bar slides
-/// down this long after the mouse reached the top edge and goes this long after it left the bar
-/// (measured on the M4, macOS 27, at 30 fps: 0.22–0.24 s and 0.13–0.19 s; the copy at 125 ms
-/// went with the bar within a frame in four runs).
+/// Over an app's full-screen Space the menu bar slides down this long after the mouse reached
+/// the top edge and goes this long after it left the bar (ms; measured on the M4, macOS 27, at
+/// 30 fps: 0.22–0.24 s and 0.13–0.19 s). The copy went with the bar within a frame when the
+/// mouse was read every 25 ms and these were 195 and 125: it showed 200–225 ms after the mouse
+/// arrived and went 125–150 ms after it left. Now that the mouse's own events say when, these
+/// are the middles of those.
+const REVEAL_MS: u64 = 212;
+const HIDE_MS: u64 = 137;
+/// The mouse is followed there by its move events (`App::watch_mouse`), so nothing runs while
+/// it rests away from the bar. Looked at this often (ms) only while the bar is slid down (a
+/// menu that keeps it has no event for its closing, and the mouse's leaving came 6–66 ms late
+/// as an event, measured on the M1: the copy stayed up to four frames after the bar), and when
+/// the events could not be had.
 const BAR_MS: u64 = 25;
-const REVEAL_MS: u64 = 195;
-const HIDE_MS: u64 = 125;
+/// And this often (ms) in any case: a mouse moved with no event (another program put it there).
+const BAR_IDLE_MS: u64 = 500;
 /// Meanwhile the Spaces are read this often (ms): the full-screen Space gone means a look now.
+/// Leaving full screen takes a key or a click, and the Spaces list says so about 0.7 s later
+/// (measured): often for `SPACE_INPUT_MS` after any input, else at the idle pace (a film runs
+/// for hours; an app that leaves full screen by itself is still noticed).
 const SPACE_MS: u64 = 100;
+const SPACE_IDLE_MS: u64 = 250;
+const SPACE_INPUT_MS: u64 = 2_000;
 /// A full-screen window still on the pet's Space this long after it pinned the pet hides it (ms).
 const COVER_SETTLE_MS: u64 = 1_000;
 /// Check the place again at least this often (ms).
@@ -146,6 +171,8 @@ enum Msg {
     Chat(desktop::Chat),
     Procs(Snapshot),
     Update(UpdateNews),
+    /// A bubble to show: no Focus is on (`App::say`).
+    Bubble(String),
 }
 
 /// What an update worker thread reports (PROTOCOL §7).
@@ -248,6 +275,8 @@ fn on_click(e: &NSEvent, ours: bool) {
     let Ok(mut a) = app.try_borrow_mut() else {
         return;
     };
+    // whatever the click opens or closes (the list, the menu), the next tick is a whole one
+    a.rest_at = 0;
     let window = if ours { e.window(mtm) } else { None };
     let p = NSEvent::mouseLocation();
     if let Some(w) = window.as_deref() {
@@ -261,10 +290,11 @@ fn on_click(e: &NSEvent, ours: bool) {
             return;
         }
         if a.list.owns(w) {
+            // a row: that session comes forward; beside the rows nothing happens (as on Windows)
             if let Some(t) = a.list.clicked(p) {
                 focus::focus(t);
+                a.list.close();
             }
-            a.list.close();
             return;
         }
         // a click on the bubble opens the list (as on Windows)
@@ -307,12 +337,26 @@ fn on_click(e: &NSEvent, ours: bool) {
     poke();
 }
 
+/// The mouse moved while an app's full-screen Space is shown (`App::watch_mouse`): a tick now
+/// when it came to the screen's top edge or the menu bar's zone, or left them.
+fn on_move() {
+    let (Some(mtm), Some(app)) = (MainThreadMarker::new(), APP.with(|a| a.borrow().clone())) else {
+        return;
+    };
+    let moved = app
+        .try_borrow()
+        .is_ok_and(|a| a.watch_bar && screens::bar_mouse(mtm, a.bar_keep) != a.bar_seen);
+    if moved {
+        poke();
+    }
+}
+
 /// Wakes the main thread now (from any thread).
-fn poke() {
+pub(crate) fn poke() {
     DispatchQueue::main().exec_async(|| {
         if let (Some(mtm), Some(app)) = (MainThreadMarker::new(), APP.with(|a| a.borrow().clone()))
         {
-            wake(app, mtm);
+            wake(app, mtm, false);
         }
     });
 }
@@ -321,6 +365,46 @@ fn unix_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// The processes that may own the menu bar's Focus item: `MenuBarAgent` (macOS 27), Control
+/// Centre (before it). Main thread.
+fn focus_owners() -> Vec<i32> {
+    ["com.apple.MenuBarAgent", "com.apple.controlcenter"]
+        .iter()
+        .filter_map(|id| {
+            objc2_app_kit::NSRunningApplication::runningApplicationsWithBundleIdentifier(
+                &NSString::from_str(id),
+            )
+            .firstObject()
+            .map(|a| a.processIdentifier())
+        })
+        .collect()
+}
+
+/// The user set the Focus item to show always (System Settings → Control Centre): then it
+/// says nothing about a Focus being on, and one must not be assumed. Control Centre keeps such
+/// choices per host as a number with bit 16 for "always" (seen on the M1, macOS 27.3:
+/// `KeyboardBrightness` 18 shown always, `Spotlight` 8 hidden; no `FocusModes` key with the
+/// default "when active"; the key's name is from earlier systems, to check on a Mac set so).
+fn focus_item_always() -> bool {
+    use objc2_core_foundation::{
+        CFNumber, CFPreferencesCopyValue, CFString, kCFPreferencesCurrentHost,
+        kCFPreferencesCurrentUser,
+    };
+    let value = unsafe {
+        CFPreferencesCopyValue(
+            &CFString::from_static_str("FocusModes"),
+            &CFString::from_static_str("com.apple.controlcenter"),
+            kCFPreferencesCurrentUser,
+            kCFPreferencesCurrentHost,
+        )
+    };
+    value
+        .as_deref()
+        .and_then(|v| v.downcast_ref::<CFNumber>())
+        .and_then(|n| n.as_i64())
+        .is_some_and(|n| n & 16 != 0)
 }
 
 /// Time since the last keyboard or mouse input (no permission needed).
@@ -351,13 +435,21 @@ struct App {
     /// An app's full-screen Space is shown: the menu bar is followed (`follow_bar`).
     watch_bar: bool,
     /// The menu bar is slid down over it now; the mouse at the top edge since, out of the bar
-    /// since; the next look at the mouse.
+    /// since; the next look at the bar that is due without a mouse move (`follow_bar`).
     bar_shown: bool,
     top_since: Option<u64>,
     left_since: Option<u64>,
     bar_at: u64,
+    /// Where the mouse was at the last look, and the monitor of its moves (`watch_mouse`).
+    bar_seen: BarMouse,
+    mouse: Option<Retained<AnyObject>>,
     /// The next look at the Spaces while one of an app's full-screen Spaces is shown.
     space_at: u64,
+    /// The last tick found the screen locked.
+    was_locked: bool,
+    /// When the rest of a tick is next due (the pet's frame, the settings, the bubble): a tick
+    /// that is due only for the bar or the Space before that stops there (`tick`). 0: now.
+    rest_at: u64,
     /// A shown bar stays while the mouse is this far from the screen's top (points).
     bar_keep: f64,
     /// The click target is over the pet's copy in a full-screen Space's menu bar.
@@ -491,8 +583,12 @@ pub fn run(mtm: MainThreadMarker, over: Overrides) -> bool {
         bar_shown: false,
         top_since: None,
         left_since: None,
-        bar_at: 0,
+        bar_at: u64::MAX,
+        bar_seen: BarMouse::default(),
+        mouse: None,
         space_at: 0,
+        was_locked: false,
+        rest_at: 0,
         bar_keep: 0.0,
         hit_in_full: false,
         cover_since: 0,
@@ -513,7 +609,7 @@ pub fn run(mtm: MainThreadMarker, over: Overrides) -> bool {
     }
     let app = Rc::new(RefCell::new(app));
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
-    wake(app, mtm);
+    wake(app, mtm, false);
     true
 }
 
@@ -524,7 +620,7 @@ fn log(msg: &str) {
         let t = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0.0, |d| d.as_secs_f64() % 1000.0);
-        eprintln!("clawdy app {t:.2}: {msg}");
+        eprintln!("clawdy app {t:.4}: {msg}");
     }
 }
 
@@ -584,6 +680,7 @@ fn observe(
         let locked = locked.clone();
         let block = RcBlock::new(move |_n: NonNull<NSNotification>| {
             locked.set(on);
+            menubar::pause(on);
             poke();
         });
         out.push(unsafe {
@@ -597,7 +694,10 @@ fn observe(
         });
     }
     let screen = restart.clone();
-    let screen_block = RcBlock::new(move |_n: NonNull<NSNotification>| screen.set(true));
+    let screen_block = RcBlock::new(move |_n: NonNull<NSNotification>| {
+        screen.set(true);
+        poke();
+    });
     out.push(unsafe {
         NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
             Some(NSApplicationDidChangeScreenParametersNotification),
@@ -608,7 +708,10 @@ fn observe(
     });
     // light/dark appearance switched: the bar's look and the snow follow (restart)
     let theme = restart.clone();
-    let theme_block = RcBlock::new(move |_n: NonNull<NSNotification>| theme.set(true));
+    let theme_block = RcBlock::new(move |_n: NonNull<NSNotification>| {
+        theme.set(true);
+        poke();
+    });
     out.push(unsafe {
         NSDistributedNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
             Some(&NSString::from_str(
@@ -627,7 +730,10 @@ fn observe(
         ]
     } {
         let dirty = dirty.clone();
-        let block = RcBlock::new(move |_n: NonNull<NSNotification>| dirty.set(true));
+        let block = RcBlock::new(move |_n: NonNull<NSNotification>| {
+            dirty.set(true);
+            poke();
+        });
         out.push(unsafe {
             ws.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block)
         });
@@ -689,17 +795,27 @@ impl App {
     /// Looks for a full-screen app and moves the pet's windows on (`screens::Cover`).
     /// `switched`: the Space shown just changed.
     fn look(&mut self, mtm: MainThreadMarker, now: u64, switched: bool) {
-        let mut full = screens::full_screen_app(mtm);
+        let spaces = screens::spaces();
+        let own_space = spaces.is_some_and(|s| s.current_full);
+        let mut full = screens::full_screen_app(mtm, spaces);
         // a status item lives in the menu bar itself: over a full-screen app it slides down with
         // the bar and goes on living there (the user's wish), so it is never covered; only its
         // snow panel is, and its bubble while the bar is up
-        self.item_full = false;
+        let was_item_full = std::mem::replace(&mut self.item_full, false);
+        if let Host::TopBar(t) = &mut self.host {
+            t.set_full_spaces(mtm, spaces.is_none_or(|s| s.any_full));
+        }
         if let Host::TopBar(t) = &mut self.host
             && t.in_bar()
         {
-            t.cover_snow(full, screens::spaces().is_some_and(|s| s.current_full));
+            t.cover_snow(full, own_space);
             self.item_full = full;
             full = false;
+        }
+        if self.item_full && !was_item_full {
+            // as for the panel below: no list or menu left over a full-screen app
+            self.list.close();
+            self.menu.close();
         }
         let on_space = || match &self.host {
             Host::TopBar(t) => t.on_active_space(),
@@ -742,10 +858,14 @@ impl App {
         // an app's own full-screen Space is shown: follow its menu bar (`follow_bar`)
         let watch = matches!(self.host, Host::TopBar(_))
             && (next == Cover::Away || self.item_full)
-            && screens::spaces().is_some_and(|s| s.current_full);
+            && own_space;
         if watch != self.watch_bar {
             self.watch_bar = watch;
-            self.bar_at = now;
+            self.watch_mouse(watch);
+            // a mouse resting at the top edge since an earlier full-screen Space does not count
+            self.top_since = None;
+            self.left_since = None;
+            self.space_at = now;
             if !watch {
                 // the full-screen Space is going: macOS still says so for ~0.7 s and the
                 // app's window covers the display a moment longer; look often meanwhile
@@ -765,7 +885,7 @@ impl App {
         if switched {
             self.pinned_until = 0;
         }
-        let every = now >= self.pinned_until && screens::spaces().is_some_and(|s| !s.next_to_full);
+        let every = now >= self.pinned_until && spaces.is_some_and(|s| !s.next_to_full);
         self.set_spaces(every);
         // a desktop came to the front: the pet goes there
         if switched && !every {
@@ -784,31 +904,67 @@ impl App {
     /// mouse reaches the screen's top edge and stays while the mouse is in it or a menu is open.
     /// A status item needs no copy of the pet (macOS slides it down with the bar), only of its
     /// snow, and `bar_shown` for its bubble.
+    /// Called on every tick while that Space is shown; `bar_at` is when the next one is due for
+    /// the bar (the mouse's moves bring their own, `on_move`).
     fn follow_bar(&mut self, mtm: MainThreadMarker, now: u64) {
         let Host::TopBar(t) = &mut self.host else {
             return;
         };
+        // without the mouse's events it is looked at often; with them, now and then
+        let mut next = now
+            + if self.mouse.is_some() {
+                BAR_IDLE_MS
+            } else {
+                BAR_MS
+            };
+        let mut stays = false;
         let shown = self.watch_bar && {
             let m = screens::bar_mouse(mtm, self.bar_keep);
+            self.bar_seen = m;
             if !m.at_top {
                 self.top_since = None;
             }
-            // a menu of the bar open keeps it (read only while the mouse is out of the bar)
-            let keep = m.in_bar || (self.bar_shown && screens::menu_open(mtm));
-            if keep {
+            // a menu of the bar open keeps it (read only while the mouse is out of the bar); a
+            // menu closes with no notice
+            let menu = self.bar_shown && !m.in_bar && screens::menu_open(mtm, t.bar_h());
+            if menu {
+                next = now + BAR_MS;
+            }
+            if m.in_bar || menu {
                 self.left_since = None;
             }
-            if m.always {
+            if screens::bar_stays_in_full_screen() {
+                // it does not come and go: nothing to look at often
+                stays = true;
                 true
             } else if self.bar_shown {
-                // the bar goes `HIDE_MS` after the mouse left it, at once
-                keep || now < *self.left_since.get_or_insert(now) + HIDE_MS
+                // the bar goes `HIDE_MS` after the mouse left it
+                m.in_bar || menu || {
+                    if self.left_since.is_none() {
+                        log("the mouse left the menu bar of a full-screen app");
+                    }
+                    let until = *self.left_since.get_or_insert(now) + HIDE_MS;
+                    next = next.min(until);
+                    now < until
+                }
             } else if m.at_top {
-                now >= *self.top_since.get_or_insert(now) + REVEAL_MS
+                if self.top_since.is_none() {
+                    log("the mouse at the top edge over a full-screen app");
+                }
+                let at = *self.top_since.get_or_insert(now) + REVEAL_MS;
+                if now < at {
+                    next = next.min(at);
+                }
+                now >= at
             } else {
                 false
             }
         };
+        if shown && !stays {
+            // while the bar is down the mouse is also looked at: its leaving is told late
+            next = next.min(now + BAR_MS);
+        }
+        self.bar_at = if self.watch_bar { next } else { u64::MAX };
         if !shown {
             self.left_since = None;
         }
@@ -822,6 +978,21 @@ impl App {
         }
         self.bar_shown = shown;
         t.mirror(mtm, shown);
+    }
+
+    /// Follows the mouse by its move events while an app's full-screen Space is shown (`on_move`;
+    /// mouse events need no permission). Not otherwise: every move anywhere would wake the app.
+    fn watch_mouse(&mut self, on: bool) {
+        if on && self.mouse.is_none() {
+            let mask = NSEventMask::MouseMoved
+                | NSEventMask::LeftMouseDragged
+                | NSEventMask::RightMouseDragged
+                | NSEventMask::OtherMouseDragged;
+            let block = RcBlock::new(|_e: NonNull<NSEvent>| on_move());
+            self.mouse = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(mask, &block);
+        } else if !on && let Some(m) = self.mouse.take() {
+            unsafe { NSEvent::removeMonitor(&m) };
+        }
     }
 
     /// The pet's windows on every Space or on this one.
@@ -874,13 +1045,20 @@ impl App {
                         Some(OneShot::Done) => self.request(Shot::Done),
                         Some(OneShot::Error) => {
                             self.request(Shot::Error);
-                            let text = self.i18n.t("bubble.error");
-                            self.say(text);
+                            // away: nobody is there to read it (PROTOCOL §5.3)
+                            if user_idle_ms() < clawdy_core::behavior::AWAY_MS {
+                                let text = self.i18n.t("bubble.error");
+                                self.say(text);
+                            }
                         }
                         None => {}
                     }
                 }
                 Msg::Update(news) => self.on_update(news),
+                Msg::Bubble(text) => {
+                    log("bubble");
+                    self.bubble_text = Some((text, unix_ms() + BUBBLE_MS));
+                }
                 Msg::Chat(chat) => self.on_chat(chat),
                 Msg::Procs(snap) => {
                     if snap.claude_running && !self.claude_running {
@@ -962,12 +1140,18 @@ impl App {
             last_activity: self.last_activity.max(self.store.last_event),
             user_idle_ms: user_idle_ms(),
             snooze_until: self.snooze_until,
+            unseen: self.unseen(),
         };
         let (base, remind) = self.brain.decide(&world);
+        // the beanie falls 3-6 minutes after the pet became idle, and every 3-6 while it stays
+        // so (PROTOCOL §5.5): not at once on coming back to idle after a long time of work
+        let hat_in = 180_000 + (now.wrapping_mul(2_654_435_761) % 180_000);
+        if base == Base::Idle && self.last_base != Some(Base::Idle) {
+            self.next_hat_fall = now + hat_in;
+        }
         if self.new_year && base == Base::Idle && now >= self.next_hat_fall {
             self.request(Shot::HatFall);
-            // next time in 3-6 minutes (as on Windows)
-            self.next_hat_fall = now + 180_000 + (now.wrapping_mul(2_654_435_761) % 180_000);
+            self.next_hat_fall = now + hat_in;
         }
         let now = world.now;
         if self.last_base != Some(base) {
@@ -1028,15 +1212,19 @@ impl App {
             Host::TopBar(t) => t.anchor(mtm),
             Host::Dock(d) => d.anchor(),
         };
-        self.bubble.hide(); // back after the list closes if its time is not over (Windows)
+        // seen: the bubble does not come back when the list closes (as on Windows; after the
+        // menu it does, `show_bubble`)
+        self.bubble.hide();
+        self.bubble_text = None;
         self.snooze_until = unix_ms() + SNOOZE_MS;
         let rows = self.rows();
         self.list.open(mtm, rows, (x, y, toward), &self.i18n);
     }
 
     /// The menu: three groups (where Clawdy lives with its side, theme, language), each a row
-    /// with the current value and a submenu; then start at login, Accessibility (while not
-    /// granted) and quit.
+    /// with the current value and a submenu; then start at login, the move to Applications
+    /// item (opened straight from a download), Accessibility (while not granted), the update
+    /// item (check, or install the one found) and quit.
     fn menu_items(&self, mtm: MainThreadMarker) -> Vec<Item> {
         let t = &self.i18n;
         let r = screens::dock_readings(mtm);
@@ -1049,7 +1237,7 @@ impl App {
         // where Clawdy lives: the offered places (one not available now says why; it can still be
         // chosen, Clawdy goes there when it returns), then the side for the chosen place
         let mut places = Vec::new();
-        for p in placement::offered() {
+        for p in placement::PLACES {
             let l = placement::layout(
                 &r,
                 Choice {
@@ -1084,7 +1272,7 @@ impl App {
             let current = self.choice.dock_side;
             let room = placement::dock_sides(&r);
             for (side, key) in [(Side::Left, left), (Side::Right, right)] {
-                let ok = self.choice.place != PlaceKind::Dock || room.contains(&side);
+                let ok = room.contains(&side);
                 let mut e = Item::entry(t.t(key), current == side, Action::Side(side));
                 if let Item::Entry { note, enabled, .. } = &mut e {
                     *enabled = ok;
@@ -1199,7 +1387,7 @@ impl App {
                 self.dirty.set(true);
             }
             Action::Side(side) => {
-                settings::set_side(self.choice.place, side);
+                settings::set_dock_side(side);
                 self.choice.dock_side = side;
                 self.over.side = None;
                 self.restart.set(true);
@@ -1207,7 +1395,7 @@ impl App {
             Action::Theme(th) => {
                 settings::set_theme(th);
                 self.over.new_year = false;
-                self.settings_read = 0; // re-read now: the look restarts the place
+                self.settings_read = 0; // re-read now: the place takes the new look
             }
             Action::Language(l) => {
                 settings::set_language(l);
@@ -1344,15 +1532,15 @@ impl App {
         // over a full-screen app: clicks only on the pet's copy in the slid-down menu bar
         let in_full_bar = self.cover != Cover::Shown && self.bar_shown;
         if self.cover != Cover::Shown && !in_full_bar {
-            self.hit.orderOut(None); // no clicks caught over a full-screen app
+            if self.hit.isVisible() {
+                self.hit.orderOut(None); // no clicks caught over a full-screen app
+            }
             return;
         }
         if in_full_bar != self.hit_in_full {
             self.hit_in_full = in_full_bar;
             if in_full_bar {
-                self.hit.setCollectionBehavior(NSWindowCollectionBehavior(
-                    screens::EVERY.0 | NSWindowCollectionBehavior::FullScreenAuxiliary.0,
-                ));
+                self.hit.setCollectionBehavior(screens::EVERY_FULL);
             } else {
                 screens::set_spaces(&self.hit, self.every);
             }
@@ -1388,16 +1576,37 @@ impl App {
         }
     }
 
-    /// Shows a bubble for 8 s (PROTOCOL §5.3). Focus / Do Not Disturb has no public API on
-    /// macOS (docs/macos.md §1): away and snooze are the brain's.
+    /// Shows a bubble for 8 s (PROTOCOL §5.3), unless a Focus (Do Not Disturb) is on. macOS
+    /// tells an app that only through the menu bar's Focus item, which needs Accessibility
+    /// (`ax::shows_focus`, docs/macos.md §1.2): it is asked off the main thread (another app
+    /// answers), so the bubble comes a few ms after the clip. When it cannot be told (no
+    /// Accessibility, the item set to show always, no answer) the bubble shows. Away and snooze
+    /// are the brain's.
     fn say(&mut self, text: String) {
-        self.bubble_text = Some((text, unix_ms() + BUBBLE_MS));
+        let pids = if ax::trusted() && !focus_item_always() {
+            focus_owners()
+        } else {
+            Vec::new()
+        };
+        if pids.is_empty() {
+            self.bubble_text = Some((text, unix_ms() + BUBBLE_MS));
+            return;
+        }
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            if pids.iter().any(|&pid| ax::shows_focus(pid) == Ok(true)) {
+                log("a Focus is on: no bubble");
+                return;
+            }
+            let _ = tx.send(Msg::Bubble(text));
+            poke();
+        });
     }
 
     /// The bubble follows the pet while it shows.
     fn show_bubble(&mut self, mtm: MainThreadMarker) {
         match &self.bubble_text {
-            // hidden while the list or the menu is open, the text kept (as on Windows)
+            // hidden while the menu is open or the pet is unseen, the text kept (as on Windows)
             Some((_, until))
                 if unix_ms() < *until
                     && (self.list.is_open()
@@ -1439,6 +1648,73 @@ impl App {
         self.state_since = self.now();
     }
 
+    /// What runs whether the pet is seen or not (a full-screen app may cover it for hours): the
+    /// settings read every 5 s, the hooks every 10 min, the update check every 24 h.
+    fn upkeep(&mut self, mtm: MainThreadMarker, now: u64) {
+        // updates: right after the start, then every 24 h (installed copies only, PROTOCOL §7)
+        let unix = unix_ms();
+        if unix >= self.update.next_check {
+            self.update.next_check = unix + UPDATE_EVERY_MS;
+            if hooks::installed_copy() && !self.demo() {
+                self.check_updates(false);
+            }
+        }
+        if now - self.settings_read < SETTINGS_MS {
+            return;
+        }
+        self.settings_read = now;
+        self.watch_desktop(); // Accessibility may have been granted since
+        // hooks again now and then: Claude installed later, a moved Claude folder, a moved app
+        if now >= self.hooks_at {
+            self.hooks_at = now + HOOKS_EVERY_MS;
+            std::thread::spawn(hooks::ensure);
+        }
+        let c = effective(settings::load(), &self.over);
+        if (c.place, c.dock_side) != (self.choice.place, self.choice.dock_side) {
+            self.choice = c;
+            self.dirty.set(true);
+        }
+        // a new wallpaper may turn the bar light or dark (read on a desktop only: the pet's
+        // place is not started again over a full-screen app for what that Space may say)
+        if self.cover == Cover::Shown && !self.item_full {
+            let w = wallpaper(mtm);
+            if w != self.wallpaper {
+                self.wallpaper = w;
+                // the Dock's look follows the system theme, not the wallpaper
+                if matches!(self.host, Host::TopBar(_)) {
+                    self.restart.set(true);
+                }
+            }
+        }
+        // the theme setting or the date (15 December, 16 January) changed the look
+        let new_year = self.over.new_year || settings::new_year_now();
+        if new_year != self.new_year {
+            self.new_year = new_year;
+            // in place, as on Windows: the pet goes on with what it was doing
+            match &mut self.host {
+                Host::TopBar(t) => t.set_theme(new_year, now),
+                Host::Dock(d) => d.set_theme(new_year, now),
+            }
+        }
+    }
+
+    /// When the next look at a full-screen app's menu bar or its Space is due (`follow_bar`).
+    fn bar_due(&self) -> u64 {
+        if self.watch_bar {
+            self.bar_at.min(self.space_at)
+        } else {
+            u64::MAX
+        }
+    }
+
+    /// The pet is not seen now (PROTOCOL §5.3 "not seen"): a full-screen app is over its bar
+    /// (and its bar is not slid down over that app), or its Dock hides itself and is hidden.
+    /// A reminder that is due waits for it to be seen.
+    fn unseen(&self) -> bool {
+        ((self.cover != Cover::Shown || self.item_full) && !self.bar_shown)
+            || matches!(&self.host, Host::Dock(d) if !d.visible())
+    }
+
     /// Decides the place again; moves the pet when it changed (or must restart).
     fn check(&mut self, mtm: MainThreadMarker, restart: bool) {
         let w = want(mtm, self.choice);
@@ -1461,10 +1737,19 @@ impl App {
             }
         };
         self.host = start_host(mtm, w, self.new_year);
-        // the new place's windows are on every desktop: look at a full-screen app again
+        // the new place's windows start shown: look at a full-screen app again (what was
+        // known of the menu bar over one went with the old place and its copy)
         self.cover = Cover::Shown;
         screens::apply_cover(&self.hit, Cover::Shown, false);
         self.covered_at = 0;
+        self.item_full = false;
+        self.watch_bar = false;
+        self.watch_mouse(false);
+        self.bar_shown = false;
+        self.bar_at = u64::MAX;
+        self.top_since = None;
+        self.left_since = None;
+        self.hit_in_full = false;
         // the new place's windows start on this Space: decide again at the next look
         self.every = false;
         screens::set_spaces(&self.hit, false);
@@ -1478,11 +1763,12 @@ impl App {
 
 /// Ticks, then schedules the next tick. A wake-up from an event starts a new timer chain and
 /// the older timer does nothing when it fires.
-fn wake(app: Rc<RefCell<App>>, mtm: MainThreadMarker) {
+/// `timer`: the tick was due (else something happened: an event, a notice, a click).
+fn wake(app: Rc<RefCell<App>>, mtm: MainThreadMarker, timer: bool) {
     // a nested run loop (a system call inside a tick) may run a queued wake-up while the app is
     // borrowed: then just try again in a moment instead of panicking
     let delay_ms = match app.try_borrow_mut() {
-        Ok(mut a) => tick(&mut a, mtm),
+        Ok(mut a) => tick(&mut a, mtm, timer),
         Err(_) => 10,
     };
     let generation = GEN.with(|g| {
@@ -1491,7 +1777,7 @@ fn wake(app: Rc<RefCell<App>>, mtm: MainThreadMarker) {
     });
     let block = RcBlock::new(move |_t: NonNull<NSTimer>| {
         if GEN.with(Cell::get) == generation {
-            wake(app.clone(), mtm);
+            wake(app.clone(), mtm, true);
         }
     });
     let timer = unsafe {
@@ -1501,37 +1787,66 @@ fn wake(app: Rc<RefCell<App>>, mtm: MainThreadMarker) {
     unsafe { NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
 }
 
-fn tick(a: &mut App, mtm: MainThreadMarker) -> u64 {
-    // a locked screen pauses everything (animation, reminders, bubbles); the unlock wakes it
+fn tick(a: &mut App, mtm: MainThreadMarker, timer: bool) -> u64 {
+    // a locked screen pauses everything (animation, reminders, bubbles); the unlock wakes it.
+    // The sessions are still followed, as on Windows: an event wakes this tick, and left in the
+    // queue they would pile up (a process list every 5 s) and all count as of the unlock.
     if a.locked.get() {
+        a.was_locked = true;
+        a.drain();
         a.bubble.hide();
         a.list.close();
         a.menu.close();
         return 60_000;
     }
+    if std::mem::take(&mut a.was_locked) {
+        // unlocked: the bar is read again now (its reader waits while the screen is locked)
+        match &a.host {
+            Host::TopBar(t) => t.read_bar(),
+            Host::Dock(d) => d.read_bar(),
+        }
+    }
     let now = a.now();
-    // a full-screen app hides the Dock and the menu bar: the pet hides with them, as on Windows
-    // (a child of the taskbar); the sessions are still followed (`screens::Cover`). Space
-    // switches are handled when they happen (`space_switched`); here a window as big as the
-    // display on the pet's desktop (an app going full screen), looked for often for a moment
-    // after an app switch or a click, else every 2 s.
+    // a full-screen app hides the Dock and the menu bar: the pet does not show over it
+    // (`screens::Cover`), but the sessions are still followed. In the top bar place the pet
+    // shows in that app's menu bar while it is slid down (`follow_bar`, below). Space switches
+    // are handled when they happen (the `switched` block in `observe`, `App::look`); here a
+    // window as big as the display on the pet's desktop (an app going full screen), looked for
+    // often for a moment after an app switch or a click, else every 2 s.
     if a.space.replace(false) {
         a.covered_at = now;
         a.cover_fast_until = now + COVER_FAST_FOR_MS;
     }
-    // over an app's full-screen Space: the mouse and the menu bar, often (no window list), and
-    // whether that Space is still shown (leaving full screen by the keyboard brings no Space
-    // notice: the next slow look came up to 2 s late, measured)
-    if a.watch_bar && now >= a.bar_at {
-        a.bar_at = now + BAR_MS;
+    // over an app's full-screen Space: the mouse and the menu bar (`follow_bar`), and whether
+    // that Space is still shown (leaving full screen by the keyboard brings no Space notice:
+    // the next slow look came up to 2 s late, measured)
+    let bar_was = a.bar_shown;
+    if a.watch_bar {
         if now >= a.space_at {
-            a.space_at = now + SPACE_MS;
+            a.space_at = now
+                + if user_idle_ms() < SPACE_INPUT_MS {
+                    SPACE_MS
+                } else {
+                    SPACE_IDLE_MS
+                };
             if !screens::spaces().is_some_and(|s| s.current_full) {
                 a.covered_at = now;
             }
         }
         a.follow_bar(mtm, now);
     }
+    // a tick that was due only for a full-screen app's bar or Space, and found nothing new: the
+    // rest (the pet's frame, the settings, the bubble) is not due yet, and there are several
+    // such ticks a second for as long as a film runs
+    if timer && a.watch_bar && a.bar_shown == bar_was && now < a.covered_at && now < a.rest_at {
+        return a
+            .rest_at
+            .min(a.covered_at)
+            .min(a.bar_due())
+            .saturating_sub(now)
+            .max(1);
+    }
+    a.rest_at = 0;
     if now >= a.covered_at {
         // every frame for the first moment (an app's own full-screen window shows a frame or
         // two after the click), then every 100 ms, then the slow look
@@ -1550,60 +1865,21 @@ fn tick(a: &mut App, mtm: MainThreadMarker) -> u64 {
         // in it (the list and the menu close when the app goes full screen: `look`)
         a.bubble.hide();
     }
+    a.drain();
+    a.upkeep(mtm, now);
     if matches!(a.cover, Cover::Pinned | Cover::Hidden) {
-        a.drain();
         return a.covered_at.saturating_sub(now).max(1);
     }
     if a.item_full && !a.bar_shown {
-        // a status item over an app's full-screen Space, the bar up: unseen, so the pet waits
-        // (as the panel's pet when covered) and comes back in the pose it left in
-        a.drain();
-        let bar = if a.watch_bar { a.bar_at } else { u64::MAX };
-        return a.covered_at.min(bar).saturating_sub(now).max(1);
+        // a status item over an app's full-screen Space, its menu bar slid away: unseen, so the
+        // pet waits (as the panel's pet when covered) and comes back in the pose it left in
+        return a.covered_at.min(a.bar_due()).saturating_sub(now).max(1);
     }
-    a.drain();
     if a.demo() && now - a.state_since >= STATE_MS {
         if a.over.state.is_none() {
             a.state = (a.state + 1) % STATES.len();
         }
         a.enter_state();
-    }
-    if now - a.settings_read >= SETTINGS_MS {
-        a.settings_read = now;
-        a.watch_desktop(); // Accessibility may have been granted since
-        // hooks again now and then: Claude installed later, a moved Claude folder, a moved app
-        if now >= a.hooks_at {
-            a.hooks_at = now + HOOKS_EVERY_MS;
-            std::thread::spawn(hooks::ensure);
-        }
-        let c = effective(settings::load(), &a.over);
-        if (c.place, c.dock_side) != (a.choice.place, a.choice.dock_side) {
-            a.choice = c;
-            a.dirty.set(true);
-        }
-        // a new wallpaper may turn the bar light or dark
-        let w = wallpaper(mtm);
-        if w != a.wallpaper {
-            a.wallpaper = w;
-            // the Dock's look follows the system theme, not the wallpaper
-            if matches!(a.host, Host::TopBar(_)) {
-                a.restart.set(true);
-            }
-        }
-        // the theme setting or the date (15 December, 16 January) changed the look
-        let new_year = a.over.new_year || settings::new_year_now();
-        if new_year != a.new_year {
-            a.new_year = new_year;
-            a.restart.set(true);
-        }
-    }
-    // updates: right after the start, then every 24 h (installed copies only, PROTOCOL §7)
-    let unix = unix_ms();
-    if unix >= a.update.next_check {
-        a.update.next_check = unix + UPDATE_EVERY_MS;
-        if hooks::installed_copy() && !a.demo() {
-            a.check_updates(false);
-        }
     }
     let restart = a.restart.replace(false);
     if restart || a.dirty.replace(false) || now - a.checked >= CHECK_MS {
@@ -1616,7 +1892,15 @@ fn tick(a: &mut App, mtm: MainThreadMarker) -> u64 {
         a.decide()
     };
     let host_ms = match &mut a.host {
-        Host::TopBar(t) => t.tick(mtm, now, base),
+        Host::TopBar(t) => {
+            let ms = t.tick(mtm, now, base);
+            if t.take_host_changed() {
+                // a panel is covered by a full-screen app, a status item is not: decided
+                // again now, not at the next slow look
+                a.covered_at = now;
+            }
+            ms
+        }
         Host::Dock(d) => d.tick(mtm, now, base),
     };
     a.show_bubble(mtm);
@@ -1645,17 +1929,12 @@ fn tick(a: &mut App, mtm: MainThreadMarker) -> u64 {
         .map_or(u64::MAX, |(_, until)| until.saturating_sub(unix_ms()) + 1);
     // the next look for a full-screen app (often right after a Space or app switch)
     let cover_ms = a.covered_at.saturating_sub(now);
-    let bar_ms = if a.watch_bar {
-        a.bar_at.saturating_sub(now)
-    } else {
-        u64::MAX
-    };
-    host_ms
-        .min(cover_ms)
-        .min(bar_ms)
+    let bar_ms = a.bar_due().saturating_sub(now);
+    let rest_ms = host_ms
         .min(state_ms)
         .min(settings_ms)
         .min(list_ms)
-        .min(bubble_ms)
-        .max(1)
+        .min(bubble_ms);
+    a.rest_at = now.saturating_add(rest_ms);
+    rest_ms.min(cover_ms).min(bar_ms).max(1)
 }

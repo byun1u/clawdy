@@ -1,5 +1,6 @@
-//! What the pet should be doing (docs/PROTOCOL.md §5.1, §5.3). Pure logic, no Win32: the app
-//! feeds a `World` snapshot every tick and gets back the base state plus a reminder to play.
+//! What the pet should be doing (docs/PROTOCOL.md §5.1, §5.3). Pure logic, no OS calls: each
+//! app feeds a `World` snapshot (the time in it) every tick and gets back the base state plus a
+//! reminder to play.
 
 use crate::sessions::Wait;
 
@@ -30,6 +31,9 @@ pub struct World {
     pub user_idle_ms: u64,
     /// Reminders are skipped until then (the user opened the list).
     pub snooze_until: u64,
+    /// The pet is not seen now: a full-screen app covers the bar it lives on (PROTOCOL §5.3).
+    /// A reminder that is due waits for the pet to be seen again.
+    pub unseen: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,8 +108,11 @@ impl Brain {
 
     pub fn decide(&mut self, w: &World) -> (Base, Option<Reminder>) {
         let away_now = w.user_idle_ms >= AWAY_MS;
-        let came_back = self.away && !away_now;
-        self.away = away_now;
+        // a return while the pet is not seen is greeted when it is seen
+        let came_back = self.away && !away_now && !w.unseen;
+        if !(self.away && w.unseen) {
+            self.away = away_now;
+        }
         let snoozed = w.now < w.snooze_until;
 
         if w.working > 0 {
@@ -114,7 +121,8 @@ impl Brain {
                 let elapsed = w.now.saturating_sub(wait.newest);
                 self.track(wait.newest, wait.attention, elapsed);
                 let d = due(elapsed, wait.attention);
-                if d > self.fired {
+                // not seen: the step is not counted, so it is still due when the pet is seen
+                if d > self.fired && !w.unseen {
                     self.fired = d;
                     if wait.attention && !snoozed && !away_now {
                         remind = Some(Reminder::BubbleOnly);
@@ -144,7 +152,7 @@ impl Brain {
                 self.fired = due(elapsed, wait.attention);
             }
             let d = due(elapsed, wait.attention);
-            if d > self.fired {
+            if d > self.fired && !w.unseen {
                 self.fired = d;
                 if remind.is_none() && !away_now && !snoozed && self.return_until.is_none() {
                     remind = Some(if wait.attention {
@@ -239,6 +247,101 @@ mod tests {
         assert_eq!(bases[6], Base::Waiting(Phase::Walk));
         assert_eq!(bases[36], Base::Waiting(Phase::Idle));
         assert_eq!(bases[50], Base::Waiting(Phase::Sleep));
+    }
+
+    /// Runs minute by minute with the pet not seen in `unseen` (minutes, inclusive).
+    fn run_unseen(
+        attention: bool,
+        minutes: u64,
+        unseen: std::ops::RangeInclusive<u64>,
+    ) -> Vec<u64> {
+        let mut b = Brain::default();
+        let mut at = vec![];
+        for m in 0..=minutes {
+            let w = World {
+                unseen: unseen.contains(&m),
+                ..world(m * MIN, wait(0, attention))
+            };
+            if b.decide(&w).1.is_some() {
+                at.push(m);
+            }
+        }
+        at
+    }
+
+    #[test]
+    fn a_reminder_due_while_the_pet_is_not_seen_waits() {
+        // covered from minute 4 to 7: the 5 min reminder plays at 8, the rest on time
+        assert_eq!(run_unseen(false, 40, 4..=7), vec![8, 10, 20, 35]);
+        // covered over three steps (a film): one reminder when it is seen again, not three
+        assert_eq!(run_unseen(false, 40, 3..=24), vec![25, 35]);
+        // covered past the end of the ladder: still one reminder, however late
+        assert_eq!(run_unseen(false, 120, 1..=99), vec![100]);
+        // needs permission reminds at once: also that one waits
+        assert_eq!(run_unseen(true, 12, 0..=2), vec![3, 5, 10]);
+        // never covered: the ladder as it is
+        assert_eq!(run_unseen(false, 40, 100..=100), vec![5, 10, 20, 35]);
+    }
+
+    #[test]
+    fn the_base_state_follows_the_sessions_while_not_seen() {
+        let mut b = Brain::default();
+        let unseen = |now, w| World {
+            unseen: true,
+            ..world(now, w)
+        };
+        assert_eq!(
+            b.decide(&unseen(0, wait(0, false))).0,
+            Base::Waiting(Phase::Stand)
+        );
+        assert_eq!(
+            b.decide(&unseen(6 * MIN, wait(0, false))).0,
+            Base::Waiting(Phase::Walk)
+        );
+        assert_eq!(
+            b.decide(&unseen(36 * MIN, wait(0, false))).0,
+            Base::Waiting(Phase::Idle)
+        );
+        let working = World {
+            working: 2,
+            ..unseen(37 * MIN, None)
+        };
+        assert_eq!(b.decide(&working).0, Base::Working { sessions: 2 });
+    }
+
+    #[test]
+    fn a_return_while_not_seen_is_greeted_when_seen() {
+        let mut b = Brain::default();
+        let w = |m: u64, idle: u64, unseen: bool| World {
+            user_idle_ms: idle,
+            unseen,
+            ..world(m * MIN, wait(0, false))
+        };
+        assert_eq!(b.decide(&w(1, 0, false)).1, None);
+        // away from minute 2, back at minute 12 while a full-screen app is in front
+        assert_eq!(b.decide(&w(8, 6 * MIN, false)).1, None);
+        assert_eq!(b.decide(&w(12, 0, true)).1, None);
+        assert_eq!(b.decide(&w(13, 0, true)).1, None);
+        // the app is left: greeted now, once
+        assert!(matches!(
+            b.decide(&w(14, 0, false)).1,
+            Some(Reminder::Return { .. })
+        ));
+        assert_eq!(b.decide(&w(15, 0, false)).1, None);
+    }
+
+    #[test]
+    fn a_bubble_only_reminder_waits_too() {
+        let mut b = Brain::default();
+        let w = |m: u64, unseen: bool| World {
+            working: 1,
+            unseen,
+            ..world(m * MIN, wait(0, true))
+        };
+        assert_eq!(b.decide(&w(0, true)).1, None);
+        assert_eq!(b.decide(&w(1, true)).1, None);
+        assert_eq!(b.decide(&w(2, false)).1, Some(Reminder::BubbleOnly));
+        assert_eq!(b.decide(&w(3, false)).1, None);
     }
 
     #[test]

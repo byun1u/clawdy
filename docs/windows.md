@@ -134,32 +134,99 @@ yet. Before the next Windows release, on the PC:
       gets them too; a per-user Claude Desktop is found (toasts, focus, `desktop-code`).
       Not covered: Claude Code from an old npm release under `node.exe` (its command line is
       not read on Windows); Git Bash/mintty and other ConPTY hosts: does a click focus them?
+- [ ] **Shared code changed on 2026-12-19** (a review of everything written on the Macs; `core`
+      tests cover each, none has run on Windows):
+      - `--install-hooks` / `--uninstall-hooks` without `--settings` now go through every
+        settings file the app keeps hooks in (`core::hooks_install::apply_everywhere`):
+        `~\.claude` and `%CLAUDE_CONFIG_DIR%`. Before, the uninstaller left the hooks of a moved
+        Claude folder behind, pointing at a deleted helper. Check: set `CLAUDE_CONFIG_DIR` as a
+        user variable, install, see our hooks in both files, uninstall, see them gone from both.
+      - `ensure_file` stops at once when `settings.json` exists but cannot be read or is not
+        valid JSON at that moment (`apply_to_file` already refused to write then; a file that
+        became readable between the two reads had its hooks pointed at this copy).
+      - One interruption marker stops one turn (`InterruptWatch` remembers the marker's `uuid`
+        per session). Check: press Esc in a turn, type a new prompt at once: the pet must type,
+        not go idle; `/compact` after an interrupted turn must show compacting.
+      - A session that asks for a permission is watched too. Check: reject a tool call at the
+        permission prompt: the pet must stop the needs-permission scene and go idle within ~2 s,
+        with no reminders at 5/10/20/35 min.
+
+- [ ] **Both apps behave the same** (the owner's decisions of 2026-12-21, PROTOCOL §2, §5.3–§5.5;
+      written on the Mac, type-checked for Windows, never run there). Check each on the PC:
+      - *Not seen* (`App::unseen`, `SHQueryUserNotificationState` asked once a second:
+        `QUNS_BUSY` or `QUNS_RUNNING_D3D_FULL_SCREEN`): with a session waiting, keep a video in
+        full screen on the main monitor from minute 4 to minute 7. No reminder at 5 min; one
+        wave with its bubble within a second of leaving full screen; the 10 min one on time.
+        Then a full-screen app on a second monitor, the main taskbar in view: reminders must
+        come on time (if they wait, the foreground window's monitor must be asked too).
+      - *No "Error" bubble while away*: no input for over 5 min, then a `StopFailure`: the
+        `error` clip, no bubble, "error" in the list. With input: the bubble for 8 s.
+      - *Beanie*: New Year theme, a session working for over 6 min, then ended: no fall at
+        once; the first 3–6 min later.
+      - *Bubble kept on the screen* (`bubble.rs` `origin`, the tail moves along the body): pet
+        on the left with centred icons, a long bubble: all of it on the screen, the tail's tip
+        over the pet; while the pet walks the tail follows and the body stays. On the right
+        and beside a vertical taskbar it looks as before. Repeat at 150 % and 200 %.
+      - *Snow after a pause*: lock for a minute, unlock: the flakes go on from where they
+        were. And measure the snow's step: the code steps at the first 25 ms tick after 60 ms,
+        the Mac every 60 ms exactly; if Windows really steps every 62 or 75 ms, say so.
+      - *Lock*: the list open, Win+L, unlock: the list is gone; the same with the menu.
+      - *Helper*: `"tmux"` is in the message (null outside tmux); Claude Code from an old npm
+        release under `node.exe` gets its `claude_pid` (`NtQueryInformationProcess`, class 60,
+        on a handle with `PROCESS_QUERY_LIMITED_INFORMATION`); the helper still takes < 20 ms
+        with a `node.exe` ancestor; the release build links (`ntdll` through `windows-sys`
+        `Wdk_System_Threading`) and starts on Windows 10 and 11.
+      - *Hooks*: after the app starts, `settings.json` has 14 Clawdy hooks (`PostCompact` is
+        new; an older install's 13 are written again). `/compact` at the prompt of a session
+        that is not waiting: "compacting" while it runs, then idle, not typing on.
+      - Not done, the owner's open decision: Claude Desktop chats as on macOS (not cleared
+        when the window comes to the front). Windows only sees the toasts, so it cannot know
+        the user answered a chat; it needs the window read through UI Automation first.
+
+Answered from the Mac on 2026-12-19, no PC needed: the Windows CI run on `d20ad21` is green (fmt,
+clippy, tests, release build, installer); the release binaries carry the same icons, version info
+and manifest as v0.1.6; the old and the new `Player` gave the same frame, position and mirroring
+in over 60 million compared ticks (ticks 15–2000 ms apart and stalls over 4.5 s), and differ only
+after a stall of 2–4.5 s, when a frame can show up to a second earlier (the changed pause rule
+above); the contact shadow is the same in 512,000 frames.
 
 ## Architecture
 
-`anim`, `scenes`, `behavior`, `sessions`, `hooks_install` and the string tables of `i18n` live in
-the shared crate `core/` (`clawdy-core`, also used by the macOS app); the rest is in `windows/clawdy`.
+The platform-free logic lives in the shared crate `core/` (`clawdy-core`, also used by the macOS
+app): `anim`, `scenes`, `behavior`, `sessions`, `fit`, `hooks_install`, `i18n`, `procs` and
+`release`. The rest is in `windows/clawdy`.
 Check from a Mac: `cargo check --target x86_64-pc-windows-msvc --all-targets` in `windows/`
 (resources are embedded only when building on Windows).
 
+Windows modules (`windows/clawdy/src/`):
+
 | Module | Responsibility |
 |---|---|
-| `main` | Windows, message loop, the pet window (a child of `Shell_TrayWnd`, fallback: top-most popup; per-pixel alpha via `UpdateLayeredWindow`), layout and size choice, menu commands, the second pet's window |
+| `main` | Windows, message loop, the pet window (a child of `Shell_TrayWnd`, fallback: top-most popup; per-pixel alpha via `UpdateLayeredWindow`), layout and size choice, menu commands, the second pet's window; reads the system language for `core::i18n` |
 | `taskbar` | Find `Shell_TrayWnd`, read the buttons with UI Automation, compute the free zones and the icon list |
-| `anim` | The sprite atlases (default/New Year × full/compact) and the clip player (transitions, knocked, scripted scenes) |
-| `scenes` | Scripted scenes on a vertical taskbar: hops, the higher done jump, the second pet coming down the icons |
-| `behavior` | The mascot's base state and the reminder ladder (PROTOCOL §5.1–5.3) |
-| `sessions` | Session model (PROTOCOL §4) |
 | `ipc` | Named pipe server `\\.\pipe\clawdy-<USERNAME>` (one thread per client) |
 | `desktop_toasts` | Claude Desktop chat notifications from the Windows notification database (PROTOCOL §6) |
-| `procs` | Is Claude running, which Claude processes exist (polled every 3 s) |
+| `procs` | Is Claude running (any `claude.exe`), which processes exist (polled every 3 s) |
 | `bubble`, `popup`, `menu` | The speech bubble, the waiting list and the right-click menu (own windows, system light/dark theme) |
 | `focus` | Bring a session's existing window or terminal tab to the front |
 | `gfx` | GDI helpers: DIB surfaces, rounded shapes, text |
-| `settings`, `i18n` | Saved settings and autostart; UI strings (system language read in `main`) |
-| `hooks_install` | Merge/remove our hooks in `~/.claude/settings.json` |
-| `update` | Updates from GitHub Releases (PROTOCOL §7) |
+| `settings` | Saved settings and autostart |
+| `update` | Updates from GitHub Releases (PROTOCOL §7): the download and the install (the release reading is `core::release`) |
 | `clawdy-hook` (crate) | The hook helper: reads the hook JSON, sends one line to the pipe, always exits 0 |
+
+Shared modules (`core/src/`, no OS calls):
+
+| Module | Responsibility |
+|---|---|
+| `anim` | The sprite atlases (default/New Year × full/compact) and the clip player (transitions, knocked, scripted scenes) |
+| `scenes` | Scripted scenes on a vertical taskbar: hops, the higher done jump, the second pet coming down the icons |
+| `behavior` | The mascot's base state and the reminder ladder (PROTOCOL §5.1–5.3) |
+| `sessions` | Session model (PROTOCOL §4); noticing an interrupted turn in the end of a transcript |
+| `fit` | The pet's size and its top within the bar, and the knock rule (PROTOCOL §5.4): `pet_size`, `pet_top`, `knock_dir` |
+| `hooks_install` | Merge/remove our hooks in `~/.claude/settings.json` |
+| `i18n` | UI strings from `shared/i18n/*.json`, compiled in |
+| `procs` | Telling Claude Code, Claude Desktop and VS Code-like editors by the executable's path (on Windows: the hook helper, `focus`, `main`) |
+| `release` | Reading GitHub's latest release: version, this platform's asset, its size and SHA-256 (PROTOCOL §7) |
 
 ## Taskbar layout facts (Windows 11, verified 2026-12-16)
 
@@ -207,7 +274,9 @@ integer scale from the taskbar's thickness (PROTOCOL §5.4): full on the default
 compact on the 32-px small one and on 48-px side bars; at 150 % full ×2 on 72 px. On a vertical taskbar
 the frame is centred across the bar, stands at the bottom of its zone, faces the desktop and moves by
 scripted hops (`scenes.rs`); `Player.x` is then the frame's top along y. Bubbles, the list and the
-menu open away from the taskbar (above, below or beside it) and stay on the screen.
+menu open away from the taskbar (above, below or beside it). The list and the menu are kept on
+the screen (`popup::place`, `menu.rs`). The bubble is not: it is centred on the pet, tail at the
+pet, with no clamp to the screen's edges (`bubble::origin`).
 
 The UIA probe also returns every taskbar button's span along the taskbar (`Layout::icons`, tray
 excluded). They give the path of the second pet in the needs-permission scene on a vertical
@@ -239,7 +308,8 @@ Re-layout triggers: `TaskbarCreated` (Explorer restart, re-embed), `WM_SETTINGCH
 ## PoC 2–3 results (2026-12-16)
 - Hook helper → named pipe → session store → mascot state: Idle → Working (typing) → Waiting
   (wave + bubble at the reminder, then walking) → back home. Helper run time 3–9 ms incl. process start.
-- `--install-hooks` on a copy of a real `settings.json`: the user's 3 hooks kept, 13 Clawdy hooks added,
+- `--install-hooks` on a copy of a real `settings.json`: the user's 3 hooks kept, Clawdy's hooks added (13
+  then; 14 with `PostCompact` since 2026-12-21),
   re-install idempotent, uninstall restores the original byte-for-byte as JSON, backup written.
 - Bubble (layered top-most window, GDI text with alpha restored inside the shape) and the waiting
   list (DWM rounded corners, dark/light from `SystemUsesLightTheme`) render correctly; uk strings OK.

@@ -1,7 +1,9 @@
 //! The Dock place (docs/macos.md §4): a click-through panel in the Dock's strip beside its icons,
-//! left or right of them (above or below them on a side Dock). The pet stands on the icons'
-//! line (`placement::dock_ground`), walks the zone on a bottom Dock and hops on a side one, as
-//! on the Windows horizontal and vertical taskbars.
+//! left or right of them (above or below them on a side Dock). On a bottom Dock the pet is
+//! sized from the icons' line (`placement::dock_ground`) and stands where the Dock's glass ends
+//! (`placement::DOCK_FLOOR`); on a side Dock it is sized from the strip and centred across it.
+//! It walks the zone on a bottom Dock and hops on a side one, as on the Windows horizontal and
+//! vertical taskbars.
 //!
 //! - **Icons at rest**: `placement::dock_length` centred on the display, from the tile and
 //!   separator counts (AX counts them in the Dock's `AXList`; without AX the Dock preferences,
@@ -41,7 +43,7 @@ use clawdy_core::fit::{Span, knock_dir};
 
 use crate::ax;
 use crate::bubble::Toward;
-use crate::menubar::{self, Bar, Observers, Watch};
+use crate::menubar::{self, Bar, Observers, Reads};
 use crate::pet::{GuestLayer, PetLayer, StepSnow};
 use crate::placement::{self, Choice, DockEdge, Layout, PlaceKind, Placed, Readings, Rect, Side};
 use crate::screens::{self, Cover};
@@ -133,8 +135,11 @@ impl Hover {
                     let primary_h = me.primary_h();
                     let frame = menubar::dock_pid().and_then(ax::dock_frame);
                     if let (Some(f), Some((edge, _, d))) = (frame, area) {
-                        me.shown
-                            .store(on_screen(f, edge, d, primary_h), Ordering::Relaxed);
+                        let shown = on_screen(f, edge, d, primary_h);
+                        if me.shown.swap(shown, Ordering::Relaxed) != shown {
+                            // the pet fades with the Dock's slide: its next tick may be far
+                            crate::app::poke();
+                        }
                     }
                     let ext =
                         frame
@@ -157,7 +162,7 @@ impl Hover {
         }
     }
 
-    /// Mouse moved (main thread, global monitor): over the Dock's strip or not.
+    /// Mouse moved (the event tap's thread, `on_mouse`): over the Dock's strip or not.
     fn mouse(&self, p: NSPoint) {
         let Some((edge, t, f)) = self.area.lock().ok().and_then(|a| *a) else {
             return;
@@ -167,10 +172,12 @@ impl Hover {
             DockEdge::Left => p.x <= f.x + t,
             DockEdge::Right => p.x >= f.max_x() - t,
         };
-        if over != self.on.swap(over, Ordering::Relaxed)
-            && over
-            && let Some(t) = self.thread.lock().ok().and_then(|t| t.clone())
-        {
+        if over == self.on.swap(over, Ordering::Relaxed) {
+            return;
+        }
+        // the pet's ticks follow the mouse over the Dock: the next one may be far
+        crate::app::poke();
+        if over && let Some(t) = self.thread.lock().ok().and_then(|t| t.clone()) {
             t.unpark();
         }
     }
@@ -296,7 +303,7 @@ pub struct DockPet {
     hover: Hover,
     /// The Dock's strip thickness at the last layout (the visible frame), to notice resizes.
     strip: f64,
-    _watch: Watch,
+    _watch: Observers,
     _observers: Observers,
     /// An app launched or quit: read the layout again.
     dirty: Rc<Cell<bool>>,
@@ -313,7 +320,7 @@ pub fn start(mtm: MainThreadMarker, new_year: bool, side: Side) -> Option<DockPe
         place: PlaceKind::Dock,
         dock_side: side,
     };
-    let bar = ax::trusted().then(Bar::start);
+    let bar = ax::trusted().then(|| Bar::start(Reads::Dock));
     let primary_h = screens::screens(mtm).first().map_or(0.0, |s| s.frame.h);
     // magnification needs AX: without it the magnified Dock cannot be read
     let hover = if bar.is_some() {
@@ -511,7 +518,8 @@ fn make_panel(mtm: MainThreadMarker, zone: Rect) -> Retained<NSPanel> {
     // clicks reach what is under it (the pet's own clicks: the hit panel, app.rs)
     panel.setIgnoresMouseEvents(true);
     panel.setLevel(LEVEL);
-    // all Spaces, not over fullscreen apps (§1.1: the Dock hides there too)
+    // on one Space, brought along to each desktop (`screens::FOLLOW`; `set_spaces` changes it),
+    // never into an app's full-screen Space (§1.1: the Dock hides there too)
     panel.setCollectionBehavior(screens::FOLLOW);
     if let Some(view) = panel.contentView() {
         view.setWantsLayer(true);
@@ -751,13 +759,17 @@ impl DockPet {
                 ..
             } => (
                 l.zone.max_x(),
-                l.zone.max_y() - pos - l.pet.h / 2.0,
+                l.zone.max_y() - pos - l.pet.h * 2.0 / 3.0,
                 Toward::Right,
             ),
             Placed::Dock {
                 edge: DockEdge::Right,
                 ..
-            } => (l.zone.x, l.zone.max_y() - pos - l.pet.h / 2.0, Toward::Left),
+            } => (
+                l.zone.x,
+                l.zone.max_y() - pos - l.pet.h * 2.0 / 3.0,
+                Toward::Left,
+            ),
             _ => (
                 l.zone.x + pos + l.pet.w / 2.0,
                 l.zone.max_y(), // the bubble keeps its 2-pixel gap itself
@@ -820,6 +832,39 @@ impl DockPet {
         match self.layout.place {
             Placed::Dock { side, .. } => side,
             _ => self.choice.dock_side,
+        }
+    }
+
+    /// The pet's theme changed (the setting, or the date under Automatic): the other atlas and
+    /// the snow, where the pet is, as on Windows. The place is not started again: a pet that
+    /// walks goes on walking.
+    pub fn set_theme(&mut self, new_year: bool, now: u64) {
+        if new_year == self.new_year {
+            return;
+        }
+        self.new_year = new_year;
+        self.atlas = Atlas::load_for(new_year, self.layout.pet.compact, !self.dark);
+        self.player.atlas_changed(&self.atlas, now);
+        self.pet.invalidate();
+        // the second pet is drawn again in the new theme when it next shows
+        if let Some(g) = self.guest.take() {
+            g.panel.orderOut(None);
+        }
+        self.snow = None;
+        self.snow = new_snow(
+            &self.panel,
+            &self.layout,
+            self.cell,
+            self.scale,
+            new_year,
+            !self.dark,
+        );
+    }
+
+    /// Reads the Dock again now (the screen was unlocked).
+    pub fn read_bar(&self) {
+        if let Some(bar) = &self.bar {
+            bar.poke();
         }
     }
 

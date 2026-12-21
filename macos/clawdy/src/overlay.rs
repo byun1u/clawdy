@@ -6,9 +6,7 @@
 
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
-use objc2_app_kit::{
-    NSBackingStoreType, NSColor, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
-};
+use objc2_app_kit::{NSBackingStoreType, NSColor, NSWindow, NSWindowStyleMask};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use objc2_quartz_core::{CALayer, CATextLayer};
@@ -40,12 +38,7 @@ pub fn show(mtm: MainThreadMarker) -> Vec<Retained<NSWindow>> {
         window.setHasShadow(false);
         window.setIgnoresMouseEvents(true);
         window.setLevel(LEVEL);
-        window.setCollectionBehavior(
-            NSWindowCollectionBehavior::CanJoinAllSpaces
-                | NSWindowCollectionBehavior::Stationary
-                | NSWindowCollectionBehavior::FullScreenAuxiliary
-                | NSWindowCollectionBehavior::IgnoresCycle,
-        );
+        window.setCollectionBehavior(crate::screens::EVERY_FULL);
         let view = window.contentView().expect("content view");
         view.setWantsLayer(true);
         let root = view.layer().expect("layer");

@@ -128,9 +128,9 @@ A moved Claude folder (`CLAUDE_CONFIG_DIR`) gets the hooks too, when the app can
 ### Windows 11
 **You need:** Windows 11 and Claude (Claude Code in a terminal or VS Code, and/or Claude Desktop). Nothing else: no runtimes, no Python.
 
-1. Download `Clawdy-Setup-x.y.z.exe` from the [latest release](../../releases/latest). The installer is not code-signed yet, so Windows may say it protected your PC: click **More info**, then **Run anyway**.
+1. Download `Clawdy-Setup-x.y.z.exe` from the [latest release](../../releases/latest).
 2. Run it. No admin rights needed (it installs for your user into `%LOCALAPPDATA%\Programs\Clawdy`).
-   Until the builds are code-signed, Windows SmartScreen may say "Windows protected your PC": click **More info → Run anyway**.
+   The installer is not code-signed yet, so Windows SmartScreen may say "Windows protected your PC": click **More info**, then **Run anyway**.
 3. Clawdy appears on your taskbar. Start a Claude session and watch it get to work.
 
 Uninstall it from Windows Settings → Apps like any other app: its hooks are removed from `~/.claude/settings.json`, everything else stays.

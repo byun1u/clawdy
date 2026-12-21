@@ -20,6 +20,7 @@ pub const EVENTS: &[(&str, Option<&str>)] = &[
     ("SubagentStart", None),
     ("SubagentStop", None),
     ("PreCompact", None),
+    ("PostCompact", None),
     ("Stop", None),
     ("StopFailure", None),
 ];
@@ -99,10 +100,16 @@ fn our_helpers(settings: &Value) -> Vec<String> {
     out
 }
 
-/// A hook command (`hook_command`) back to the helper's path.
+/// A hook command (`hook_command`, in either form) back to the helper's path.
 fn command_path(command: &str) -> PathBuf {
+    let c = command.trim();
+    // the guarded form: `[ -x "<path>" ] && "<path>" || true`
+    let quoted = match c.strip_prefix(GUARD) {
+        Some(rest) => rest.find("\" ]").map_or(rest, |end| &rest[..=end]),
+        None => c,
+    };
     PathBuf::from(
-        command
+        quoted
             .trim()
             .trim_matches('"')
             .replace("\\$", "$")
@@ -110,30 +117,89 @@ fn command_path(command: &str) -> PathBuf {
     )
 }
 
+/// How the guarded form of the hook command begins (`guarded`).
+const GUARD: &str = "[ -x ";
+
 /// Keeps our hooks in one settings file pointing at `helper` (PROTOCOL §1): adds them when there
 /// are none; points them at `helper` when they point at a helper that no longer exists (the app
 /// was moved or deleted); leaves hooks of another copy whose helper still exists (a development
 /// build, a second install). Nothing when Claude's folder is missing. Returns whether it wrote.
 pub fn ensure_file(path: &Path, helper: &Path) -> Result<bool, InstallError> {
     let command = hook_command(helper);
-    let text = std::fs::read_to_string(path).unwrap_or_default();
-    let settings: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    // A file that cannot be read or understood now is not "a file without our hooks": it is
+    // left alone here, as `apply_to_file` leaves it (another program may be writing it), and
+    // looked at again at the next pass. Read as empty, a file that became readable between
+    // the two reads had its hooks pointed here though another copy's helper exists.
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e.into()),
+    };
+    let settings: Value = if text.trim().is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_str(&text).map_err(|_| InstallError::InvalidJson)?
+    };
     let ours = our_helpers(&settings);
-    if ours.contains(&command) || ours.iter().any(|c| command_path(c).is_file()) {
+    let mine = command_path(&command);
+    // another copy whose helper still exists keeps its hooks
+    if ours
+        .iter()
+        .any(|c| command_path(c) != mine && command_path(c).is_file())
+    {
+        return Ok(false);
+    }
+    // ours, as this version writes them (the same command for every event): nothing to do. An
+    // older version's are written again: it knew fewer events, or wrote the command another way.
+    if ours == [command.clone()] && complete(&settings, &command) {
         return Ok(false);
     }
     apply_to_file(path, Some(&command))
 }
 
-/// The helper's path as the hook command: forward slashes, in double quotes, with `$` and the
-/// backtick escaped (Claude Code runs hooks through a POSIX shell on Windows too).
+/// Every event in `EVENTS` has a hook with `command`.
+fn complete(settings: &Value, command: &str) -> bool {
+    EVENTS.iter().all(|(event, _)| {
+        settings
+            .get("hooks")
+            .and_then(|h| h.get(*event))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|g| g.get("hooks").and_then(Value::as_array))
+            .flatten()
+            .any(|h| h.get("command").and_then(Value::as_str) == Some(command))
+    })
+}
+
+/// The hook command for `helper`. On Windows the helper's path in quotes (`quoted`): the
+/// uninstaller removes the hooks with the app. Elsewhere guarded (`guarded`): an app is deleted
+/// by moving it to the Trash, nothing runs then, and the hooks it leaves must not fail.
 pub fn hook_command(helper: &Path) -> String {
+    if cfg!(windows) {
+        quoted(helper)
+    } else {
+        guarded(helper)
+    }
+}
+
+/// The helper's path: forward slashes, in double quotes, with `$` and the backtick escaped
+/// (Claude Code runs hooks through a POSIX shell on Windows too).
+fn quoted(helper: &Path) -> String {
     let path = helper
         .to_string_lossy()
         .replace('\\', "/")
         .replace('$', "\\$")
         .replace('`', "\\`");
     format!("\"{path}\"")
+}
+
+/// Runs the helper only when it is there: `[ -x "<path>" ] && "<path>" || true`. With the app
+/// gone the hook does nothing and succeeds, instead of "command not found" on every event of
+/// every Claude Code session.
+fn guarded(helper: &Path) -> String {
+    let q = quoted(helper);
+    format!("{GUARD}{q} ] && {q} || true")
 }
 
 pub(crate) fn is_ours(hook: &Value) -> bool {
@@ -224,6 +290,34 @@ fn shape_ok(settings: &Value) -> bool {
         Some(Value::Object(hooks)) => hooks.values().all(Value::is_array),
         Some(_) => false,
     }
+}
+
+/// Install (`Some(command)`) or uninstall (`None`) in every settings file the app keeps hooks
+/// in (`settings_paths`): what `--install-hooks` and `--uninstall-hooks` do without a
+/// `--settings` path. An uninstall that looked only at `~/.claude` left the hooks of a moved
+/// Claude folder behind, pointing at a helper that is gone. Returns each file with its result.
+pub fn apply_everywhere(
+    config_dir: Option<&Path>,
+    command: Option<&str>,
+) -> Vec<(PathBuf, Result<bool, InstallError>)> {
+    settings_paths(config_dir)
+        .into_iter()
+        .map(|path| {
+            let result = apply_to_file(&path, command);
+            (path, result)
+        })
+        .collect()
+}
+
+/// The exit code for `apply_everywhere`'s results: 0 when a file was handled and none failed
+/// for a reason other than its folder not being there (the default folder is missing when
+/// Claude's folder was moved); else 1.
+pub fn exit_code(results: &[(PathBuf, Result<bool, InstallError>)]) -> i32 {
+    let ok = results.iter().any(|r| r.1.is_ok());
+    let failed = results
+        .iter()
+        .any(|r| matches!(r.1, Err(InstallError::InvalidJson | InstallError::Io(_))));
+    i32::from(!ok || failed)
 }
 
 /// File-level install (`Some(command)`) or uninstall (`None`):
@@ -399,15 +493,91 @@ mod tests {
     #[test]
     fn the_hook_command_is_quoted_for_a_posix_shell() {
         assert_eq!(
-            hook_command(Path::new(
+            quoted(Path::new(
                 r"C:\Users\me\AppData\Local\Programs\Clawdy\clawdy-hook.exe"
             )),
             r#""C:/Users/me/AppData/Local/Programs/Clawdy/clawdy-hook.exe""#
         );
         assert_eq!(
-            hook_command(Path::new(r"C:\Users\a$b`c\clawdy-hook.exe")),
+            quoted(Path::new(r"C:\Users\a$b`c\clawdy-hook.exe")),
             r#""C:/Users/a\$b\`c/clawdy-hook.exe""#
         );
+    }
+
+    #[test]
+    fn the_guarded_command_does_nothing_when_the_helper_is_gone() {
+        let helper = Path::new("/Applications/My Apps/Clawdy.app/Contents/MacOS/clawdy-hook");
+        let cmd = guarded(helper);
+        assert_eq!(
+            cmd,
+            r#"[ -x "/Applications/My Apps/Clawdy.app/Contents/MacOS/clawdy-hook" ] && "/Applications/My Apps/Clawdy.app/Contents/MacOS/clawdy-hook" || true"#
+        );
+        // ours by the marker, and both forms give the helper's path back
+        assert!(is_ours(&json!({ "command": cmd })));
+        assert_eq!(command_path(&cmd), helper);
+        assert_eq!(command_path(&quoted(helper)), helper);
+        let odd = Path::new("/Users/a$b`c/Clawdy.app/Contents/MacOS/clawdy-hook");
+        assert_eq!(command_path(&guarded(odd)), odd);
+        // as a shell runs it: success and no output with the helper missing; the helper runs
+        // (and gets the hook's stdin) when it is there
+        if cfg!(unix) {
+            let dir = std::env::temp_dir().join(format!("clawdy guard {}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let helper = dir.join("clawdy-hook");
+            let run = |cmd: &str| {
+                std::process::Command::new("/bin/sh")
+                    .args(["-c", cmd])
+                    .output()
+                    .unwrap()
+            };
+            let gone = run(&guarded(&helper));
+            assert!(gone.status.success());
+            assert!(gone.stdout.is_empty() && gone.stderr.is_empty());
+            std::fs::write(&helper, "#!/bin/sh\necho ran\n").unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let there = run(&guarded(&helper));
+            assert!(there.status.success());
+            assert_eq!(String::from_utf8_lossy(&there.stdout), "ran\n");
+            // a helper that fails does not make the hook fail either
+            std::fs::write(&helper, "#!/bin/sh\nexit 3\n").unwrap();
+            assert!(run(&guarded(&helper)).status.success());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn hooks_of_an_older_version_are_written_again() {
+        let dir = std::env::temp_dir().join(format!("clawdy-upgrade-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = dir.join("settings.json");
+        let helper = dir.join("clawdy-hook");
+        std::fs::write(&helper, "").unwrap();
+        let read = || -> Value {
+            serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap()
+        };
+        // an older version: the plain quoted command, and no PostCompact hook yet
+        let mut old = json!({ "model": "x" });
+        install(&mut old, &quoted(&helper));
+        old["hooks"].as_object_mut().unwrap().remove("PostCompact");
+        std::fs::write(&settings, old.to_string()).unwrap();
+        assert!(ensure_file(&settings, &helper).unwrap());
+        let now = read();
+        let cmd = hook_command(&helper);
+        assert!(complete(&now, &cmd));
+        assert_eq!(our_helpers(&now), vec![cmd.clone()]);
+        assert_eq!(now["model"], "x");
+        // once written as this version writes them: left alone
+        assert!(!ensure_file(&settings, &helper).unwrap());
+        // one event's hook removed by hand: written again
+        let mut cut = read();
+        cut["hooks"].as_object_mut().unwrap().remove("Stop");
+        std::fs::write(&settings, cut.to_string()).unwrap();
+        assert!(ensure_file(&settings, &helper).unwrap());
+        assert!(complete(&read(), &cmd));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -439,6 +609,56 @@ mod tests {
         assert!(!text.contains(&written(&current)));
         // Claude's folder missing: nothing
         assert!(ensure_file(&dir.join("nope").join("settings.json"), &other).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ensure_leaves_a_file_it_cannot_understand() {
+        let dir = std::env::temp_dir().join(format!("clawdy-ensure-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = dir.join("settings.json");
+        let helper = dir.join("clawdy-hook");
+        std::fs::write(&helper, "").unwrap();
+        // half written by another program, or not JSON at all: untouched, no backup, an error
+        for text in ["{ \"hooks\": {", "not json", "[1, 2]"] {
+            std::fs::write(&settings, text).unwrap();
+            assert!(ensure_file(&settings, &helper).is_err(), "{text}");
+            assert_eq!(std::fs::read_to_string(&settings).unwrap(), text);
+            assert!(!settings.with_extension("json.clawdy-bak").exists());
+        }
+        // an empty file is a settings file without anything in it
+        std::fs::write(&settings, "\n").unwrap();
+        assert!(ensure_file(&settings, &helper).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_and_uninstall_reach_every_settings_file() {
+        let dir = std::env::temp_dir().join(format!("clawdy-everywhere-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // the moved Claude folder (the default one is the test machine's own: not written to)
+        let moved = dir.join("settings.json");
+        std::fs::write(&moved, "{\"model\": \"x\"}").unwrap();
+        assert!(apply_to_file(&moved, Some(CMD)).unwrap());
+        assert!(std::fs::read_to_string(&moved).unwrap().contains(MARKER));
+        assert!(apply_to_file(&moved, None).unwrap());
+        let text = std::fs::read_to_string(&moved).unwrap();
+        assert!(!text.contains(MARKER) && text.contains("model"));
+        // the exit code: a missing default folder does not fail a moved one that was handled
+        let ok = |r| (PathBuf::from("a"), r);
+        assert_eq!(
+            exit_code(&[ok(Ok(true)), ok(Err(InstallError::ClaudeNotFound))]),
+            0
+        );
+        assert_eq!(exit_code(&[ok(Ok(false))]), 0);
+        assert_eq!(exit_code(&[ok(Err(InstallError::ClaudeNotFound))]), 1);
+        assert_eq!(
+            exit_code(&[ok(Ok(true)), ok(Err(InstallError::InvalidJson))]),
+            1
+        );
+        assert_eq!(exit_code(&[]), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

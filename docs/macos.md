@@ -8,14 +8,16 @@ what is specific to macOS.
 ## 0. Getting started on the Mac
 
 ```bash
-git clone https://github.com/byun1u/clawdy ~/Work/Projects/MY/clawdy   # or git pull
-cd ~/Work/Projects/MY/clawdy
+git clone https://github.com/byun1u/clawdy      # or git pull in your clone
+cd clawdy
 claude      # then: "Read CLAUDE.md and docs/macos.md and start the macOS app, step 0"
 ```
 
-Needed: Xcode with the current SDK (SDK, `codesign`, `notarytool`; run `sudo xcodebuild -license accept`
-once), Rust via `rustup` (target `aarch64-apple-darwin`). The app is Rust + `objc2`, not Swift
-(ANALYSIS §4.1), so no Xcode project is needed.
+Needed: the Xcode command line tools (`xcode-select --install`: the linker and the macOS SDK that
+cargo uses; `bundle.sh` also calls `codesign` and `security`, which come with macOS) and Rust via
+`rustup` (target `aarch64-apple-darwin`). Full Xcode works too (run `sudo xcodebuild -license accept`
+once). Only a release (§8, `release.sh`) also needs `xcrun notarytool` and `stapler`. The app is
+Rust + `objc2`, not Swift (ANALYSIS §4.1), so no Xcode project is needed.
 
 Build and run (bundle id `io.github.byun1u.clawdy`). Once per Mac, `macos/dev-cert.sh` creates a
 self-signed "Clawdy Dev" code signing identity in the login keychain; `bundle.sh` signs with it,
@@ -47,8 +49,8 @@ system_profiler SPDisplaysDataType               # panel resolution, "UI Looks l
 sw_vers                                          # macOS version and build
 ```
 Then, in System Settings → Displays, list every "Looks like" option the built-in display offers
-(and "Show all resolutions"), because the pet must be checked at each of them. Once `--print-screen`
-exists (step 2), add its output for every option. If a model differs from the table above, fix this
+(and "Show all resolutions"), because the pet must be checked at each of them. Add the
+`Clawdy --print-screen` output for every option. If a model differs from the table above, fix this
 file and CLAUDE.md before going on.
 
 ### Step 0b: testing on Macs we do not have (research)
@@ -71,8 +73,9 @@ apps, Apple docs and forums; checked on the M1 where marked ✓):
 3. **Menu bar height** = `frame.maxY − visibleFrame.maxY` of that screen (✓ 30 pt on the M1; the
    WindowServer "Menubar" window at layer 24 is also 30 pt high). **Never `NSStatusBar.thickness`**:
    it says 22 here and 24 on a 14" Pro whose strip is about 34 (Apple forum 779268).
-4. **Built-in display** = `CGDisplayIsBuiltin` of the screen's `NSScreenNumber`; not among the
-   screens ⇒ lid closed ⇒ no notch place (NotchDrop).
+4. **The notch is not a place** (§3). Its rect (rule 2) is read for each screen only to keep the
+   top bar pet from under the camera. A screen without one (an external display, the lid closed)
+   needs nothing special.
 5. **Dock** without permission: its side and thickness from `frame` vs `visibleFrame`, plus
    `com.apple.dock` `orientation`, `tilesize`, `autohide`, `magnification`
    (`CFPreferencesCopyAppValue`). AX `AXList` frames only when `AXIsProcessTrusted()`.
@@ -80,23 +83,35 @@ apps, Apple docs and forums; checked on the M1 where marked ✓):
    about the icons; use it only for "shown or hidden" (`kCGWindowIsOnscreen`, alpha).
 6. **Status items are a hint, not a must** ✓: from a terminal process `CGWindowListCopyWindowInfo`
    showed no layer-25 windows at all on macOS 27.3 (7 on-screen windows in total). Menu bar
-   managers (Ice, Bartender) and "Allow in the Menu Bar" hide items too. Step 4 re-checks it from
-   the real app; until then the zone must work with an empty list (keep to the right of the
-   screen centre, as without AX).
-7. **Fullscreen and hidden bars** without polling: `NSWorkspace.activeSpaceDidChangeNotification`,
-   frontmost app changes, `NSApp.currentSystemPresentationOptions`, and
-   `NSWindow.didChangeOcclusionStateNotification` on our own panel. No private CGS calls
-   (Ice uses `CGSSpaceGetType`; it can break in any release).
+   managers (Ice, Bartender) and "Allow in the Menu Bar" hide items too. As built (step 4): the
+   status items' edge comes from Accessibility (`AXExtrasMenuBar` of every app, `ax.rs`); without
+   it the pet is a status item of its own, which macOS places (§2).
+7. **Fullscreen and hidden bars**: no public notice comes early enough, so the app listens and
+   polls (§1.1, §4). Notices: `NSWorkspace.activeSpaceDidChangeNotification` and app activations.
+   Polls: the window list for a window as big as the display (`screens::full_screen_app`, every
+   2 s, more often for 2 s after a click or an app switch) and, only while an app's full-screen
+   Space is shown, the mouse and the Spaces list (`app.rs` `follow_bar` and `tick`; how often is
+   in §1.1). The Spaces list
+   is a private call (`CGSMainConnectionID` + `CGSCopyManagedDisplaySpaces`, `screens::spaces`),
+   looked up at run time with `dlsym`: it can break in any release (Ice uses `CGSSpaceGetType`
+   the same way). Without it full screen is seen by the window's size only, the pet's windows
+   always follow one Space (`screens::FOLLOW`) and no copy of the pet shows in a full-screen
+   app's menu bar.
 8. **Multiple displays**: read each screen on its own (Ice#114 used one display's height for all);
    AX menu bar readings belong to the active screen only.
-9. **Safe defaults**: a missing or odd reading (zero sizes, a notch wider than half the screen, a
-   bar thicker than 60 pt) ⇒ the top bar status item, and a log line.
+9. **Safe defaults** (`placement.rs`): a missing or odd top bar reading (a display with zero size
+   or scale, a menu bar thicker than 60 pt (`MAX_BAR`) or hidden, no status items' edge) ⇒ the
+   top bar status item; an odd Dock reading (no thickness, a strip thicker than a third of the
+   display, size unknown) ⇒ the top bar. The reason (`placement::Why`) is logged with
+   `CLAWDY_LOG=1`.
 10. **One pure layout function** (`Placement`): plain values in (frame, visibleFrame, safe top,
     auxiliary areas, scale, Dock prefs, status item and menu rects), frames out; unit-tested with
-    the table below and every "Looks like" option.
+    values from the tables below (step 3 in §10 lists the cases).
 11. **Diagnostics**: `--print-screen`, `--debug-layout` overlay (no menu item: the user wants the menu short)
-    (every screen's frame, visibleFrame, safe insets, auxiliary areas, scale; no personal data)
-    with a "Display" field in the bug template; a pre-release before each release.
+    (every screen's frame, visibleFrame, safe insets, auxiliary areas, scale; no personal data);
+    a pre-release before each release. The bug template (`.github/ISSUE_TEMPLATE/bug_report.yml`)
+    has only Windows fields so far and none for this report: ask for the `--print-screen` output
+    in the issue.
 12. **VMs** (`tart set --display 1512x982pt`, UTM) for odd sizes and scales and for macOS 15;
     they never have a notch.
 
@@ -107,7 +122,8 @@ Known values (for the test table; measure the rest with `--print-screen`):
 | MacBook Air M1 13", 1440×900, macOS 27.3 | no notch; menu bar strip 30 (`thickness` 22); Dock strip 60 (bottom, tilesize 40) | ✓ our M1 |
 | MacBook Air M5 13.6", 1470×956, macOS 27.2 | safe top 32; each auxiliary area 645.5 wide ⇒ notch ≈ 179 | boring.notch#1760 |
 | MacBook Pro 14" M2 Pro | safe top 34, `thickness` 24 (scaling not stated) | Apple forum 779268 |
-| MacBook Pro 16", MacBook Air 15" | not found yet | |
+| MacBook Air M4 15", 1710×1107, macOS 27.0.1 | safe top 33.5; notch 185 wide; menu bar strip 34 (`thickness` 22); every other mode in the table below | ✓ our M4 |
+| MacBook Pro 16" | not found yet | |
 
 
 ### Development Macs (step 0 results)
@@ -126,11 +142,12 @@ Known values (for the test table; measure the rest with `--print-screen`):
 | Dock (bottom, `tilesize` 40, magnification on, no auto-hide) | strip 60 pt (`visibleFrame.minY`) | tilesize 67, no magnification: strip 93 pt |
 | Appearance | Dark | |
 
-Modes were read with `CGDisplayCopyAllDisplayModes` (usable for desktop GUI). Two readings differ
-from §2: the status bar thickness API says 22 pt while the menu bar strip is 30 pt on macOS 27, so
-the pet size must come from the measured strip, not from a constant (§2 "Size"). `--print-screen`
-output for each option goes here (only 1440×900 measured so far: menu bar 30 pt, Dock strip 60 pt,
-top bar pet compact at 2 px per cell).
+Modes were read with `CGDisplayCopyAllDisplayModes` (usable for desktop GUI). One reading differs
+from what was assumed at first: the status bar thickness API says 22 pt on both Macs while the
+menu bar strip is 30 pt (M1) and 34 pt (M4) on macOS 27, so the pet size must come from the
+measured strip, not from a constant (§2 "Size"). Measured so far: the M1 at 1440×900 only (menu
+bar 30 pt, Dock strip 60 pt, top bar pet compact at 2 px per cell); the M4 at every mode that has
+the notch strip (the Notch row above). The M1's other "Looks like" options are still to measure.
 
 ### 0.1 Supported Macs and macOS versions
 
@@ -152,7 +169,7 @@ top bar pet compact at 2 px per cell).
 ## 1. The task
 
 Build `Clawdy.app` for macOS with the same states, timings, reminders, list and focusing as the
-Windows app (PROTOCOL §4–7). The pet can live in **three places**, picked in Settings →
+Windows app (PROTOCOL §4–7). The pet can live in **two places**, picked in the right-click menu →
 "Where Clawdy lives":
 
 | Place | Offered on | Default | Section |
@@ -167,30 +184,27 @@ next to the status icons, and on a notched Mac never under the camera.
 
 When the chosen place is not available right now (no room beside the Dock),
 the pet uses the top bar and goes back when the chosen place returns.
-The Settings item says why it is greyed out. Re-check on
-`NSApplication.didChangeScreenParametersNotification` and on Dock preference changes.
+The menu's item says why ("not available now", "no room for every animation"); it can still be
+chosen. A Dock side without room is greyed out. Checked again (`app.rs`) on
+`NSApplicationDidChangeScreenParametersNotification`, when an app launches or quits, when the
+settings change and every 30 s (`CHECK_MS`).
 
 ### 1.1 The pet hides with its bar
 
 The pet lives on its bar, so when the bar is hidden the pet is hidden too, and it comes back with
-the bar (fade or slide with it, ≤ 0.2 s; the state, timers and reminders keep running while hidden):
+the bar (fade or slide with it, ≤ 0.2 s; the sessions are still followed while hidden; what
+happens to reminders and bubbles is at the end of this section):
 
 | Bar hidden because | Top bar place | Dock place |
-|---|---|---|---|
-| A fullscreen app on the pet's display | in the menu bar while it is slid down (mouse at the top), as built below | hidden; shown while the Dock slides in |
-| "Automatically hide and show the menu bar" | shown only while the menu bar is shown | not affected | not affected |
-| Dock "Automatically hide and show the Dock" | not affected | shown only while the Dock is shown | not affected |
+|---|---|---|
+| A fullscreen app on the pet's display | in the menu bar while it is slid down (mouse at the top), as built below | hidden (§4) |
+| "Automatically hide and show the menu bar" | shown only while the menu bar is shown (a status item, §2) | not affected |
+| Dock "Automatically hide and show the Dock" | not affected | shown only while the Dock is shown (needs Accessibility; without it the pet stays, §10 step 5) |
 
-Detecting it (verify each on the Mac first, pick the one that works on macOS 15 to 27; none needs a
-permission):
-- fullscreen: `NSWorkspace.activeSpaceDidChangeNotification`, then whether the frontmost window
-  covers the whole screen (`CGWindowListCopyWindowInfo` bounds);
-- menu bar or Dock shown right now: the on-screen bounds of the menu bar window and whether the
-  Dock's window is on screen in `CGWindowListCopyWindowInfo` (the Dock's window is full-screen on
-  macOS 27, so its bounds do not move; step 0b rule 5), read every ~250 ms only
-  while the bar is set to hide or a fullscreen app is in front; otherwise no polling;
-- settings: `defaults` `com.apple.dock autohide`, `NSGlobalDomain _HIHideMenuBar` (also
-  `AppleMenuBarVisibleInFullscreen`), re-read on their change notifications.
+Detecting it, as built: a full-screen app and the menu bar over it are described right below
+(`screens.rs`, `app.rs`); every place and the Space rules are in §4 ("Full-screen apps"); the
+auto-hidden Dock is read with Accessibility (§10 step 5, `dock.rs`); a menu bar that hides itself
+has no strip (`menu_bar_h` 0), so the pet is a status item, which macOS hides with the bar (§2).
 
 **As built for the top bar over a full-screen app** (2026-12-18, the user's wish: the pet lives in
 the menu bar whenever the bar is there):
@@ -217,7 +231,14 @@ the menu bar whenever the bar is there):
   re-read every 2 s (~8 ms a read, M4) and the running apps every second (macOS sends no launch
   notice for apps without a Dock icon, most menu bar apps: before, their icons stood under the pet
   until the 5 min full scan). Checked on the M4: an agent app's icon and its later second icon
-  knocked the pet within a read, and it came back when the app quit.
+  knocked the pet within a read, and it came back when the app quit. The reader thread wakes the
+  main thread when a reading changed, so the pet reacts at once also when it sleeps (its own
+  ticks are up to a second apart then).
+  An app that does not answer a read within 50 ms (`ax::Silent`) keeps the icons it had and is
+  asked again at the next five reads. Read as "no icons", it was off the list until the next
+  full scan, and the pet stood on its icons: seen on the M1 with the system's menu bar agent
+  (`MenuBarAgent`, which owns the clock, Control Centre and the screen-recording capsule), slow
+  exactly while our own status item comes and goes at the start.
   Note: the app opened from Finder/`open` has Accessibility only if Clawdy itself was granted it;
   started from Terminal it inherits Terminal's, so tests from Terminal run the panel place.
 - Panel (with AX): the pet stays on its own desktop (it slides away and back with the desktop, no
@@ -225,43 +246,96 @@ the menu bar whenever the bar is there):
   app's own Space so it slides away and back with that Space and its bar) shows only while the
   bar is slid down. New Year: the copy shows the desktop snow's own flakes (white: that bar is
   black), not a snow of its own, so going between them shows one snow going on (two snows, the
-  user saw "a mass replaced by another"; checked: the same 52 flake pixels in both windows). The bar gives no signal (AX says y 0 and the
-  window list says on screen whether it is shown or not, measured), so the mouse is read every
-  25 ms while a full-screen Space is shown:
-  - the bar slides down 0.2 s after the mouse reaches the top edge: the copy shows 195 ms after;
+  user saw "a mass replaced by another"; checked: the same 52 flake pixels in both windows).
+  The bar gives no signal (AX says y 0 and the window list says on screen whether it is shown
+  or not, measured), so the mouse is followed while a full-screen Space is shown: by its move
+  events (`App::watch_mouse`: a global monitor, no permission needed, installed only then), not
+  by a timer. First built with a look every 25 ms: 40 wake-ups a second for as long as a film
+  ran. A tick is due only for what brings no event: the two delays below, a menu of the bar
+  that keeps it (looked at every 25 ms while it is open and the mouse is below the bar), and a
+  look every 500 ms in case the mouse was put somewhere with no event.
+  - the bar slides down 0.2 s after the mouse reaches the top edge: the copy shows 212 ms after
+    (`REVEAL_MS`; 195 ms when the mouse was read every 25 ms, which made 200–225 ms);
   - it stays while the mouse is over the bar **or over the app's title bar and toolbar, which
     slide down with it, and about a bar's height below them** (TextEdit on the M4: down to
     136–144 pt, not 34). That title bar is a window of the app's own at the bar's bottom, the
     display's width; its bottom is read once each time the bar slides down
     (`screens::full_screen_keep`, + bar height + 8 pt; no such window: 4 bar heights);
-  - out of that zone the bar goes about 0.13–0.18 s later: the copy goes 125 ms after the mouse
-    left (`HIDE_MS`); an open menu of the bar keeps it (layer 101 windows, our own bubble and
-    list excluded);
-  - "Show menu bar in full screen" (`AppleMenuBarVisibleInFullscreen`) keeps it shown.
+  - out of that zone the bar goes about 0.13–0.18 s later: the copy goes 137 ms after the mouse
+    left (`HIDE_MS`; 125 ms with the 25 ms reads, which made 125–150 ms); an open menu of the
+    bar keeps it: a window at the pop-up menu level (101) whose top is at the bar's bottom, on
+    the display with the menu bar (`screens::menu_open`; our own bubble and list, and other
+    apps' floating windows elsewhere, do not count);
+  - "Show menu bar in full screen" (`AppleMenuBarVisibleInFullscreen`) keeps it shown;
+  - only the mouse on the display with the menu bar counts (`screens::bar_zone`): a display
+    beside it may reach as high, one above it is higher.
+- Two displays with "Displays have separate Spaces": only the Spaces of the display with the
+  menu bar count (`screens::spaces` picks its entry by the display's UUID). First built over
+  all displays: a film in full screen on the other display hid or froze the pet. Not tried on
+  two displays yet (both development Macs were used with their built-in display only).
 - In the slid-down bar the copy behaves as the pet: its bubble shows there (never while the bar is
   up), and the click target follows it (every Space + full-screen auxiliary while it is shown), so
   a click opens the list. The list and the menu close when the app goes full screen.
 - Leaving full screen by the keyboard brings no Space notice and the Spaces list says "full
-  screen" ~0.7 s longer: while a full-screen Space is shown it is read every 100 ms, then looks
-  are fast for a moment; the pet and its click target are back ~0.8 s after the keystroke.
+  screen" ~0.7 s longer: while a full-screen Space is shown it is read every 100 ms for 2 s
+  after any key or mouse input (every 250 ms otherwise: a film), then looks are fast for a
+  moment; the pet and its click target are back ~0.8 s after the keystroke.
+- A tick that is due only for the bar or the Spaces and finds nothing new stops there
+  (`tick`, `rest_at`): the pet's frame, the settings and the bubble have their own times.
+- What runs whether the pet is seen or not (`App::upkeep`): the settings read, the hooks
+  every 10 min, the update check. The place is not started again over a full-screen app for
+  a wallpaper read there.
+- When the place changes (the menu, a restart) all of this starts over (`App::check`): what
+  was known of the bar went with the old place and its copy.
 - Checked on the M4 (macOS 27.0.1) by driven tests recorded at 30 fps and read frame by frame:
   entering and leaving full screen, Ctrl+←/→ between it and the desktop (the pet slides with the
   desktop), the bar revealed and left quickly, slowly (2 pt steps down to 200 pt) and from the
   title bar, the File menu open, a click on the copy, states idle / working / waiting /
   needs-permission (bubble), status item mode (`CLAWDY_NO_AX=1`). The copy shows and goes within
   one frame of the bar's own icons; no pet and no bubble while the bar is up.
-- Known limit: the system's own "stop recording" capsule (shown while the screen is recorded) is
-  in no app's AX status items, so the panel's pet can stand over it.
+- Checked on the M1 (macOS 27.3, no notch, 2026-12-19), the mouse put at the top edge and
+  below the zone by a script, eight times, recorded at 60 fps and read by a script frame by
+  frame, with the app's log beside it:
+  - the app sees the mouse at the top edge 5.1–7.4 ms after it was put there and asks for the
+    copy 209.7–218.1 ms later (`REVEAL_MS` 212); the bar starts to slide about 60 ms after the
+    mouse arrived and takes 133–150 ms (8–9 frames); the copy shows in the frame the bar is
+    down, or one frame later;
+  - the mouse's leaving came as an event 6–66 ms late, and the copy stayed up to four frames
+    after the bar: so while the bar is down the mouse is also looked at every 25 ms
+    (`BAR_MS`). With that the app sees it 9.8–35.3 ms after, takes the copy away
+    128.8–143.0 ms later (`HIDE_MS` 137), and the copy is gone 2 ms before the bar on average
+    (from three frames before to three after; the bar takes 133 ms to leave);
+  - a status item (`CLAWDY_NO_AX=1`) in that bar goes on with its animation: 38 frame changes
+    in 2.9 s while typing, 83.3 ms apart (the typing frame);
+  - a list of 25 waiting chats, taller than the display, opens with its top under the bar (it
+    made the app quit before: `screens::keep_in`); a click beside its rows leaves it open.
+- The system's "stop recording" capsule (shown while the screen is recorded) is a status item
+  of `MenuBarAgent` on macOS 27.3 (seen in its `AXExtrasMenuBar` on the M1). On the M4 the pet
+  stood over it: most likely the unanswered read described above, to check there.
 
-A bubble that is due while the pet is hidden waits and shows when the pet comes back; the waiting list
-still opens from the menu.
+Bubbles and reminders while the pet is hidden (`app.rs`: `say`, `show_bubble`, `tick`):
+- A bubble lasts 8 s from the moment it is due (`BUBBLE_MS`). It is not kept for later: while the
+  pet is hidden it is not drawn, and it shows for what is left of its 8 s only if the pet (over
+  a full-screen app: the slid-down menu bar) comes back in that time.
+- Whenever the pet is not seen, a reminder that is due waits, and the newest one due plays once
+  when the pet is seen again (PROTOCOL §5.3 "not seen", `App::unseen`, `core::behavior`): a
+  full-screen app over its bar, on the pet's own desktop or in a Space of its own (until that
+  app's menu bar is slid down, where the copy is), and a Dock that hides itself while it is
+  hidden. The base state follows the sessions meanwhile. Before 2026-12-21 a pet left on its
+  desktop, and one beside a hidden Dock, played its reminders on time with nobody to see them.
+- No "Error" bubble while the user is away (no input for 5 min), as no other bubble then.
+- The list and the menu open only from the pet (a click, a right click), so not while it is
+  hidden. The menu has no item for the list.
 
 ### 1.2 Accessibility permission
 
-Ask only when a feature really needs it, at the moment it is first used, with a short explanation
-of that feature, and never again after a "no" (the menu has an item to grant it later). Features:
-exact app-menu edge in the top bar (§2), exact Dock icons (§4), Claude Desktop chats (§6). Without
-the permission everything works on estimates.
+Asked once: the top bar place shows our own alert with a short explanation a second after it
+first starts (`topbar::ask_once`; "Open Settings" opens Privacy & Security → Accessibility), and
+never again after an answer. The menu has "Allow Accessibility…" while it is not granted. The
+Dock place does not ask. Features that use it: the free space in the top bar (§2); exact Dock
+icons, knocks by magnified icons and the auto-hidden Dock (§4); Claude Desktop chats (§6); raising
+an editor's or terminal's window by its title (§7). Without the permission the top bar pet is a
+status item, the Dock's icons are estimated and the rest of these is off.
 
 Shared by all places:
 
@@ -269,14 +343,51 @@ Shared by all places:
 |---|---|
 | Click | Panel with the waiting list, opened away from the bar (below the top bar, above the Dock) in the system light/dark theme |
 | Monitor | The main display (`NSScreen.main`, follow changes) |
-| Themes | Default, New Year, Automatic (PROTOCOL §5.5): New Year atlases, `hat_fall`, snow. Colours for a light bar (PROTOCOL §5.5) wherever the bar under the pet is light: top bar and Dock follow the system appearance |
-| Away / locked / Do Not Disturb | Idle time from `CGEventSource.secondsSinceLastEventType`, lock from the `com.apple.screenIsLocked` / `screenIsUnlocked` distributed notifications; Focus has no public API: skip bubbles only when it can be detected |
-| Menu (right-click) | Our own panel like on Windows, not `NSMenu`: Where Clawdy lives, Side, Pet theme, Language, Start at login, Check for updates / Update to X.Y.Z, Quit |
+| Themes | Default, New Year, Automatic (PROTOCOL §5.5): New Year atlases, `hat_fall`, snow. Colours for a light bar (PROTOCOL §5.5) wherever the bar under the pet is light: the top bar follows the menu bar's own look (on macOS 26+ the wallpaper under the see-through bar decides it), the Dock the system appearance |
+| Away / locked / Do Not Disturb | Idle time from `CGEventSource.secondsSinceLastEventType`, lock from the `com.apple.screenIsLocked` / `screenIsUnlocked` distributed notifications; Do Not Disturb (a Focus): no bubbles while the menu bar shows the Focus item, read with Accessibility (below) |
+| Menu (right-click) | Our own panel like on Windows, not `NSMenu` (`app.rs` `menu_items`, in this order): Where Clawdy lives (the places and, when the Dock is chosen, its side), Pet theme, Language, each with a submenu; a separator; Start with the system; "Move Clawdy to Applications to watch Claude…" (only when the app runs straight from a download); "Allow Accessibility…" (while not granted); Check for updates / Checking for updates… / Update to X.Y.Z; a separator; Quit |
 | Fullscreen apps, hidden bars | §1.1 |
-| Size rule | As PROTOCOL §5.4, counted in **pixels**: the biggest pet (full 52×38, compact 39×28) at the largest integer scale that fits the bar's thickness × `backingScaleFactor` (3 empty rows above the head allowed). A new, smaller atlas would need GIF approval first |
+| Size rule | As PROTOCOL §5.4, counted in **pixels**: the biggest pet (full 52×38, compact 39×28) at the largest integer scale that fits the bar's thickness × `backingScaleFactor`, at most the display's scale in pixels per cell. In the menu bar nothing is cut: the whole frame stays in the bar (`Pet::menu_bar`, §2). Beside a bottom Dock the pet is sized from the icons' line, with up to 3 empty rows above the head allowed past the strip's top (`Pet::on_ground`, `CUT_ROWS`). On a side Dock the whole frame fits across the strip (`Pet::fit`). A new, smaller atlas would need GIF approval first |
 
-Nothing slow on the main thread (the Windows app froze the taskbar when it did that): window list
-reads, AX reads, file and network work go to a background queue; the main thread only draws.
+Nothing slow on the main thread (the Windows app froze the taskbar when it did that). The rule as
+built:
+- Accessibility reads of other apps run on background threads (the bar reader in `menubar.rs`,
+  the Dock reader in `dock.rs`, `desktop.rs`, the focus thread in `focus.rs`). One exception:
+  the Dock place reads the Dock's list once on the main thread when it starts (`dock::start`,
+  "under 1 ms" in the code), because the first layout needs it.
+- Network work (`update.rs`), the hooks file (`hooks::ensure`) and the process list (`procs.rs`)
+  run on their own threads.
+- The short system reads stay on the main thread: the window list (`screens::full_screen_app`,
+  "about 0.2 ms on the M1" in the code; `menu_open`; `full_screen_keep`, once each time a
+  full-screen app's menu bar slides down), the Spaces list (`screens::spaces`, "about 0.05 ms
+  on the M1" in the code), AppKit's list
+  of running apps (`menubar::refresh_apps`), the settings and the Dock preferences
+  (`NSUserDefaults`), and the end of a working session's transcript (the last 16 KB, only when
+  the file changed, every 2 s; `core::sessions::InterruptWatch`).
+
+**Do Not Disturb** (2026-12-21, PROTOCOL §5.3; `ax::shows_focus`, `App::say`). macOS does not tell
+an app that a Focus is on unless the app has a permission for it. Looked at on the M1 (macOS
+27.3), each from an app without Full Disk Access and without Accessibility:
+- the files in `~/Library/DoNotDisturb/DB` (`Assertions.json` has the answer): not readable
+  without Full Disk Access;
+- preferences (`com.apple.controlcenter`, `com.apple.ncprefs`, the old `doNotDisturb`): nothing
+  changes with a Focus on macOS 27;
+- distributed and Darwin notifications (307 names tried, the old `_NSDoNotDisturb…` among
+  them): none is sent;
+- `INFocusStatusCenter`: answers "not focused" whatever the state without the Communication
+  Notifications entitlement, which needs a provisioning profile and its own prompt;
+- the system's own service (`DNDStateService`): refuses apps Apple did not sign for it.
+
+What works is the menu bar's Focus item (`AXIdentifier` `com.apple.menuextra.focusmode`, one
+level under the status items of `MenuBarAgent`; Control Centre before macOS 27, not checked
+there): with the system's default, "show when active", it is there only while a Focus is on. So,
+with Accessibility, each bubble first asks for it (4–7 ms, off the main thread: the bubble comes
+that much after the clip) and is not shown when it is there. The item comes 0.3–0.4 s after a
+Focus is switched on and stays about 6 s after it is switched off: a bubble in those 6 s is not
+shown either. When the app cannot tell, the bubble shows: no Accessibility, no answer, or the item
+set to show always (then it says nothing; read from Control Centre's per-host `FocusModes`, bit
+16, as its other items have it on the M1: to check on a Mac set so). Checked on the M1 by
+switching Do Not Disturb on: no bubble; off again: the bubble.
 
 ## 2. Top bar (menu bar)
 
@@ -286,10 +397,16 @@ reads, AX reads, file and network work go to a background queue; the main thread
   `menubar.rs`): `AXMenuBar` of the frontmost app, `AXExtrasMenuBar` of every app (on macOS 27
   other apps' status items are not in the window list, step 0b rule 6). The pet walks the whole
   space; a new status icon knocks it to the left, longer app menus to the right (`knock_dir`,
-  checked on the M1 with a test item). Reading is event-driven on a background thread: app
-  launched, quit or activated → read after 250 ms (a launched app again at 1 s and 5 s); apps
-  with items every 30 s; a full scan of every app (~3 s, mostly waiting) every 5 min. The panel
-  is not over fullscreen apps (no `.fullScreenAuxiliary`).
+  checked on the M1 with a test item). Reading is event-driven on a background thread
+  (`menubar.rs`): app launched, quit or activated → read after 250 ms (a launched app again
+  at 1, 2, 3 and 5 s); apps with status items every 2 s; the frontmost app's menus every 30 s
+  (an app coming forward reads them at once); a full scan of every app (~3 s, mostly
+  waiting) every 5 min. Each place reads only what it uses (`menubar::Reads`): the Dock place
+  reads the Dock's tiles every 30 s and no menu bar at all, the top bar reads no Dock. Nothing
+  is read while the screen is locked. The panel
+  itself is not over full-screen apps (no `.fullScreenAuxiliary`); over an app's full-screen
+  Space a copy of the pet in a second panel (`TopBar::mirror`, which has `.fullScreenAuxiliary`)
+  shows in the slid-down menu bar (§1.1).
 - **Without Accessibility, or a menu bar that hides itself**: the pet inside our own
   `NSStatusItem` button: macOS keeps its room next to the icons and hides it with the bar;
   walking widens the item to the left; no knocks (nothing can cover it). The app starts this
@@ -297,13 +414,55 @@ reads, AX reads, file and network work go to a background queue; the main thread
   moves the other items).
 - **Height and size**: the feet stand on the icons' line, `menu_ground` = bar/2 − 9 pt (M1,
   30 pt bar: icons and clock end 6 pt above the bar's bottom, measured on screenshots), not on
-  the bar's edge. The pet is the biggest whose body fits from there to the bar's top with up to
-  3 rows cut (PROTOCOL §5.4): 30 pt bar → compact at 2 px (1 pt) per cell, its body as tall as
-  the icons; only the peaks of jumps and, New Year, the pompom's top row reach past the top.
+  the bar's edge. The pet is the biggest whose whole frame fits from there to the bar's top;
+  nothing is cut above the head, and to keep a size it may stand up to 3 pt below that line
+  (`Pet::menu_bar`: cut 0, slack 3 pt; the user's choice, §10 step 11). 30 pt bar → compact at
+  2 px (1 pt) per cell, 3 pt below the icons' line: the frame takes 2..30 pt of the bar, so the
+  peaks of jumps and, New Year, the pompom's top row stay inside it.
   Lying down (sleep) is one art row lower than standing, as drawn in the atlas.
 - **Colours** follow the bar's own appearance (the see-through bar follows the wallpaper).
-- **Measured**, release build, M1: panel 11–12 MB, CPU 0.07 % asleep, 0.4 % typing; status item
-  11 MB, 0.03 % asleep. App 1 MB.
+- **Measured** on the M1 (macOS 27.3, release build, 2026-12-19): CPU time and wake-ups from
+  `proc_pid_rusage` over 40 s, 20 s after the start, 89 apps running, Claude Desktop open on its
+  Code tab, the default theme unless said. Three builds: before the full-screen work
+  (`1f433fb`), that work as first built (`d20ad21`), and now. CPU is % of one core; the M1 runs
+  such ticks on an efficiency core at its lowest speed, so the wake-ups say more.
+
+  | State | before: CPU, wake-ups/s | first built | now |
+  |---|---|---|---|
+  | panel, asleep | 0.81 %, 2.6 | 1.53 %, 3.1 | 0.39 %, 3.0 |
+  | panel, typing | 1.22 %, 13.6 | 2.14 %, 14.0 | 0.85 %, 14.0 |
+  | panel, asleep, New Year snow | 1.44 %, 18.6 | 2.39 %, 18.6 | 1.09 %, 19.1 |
+  | status item (no Accessibility), asleep | 0.44 %, 2.4 | 1.42 %, 7.8 | 0.41 %, 2.1 |
+  | Dock, asleep | 0.81 %, 2.6 | 0.90 %, 3.1 | 0.40 %, 2.7 |
+  | panel, an app's full-screen Space, mouse still | 0.51 %, 2.9 | 7.89 %, 42.7 | 0.59 %, 6.9 |
+  | status item, the same | 0.53 %, 2.2 | 1.35 %, 37.6 | 0.43 %, 4.8 |
+
+  What the differences were: the mouse read every 25 ms in a full-screen Space (now its move
+  events); the list of running apps asked for every second (each app's pid is a round trip to
+  Launch Services, 7 ms a second on the main thread; now the list is observed); the status
+  item's button displayed on every frame (now only while a full-screen Space exists); the
+  frontmost app's menus and the whole Dock read every 2 s (now every 30 s, and only by the place
+  that uses them); and, older than that work, a Claude Desktop window without a chat walked
+  whole every 2 s (now when the keyboard focus moved, or every 10 s).
+  Memory (footprint): 16 MB without Accessibility; with it about 70 MB a minute after the start
+  (the first scan of every app), 18–36 MB later. App 1 MB.
+  One run of the snow state out of three took 1.65 % and 127 MB instead: not found why (the
+  walk of Claude Desktop's window after its keyboard focus moved is the likely cause, this
+  session's long page being in it); to look at when it shows again.
+- **Frame times** (the same day, `CLAWDY_FRAMES=1`: each frame shown is logged with its time and
+  compared with the atlas): typing, 459 frames: shown longer than the atlas says by +0.003 ms
+  on average, median +0.20 ms, 95 % within 1.6 ms, the worst two −16.5 and +19.6 ms; three
+  sessions typing (53 ms frames), 530 frames: +0.001 ms on average, 95 % within 1.7 ms; asleep
+  +0.44 ms, walking +0.10 ms on average. A frame that is late does not move the ones after it:
+  the player counts from the clock, not from the tick.
+- **To measure again** (on the M4, after a change): `tools/mac/measure.sh <label> <Clawdy.app>`
+  prints the table's states for one build (it needs a quiet Mac and the bundle, not the bare
+  binary: only the bundle reads the user's theme); `tools/mac/bar_test.sh <Clawdy.app>` is the
+  recorded test of the copy against a full-screen app's menu bar (§1.1; `frames.py` reads the
+  recording, written for a display without a notch); `CLAWDY_FRAMES=1 Clawdy … 2> log`, then
+  `tools/mac/frame_times.py log shared/sprites/clawdy-compact.json` compares the frames shown
+  with the atlas. `move.swift`, `click.swift` and `item.swift` put the mouse somewhere, click,
+  and show a status item of a given width (another app's icon).
 
 
 Works like the Windows horizontal taskbar (PROTOCOL §5.4), with the menu bar as the bar:
@@ -313,37 +472,61 @@ Works like the Windows horizontal taskbar (PROTOCOL §5.4), with the menu bar as
  |------ app menus (frontmost app) ------|        |----- pet's zone -----|  status items
 ```
 
+How the parts work now (`topbar.rs`, `menubar.rs`, `ax.rs`, `app.rs`):
 - **Zone**: the free space between the right end of the frontmost app's menus and the leftmost
-  status item. Home is at the right end of the zone, next to the status items.
-- **Window**: a borderless, transparent `NSPanel`, `.nonactivatingPanel`, level `.statusBar`,
-  `collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]`, only as big as the pet
-  (plus the walk path while walking). Clicks outside the pet's pixels pass through
-  (`ignoresMouseEvents` switched by hit-testing), so app menus underneath still work.
-- **Status items' left edge**: `CGWindowListCopyWindowInfo(.optionOnScreenOnly)`, windows at
-  `kCGStatusWindowLevel` (25) on the main display; bounds and owner need no permission. **Not seen
-  from a terminal on macOS 27.3** (step 0b rule 6): verify from the app first, else work without it. Re-read
-  every 2 s and on app activation (`NSWorkspace.didActivateApplicationNotification`); menu bar
-  managers (Bartender, Ice) move items, and the re-read follows them.
-- **App menus' right edge**: with Accessibility permission, the frontmost app's `AXMenuBar`
-  children frames (ask for it as in §1.2). Without it, assume the menus can reach the screen centre
-  and keep the zone to the right half.
-- **Walking** (waiting after the first reminder): along the zone.
-- **Knocked away**, as on Windows (`knocked` clip, PROTOCOL §5.4 rules: the zone shrinks from one
-  side only, by at most four frame lengths, past a quarter of the frame):
+  status item, 4 pt (`GAP`) off each, and on a notched Mac never left of the camera housing's
+  right edge. Home is at the right end of the zone, next to the status items.
+- **Window** (panel mode): a borderless, transparent `NSPanel`, `.nonactivatingPanel`, level 25
+  (`PANEL_LEVEL`, the status items' level), over the **whole** free space, not only the pet.
+  It ignores every mouse event (`ignoresMouseEvents` true), so the app menus under it still
+  work. Its Spaces behaviour is `screens::FOLLOW` (`[.moveToActiveSpace, .ignoresCycle]`) or
+  `screens::EVERY` (`[.canJoinAllSpaces, .stationary, .ignoresCycle]`), switched by `app.rs`
+  (§4 "Full-screen apps").
+- **Clicks** (panel mode): a second transparent panel (`hit` in `app.rs`, level 26,
+  `ignoresMouseEvents` false) is kept over the pet's frame, as wide as the pet and as high as the
+  bar. A local event monitor reads its clicks; only the pet's drawn pixels count
+  (`PetLayer::drawn_at`). In status item mode the item's own button takes the clicks, anywhere
+  on it.
+- **Status items' left edge**: from Accessibility, the `AXExtrasMenuBar` items of every app
+  (`ax::status_items`), read on the background thread of `menubar.rs` (the cadence is in "As
+  built" above). The window list is not used for it: on macOS 27 it shows no status item windows
+  of other apps (step 0b rule 6). `--print-screen` still prints how many layer-25 windows it sees.
+  Menu bar managers (Bartender, Ice) move items, and the next read follows them.
+- **App menus' right edge**: the frontmost app's `AXMenuBar` children (`ax::menus_right`). Until
+  it is read the panel's zone is three pet lengths wide (`WALK_PETS`), left of the status items.
+- **Walking** (waiting after the first reminder): along the whole zone in panel mode. A status
+  item widens to the left instead, to at most three pet lengths (`WALK_PETS`), never past the
+  screen's centre or the camera, and narrows again when the pet is back home.
+- **Knocked away** (panel mode), as on Windows (`knocked` clip, PROTOCOL §5.4 rules: the zone
+  shrinks from one side only, by at most four frame lengths, past a quarter of the frame;
+  `core::fit::knock_dir`):
   - a **new status icon** appears (an app adds one, a hidden one is shown) and the status items
     grow to the left into the pet's place: the icon knocks the pet away to the left;
   - another app comes to the front and its **menus grow** into the pet's place: knocked to the right.
-  Moving to another display, a scaling change or the bar coming back from hiding never knocks.
-- **No room** (zone narrower than the pet): fall back to an `NSStatusItem` of fixed width whose
-  `button.image` is the current frame (not a template image), walking in place. Back to the free
-  space when room returns.
-- **Needs permission scene**: the second pet comes out of the status icons and hops over the
-  nearest ones onto the pet's head (as the vertical-taskbar scene, PROTOCOL §5.4, using the status
-  items' bounds as the icons).
+  Moving to another display, a scaling change or the bar coming back from hiding restarts the
+  place and never knocks.
+- **Status item mode** (no Accessibility, no reading yet, or a menu bar that hides itself): our
+  own `NSStatusItem`; the pet is a `CALayer` in the button's layer (not `button.image`), and the
+  button's layer does not clip. The app always starts this way and moves into the panel once
+  the free space is read and is at least one pet wide (`TopBar::move_to_panel`).
+- **No room**: when the free space gets shorter than the pet by more than the gap (`GAP`, 4 pt:
+  a clock one digit wider must not send the pet back and forth), the pet moves from the panel
+  back into a status item (`TopBar::move_to_item`), whose room macOS keeps. It moves into the
+  panel again when the room returns. Before this the panel stayed where it was, the pet over
+  other apps' icons, taking their clicks. Checked on the M1 with a 415 pt test item: the pet
+  became a status item within a read and went back into the panel when the item was gone.
+  When the bar has no room for one more item either, macOS hides the newest items behind its
+  `«` mark, the pet's among them: the pet is then not seen until there is room (open question
+  for the user: use the Dock place meanwhile).
+- **Needs permission scene**: the drawn wide clip (112 cells, 84 for the compact pet), as on the
+  Windows horizontal taskbar. It opens to the left, towards the app menus; a status item widens
+  to the clip's width while it plays (made again first, `TopBar::go_leftmost`, so it grows into
+  the free space). There is no second pet hopping over the status icons.
 - **Size**: read the menu bar's height at run time, never assume it. On the M1 with macOS 27,
   `NSStatusBar.system.thickness` = 22 pt but the strip above `visibleFrame` = 30 pt (step 0
-  results). Size and height as built: see "As built" above (feet on the icons' line). On a non-Retina external display (24–30 px) compact at 1 px per cell is the closest;
-  check it with the user.
+  results). Size and height: see "As built" above (feet on the icons' line). On a non-Retina
+  external display with a 24 px bar the pet is compact at 1 px per cell (the `placement.rs`
+  test); check it with the user on a real one.
 - **Hidden menu bar, fullscreen**: §1.1.
 
 ## 3. The notch: no place of its own (dropped)
@@ -377,22 +560,27 @@ The closest to Windows: the Dock is the taskbar, its icons are the taskbar icons
  ────────────────────┴──────────────────────────────────┴──────────── screen bottom
 ```
 
-- **Dock position** (`defaults read com.apple.dock orientation`: bottom / left / right) and size
-  (`tilesize`, `autohide`, `magnification`); watch for changes (re-read on
-  `com.apple.dock.prefchanged` distributed notification, or every few seconds).
+- **Dock position** (`com.apple.dock` `orientation`: bottom / left / right) and size
+  (`tilesize`, `autohide`, `magnification`, `largesize`): `screens::dock_prefs` reads them with
+  every layout. No change notification is used: `dock.rs` lays out again every 30 s
+  (`RELAYOUT_MS`), every 0.5 s for 6 s after an app launches or quits (`BUSY_MS`), and at once
+  when the Dock's strip changes (the visible frame, looked at on every tick, at least once a
+  second).
 - **Bar thickness**: the Dock's strip = the difference between `NSScreen.frame` and
   `visibleFrame` on the Dock's edge. Windows never enter this strip, so the pet standing in it
   covers nothing, like the free area of the Windows taskbar.
-- **Dock icons' frames**: with Accessibility permission, the Dock process's `AXList` children
-  (one per icon, plus the separator and Trash). Without the permission, estimate the Dock's extent
-  from `tilesize` and the number of items in `persistent-apps`, `persistent-others` and running
-  apps; check the estimate against the AX frames on the Mac before relying on it.
+- **Dock icons**: with Accessibility permission, the frame of the Dock process's `AXList` at
+  rest and one tile's size (`ax::dock_rest`). Without the permission the Dock's extent is
+  `placement::dock_length` from counts (`screens::dock_tiles`: kept apps, running apps that are
+  not kept, recent apps when shown, folders and files, the Trash, and the separators), centred
+  on the display. On the M1 the estimate matched AX exactly (24 tiles, 1 separator, 1032 pt).
 - **Zone**: the strip beside the Dock on the chosen side, from the Dock's end to the screen edge.
   Home is at the zone's far end, the screen's edge, as on Windows (next to the tray, or at the
   taskbar's left end); mirrored left of the icons, as in the Windows left zone (the user chose
   this 2026-12-18: the same facing as Windows, the wide scene opening towards the icons).
-- **Bottom Dock**: the pet stands on the screen's bottom edge and walks along the zone, as on the
-  Windows horizontal taskbar.
+- **Bottom Dock**: the pet is sized from the icons' line (`dock_ground`) and stands where the
+  Dock's glass ends, 5.5 pt above the screen's bottom edge (`DOCK_FLOOR`, §10 step 11). It walks
+  along the zone, as on the Windows horizontal taskbar.
 - **Side Dock** (left or right): Side = above or below the icons; the pet hops up and down the zone
   instead of walking, as on the Windows vertical taskbar (PROTOCOL §5.4).
 - **Knocked away**: a new Dock icon (an app that is not kept in the Dock starts) widens the Dock
@@ -400,10 +588,15 @@ The closest to Windows: the Dock is the taskbar, its icons are the taskbar icons
   reach the pet knock it too (the user asked for it). The mouse counts as over the Dock up to the
   magnified icons' top (strip + `largesize` − `tilesize` + 8 pt): the mouse on a magnified icon's
   top keeps the Dock magnified (M1: the Trash's top 76 pt up in a 60 pt strip).
-- **Needs permission scene**: the second pet comes out of the Dock icons nearest to the pet and
-  hops over them onto its head, exactly as on Windows (PROTOCOL §5.4).
-- **Window**: borderless transparent `NSPanel` at the Dock's level (`CGWindowLevelForKey(.dockWindow)`),
-  `[.canJoinAllSpaces, .stationary, .ignoresCycle]`, clicks outside the pet pass through.
+- **Needs permission scene**, as on Windows (PROTOCOL §5.4): beside a bottom Dock the drawn wide
+  clip, opening towards the icons; on a side Dock the second pet comes out of the Dock icons
+  nearest to the pet and hops over them onto its head, in a panel of its own (`GuestLayer`).
+- **Window**: a borderless transparent `NSPanel` over the whole zone at level 21 (`LEVEL` in
+  `dock.rs`: just above the Dock's own 20, below the menu bar). Spaces behaviour:
+  `screens::FOLLOW` (`[.moveToActiveSpace, .ignoresCycle]`) or `screens::EVERY`
+  (`[.canJoinAllSpaces, .stationary, .ignoresCycle]`), switched by `app.rs` ("Full-screen apps"
+  below). The panel ignores every mouse event; the pet's clicks go to the `hit` panel of
+  `app.rs` (§2 "Clicks").
 - **Size**: the Dock is usually much thicker than the top bar (`tilesize` 16–128 pt, default about
   48 pt + padding), so the pet can be bigger here: the §1 size rule. As on Windows (PROTOCOL
   §5.4) at most the display's scale in pixels per cell, the full pet first at each scale: on
@@ -413,7 +606,7 @@ The closest to Windows: the Dock is the taskbar, its icons are the taskbar icons
   (`core::anim::contact_shadow`, shared).
 - **Light/dark**: the Dock follows the system appearance; use the light-bar colours in light mode.
 - **Dock hides automatically, or a fullscreen app**: the pet is shown only while the Dock is shown
-  (§1.1); while shown it stands on the screen edge beside the Dock as usual. Full-screen apps
+  (§1.1); while shown it stands beside the Dock as usual. Full-screen apps
   (done 2026-12-18, every place, `screens::Cover`). A window on every Space
   (`.canJoinAllSpaces`) also shows in apps' full-screen Spaces, and macOS draws it there as a
   switch ends, 2–3 frames before any notice (screen recording at 60 fps, M1, macOS 27.3); no
@@ -426,15 +619,19 @@ The closest to Windows: the Dock is the taskbar, its icons are the taskbar icons
   switch ends) and for 1.5 s after an app comes to the front (it may take the user to its
   full-screen Space; that notice comes before the switch ends). The Space order comes from the
   WindowServer (`screens::spaces`, `CGSCopyManagedDisplaySpaces`, not public API, looked up at
-  run time; without it always `FOLLOW`). Into an app's full-screen Space they never go. Leaving
+  run time; without it always `FOLLOW`). The pet's own windows never go into an app's
+  full-screen Space. The one thing shown there is the top bar's copy of the pet in the slid-down
+  menu bar, with the click target over it (`TopBar::mirror`, §1.1). Leaving
   a desktop next to a full-screen Space the pet slides out with it and shows on the next one
   when the switch ends. A full-screen window on the
   pet's desktop (`screens::full_screen_app`: a layer-0 window of another app as big as the main
-  display, about 0.5 ms, no permission; looked for every frame for 0.5 s and every 100 ms for
+  display, or the Spaces list saying that an app's full-screen Space is shown; "about 0.2 ms
+  on the M1" in the code, no permission; looked for every frame for 0.5 s and every 100 ms for
   2 s after a click or an app switch, else every 2 s) turns the pet invisible at once; once the
   app is in its own full-screen Space the pet is visible again on its desktop and slides back
   in with it; still on the desktop a second later (a call, a game) it is ordered out and fades
-  back in (0.25 s) when the mode ends. No bubble, list or menu meanwhile. Checked frame by frame
+  back in (0.25 s) when the mode ends. No bubble, list or menu meanwhile (but from the top
+  bar's copy in a slid-down menu bar, §1.1). Checked frame by frame
   in screen recordings: desktop 1 → 2 → Claude Desktop full screen → 2 → 1 (no frame over
   Claude, the pet slides in with desktop 2), a native full-screen enter and exit, and a
   call-like borderless full-screen mode after a click (no frame over it). An auto-hiding Dock:
@@ -451,50 +648,76 @@ Xcode project. Code layout:
 
 ```
 core/                 clawdy-core: platform-free logic for both apps, unit-tested on both
-                      (moved from windows/clawdy/src: anim, scenes, behavior, sessions,
-                      hooks_install, i18n; Win32 calls stay in windows/)
+                      (anim, scenes, behavior, sessions, fit, hooks_install, i18n, procs,
+                      release; Win32 calls stay in windows/)
 macos/                Cargo workspace
 ├─ clawdy/            the app (objc2), depends on ../core
-├─ clawdy-hook/       hook helper (std only + serde_json; Unix socket)
-└─ bundle.sh          cargo build --release → Clawdy.app (Info.plist, binaries, shared/ data), codesign
+├─ clawdy-hook/       hook helper (std, serde_json, libc, ../core; Unix socket)
+├─ bundle.sh          cargo build --release → build/Clawdy.app (Info.plist, both binaries), codesign
+└─ release.sh         bundle.sh, then the zip and the DMG of §8
 ```
 
 ```
 Clawdy.app
-├─ Contents/MacOS/Clawdy           main app (LSUIElement = YES: no Dock icon)
+├─ Contents/Info.plist             LSUIElement = YES: no Dock icon
+├─ Contents/MacOS/Clawdy           main app
 ├─ Contents/MacOS/clawdy-hook      hook helper
-└─ Contents/Resources/             sprite atlases, i18n, icon
+└─ Contents/Resources/             empty
 ```
 
-`core/` changes must keep the Windows app building: check it from the Mac with
-`cargo check --target x86_64-pc-windows-msvc` in `windows/` and run its tests on Windows (CI).
+Nothing else is copied into the bundle: the sprite atlases and the strings are compiled into the
+binaries (`include_str!` of `shared/sprites/*.json` in `core/src/anim.rs` and of
+`shared/i18n/*.json` in `core/src/i18n.rs`).
 
-| Component | Responsibility | Key APIs |
-|---|---|---|
-| `HookServer` | Unix socket server `/tmp/clawdy-<uid>.sock`, one JSON line per event | `socket/bind/listen` on a background `DispatchQueue`, or Network.framework `NWListener` with `NWEndpoint.unix` |
-| `HookInstaller` | Merge our entries into `~/.claude/settings.json` (rules in PROTOCOL §1); watch for `~/.claude` to appear | `JSONSerialization` (keep key order: use an ordered parse or edit text carefully), `DispatchSource.makeFileSystemObjectSource` |
-| `SessionStore` | Session model and aggregate mascot state, `claude_pid` liveness check every 10 s | `kill(pid, 0)` |
-| `ProcessWatcher` | Is Claude running (CLI `claude` processes, Claude Desktop app) | `NSWorkspace.shared.runningApplications` (check Claude Desktop's bundle id), `proc_listallpids` + `proc_name` for the CLI |
-| `Atlas` / `MascotView` | Sprites from `shared/sprites` atlases, frame timing from `core/src/anim.rs` (first-tick reset, catch-up cap) | `CALayer` with `contents` = `CGImage` frame, `magnificationFilter = .nearest`; redraw only on frame change, stop when hidden |
-| `Placement` | Offered places, default, fallback, side, zone and icons (§1–4) from screens, status items, app menus and the Dock | `NSScreen`, `CGWindowListCopyWindowInfo`, `AXUIElement` (optional), Dock defaults |
-| `TopBarHost` | Free-space panel in the menu bar, plus the `NSStatusItem` fallback | §2 |
-| `DockHost` | Panel beside the Dock, walking or hopping, knock, icon scene | §4 |
-| `ListPanel` / `Bubble` | Waiting list and reminder bubbles | child `NSPanel`, our own drawing (Core Graphics, Core Text) like the Windows popup |
-| `Focuser` | Bring the **existing** session window forward | §7 |
-| `Settings` | place, side per place, theme, autostart, language override | `UserDefaults`, `SMAppService.mainApp.register()` for start at login |
-| `Updater` | PROTOCOL §7, off the main thread | `URLSession` |
-| `L10n` | `shared/i18n/en.json`, `uk.json` copied into the bundle | `Locale.preferredLanguages.first?.hasPrefix("uk")` → uk, else en |
+`core/` changes must keep the Windows app building: check it from the Mac with
+`cargo check --target x86_64-pc-windows-msvc --all-targets` in `windows/` and run its tests on
+Windows (CI).
+
+The app's modules (`macos/clawdy/src/`):
+
+| Module | Responsibility |
+|---|---|
+| `main` | Command line: the app, `--test-window`, `--print-screen`, `--debug-layout`, `--install-hooks` / `--uninstall-hooks`, `--focus-pid`, `--version` |
+| `app` | The controller: which place the pet lives in, the one timer, sessions (`core::sessions::Store`) and reminders (`core::behavior::Brain`), bubble, list, menu, the click target (`hit` panel), full-screen apps, updates |
+| `placement` | The pure layout (§1–4): offered places, default, fallback, zone, home and pet size from plain readings; unit-tested |
+| `screens` | What the system says about each display (frame, visible frame, notch, Dock strip and preferences), the window list, the Spaces list, `Cover` and the `EVERY` / `FOLLOW` window behaviours, the `--print-screen` report |
+| `topbar` | The top bar place (§2): the panel over the free space, the `NSStatusItem`, the copy in a full-screen app's menu bar |
+| `menubar` | The background reader of the menu bar's free space and the Dock's tile counts (Accessibility), woken by app launches, quits and switches |
+| `ax` | The Accessibility calls: app menus, status items, the Dock's list; the permission check |
+| `dock` | The Dock place (§4): the panel beside the icons, walking or hopping, knocks, magnification, the auto-hidden Dock, the second pet's panel |
+| `pet` | The pet's layer (cached frame images, nearest-filter scaling), the second pet's layer, the New Year snow (`StepSnow`) |
+| `bubble` | The speech bubble panel |
+| `list` | The waiting list panel |
+| `menu` | The right-click menu panel with submenus |
+| `glass` | The system backdrop of the list and the menu (Liquid Glass on macOS 26+, the menu material on 15); `ClawdyKeyPanel`, a panel that can take the keyboard |
+| `focus` | Bring the **existing** session window forward (§7) |
+| `hooks` | The Unix socket server (`clawdy.sock` in the user's temporary folder, `socket_path`); keeping our hooks in Claude's settings (`core::hooks_install`) |
+| `procs` | Is Claude running, which session processes are alive: every process's path every 3 s on a thread (`proc_listallpids` + `proc_pidpath`), as on Windows |
+| `desktop` | Claude Desktop's open chat through Accessibility (§6), every 2 s while Claude Desktop runs |
+| `settings` | `UserDefaults` (`io.github.byun1u.clawdy`): `place`, `dockSide` (only the Dock has a side), `theme`, `language`. Start at login is `SMAppService`, set from the menu in `app.rs` |
+| `l10n` | The UI language: the Language setting, else Ukrainian when the system's first language is Ukrainian, else English (`core::i18n`) |
+| `update` | PROTOCOL §7 on a worker thread: HTTPS through the system's `curl`, size and SHA-256 check, `codesign` check, the in-place swap, restart |
+| `demo` | `--test-window`: the pet in a plain window, playing every state; the test states that `--demo` and `--state` play in the app |
+| `overlay` | `--debug-layout`: outlines of what the app reads, on every display |
 
 ### Hook helper (`clawdy-hook`)
-- Reads stdin JSON, builds the message from PROTOCOL §2. `host`: walk parent processes with
-  `sysctl(KERN_PROC_PID)` → `kp_eproc.e_ppid`; Claude Desktop ancestor → `desktop-code`, VS Code → `vscode`, else `cli`.
-- `term`: `TERM_PROGRAM`, `TERM_SESSION_ID`, `ITERM_SESSION_ID`, `TMUX_PANE`. Also send the **tty** of
-  `claude_pid` (`proc_pidinfo` / `devname`): Terminal.app and iTerm2 can find a tab by tty.
-- Short connect timeout (Windows uses 4 ms), always exit 0, no output, < 20 ms in total.
+- Reads stdin JSON, builds the message from PROTOCOL §2. `host`: walks up the parent processes
+  with `proc_pidinfo` (at most 16 levels); an ancestor inside Claude Desktop's app →
+  `desktop-code`, inside VS Code or an editor built on it → `vscode`, else `cli`. Claude Code is
+  found by its executable's path (`core::procs`).
+- `term`: `TERM_PROGRAM`, `TERM_SESSION_ID`, `ITERM_SESSION_ID`, `TMUX_PANE`, `TMUX`,
+  `WEZTERM_PANE`, `KITTY_WINDOW_ID`, `KITTY_LISTEN_ON`. Also the **tty** of `claude_pid` (from
+  `proc_pidinfo`): Terminal.app and iTerm2 can find a tab by tty.
+- Sends one line to `clawdy.sock` (write timeout 200 ms) and gives up after 500 ms in any case
+  (`DEADLINE`). Always exits 0, no output, < 20 ms in total (measured: §10 step 8).
 
 ## 6. Claude Desktop chats and Design on macOS
 
-Try this first (it does not work on Windows, but may on macOS): Electron apps build their
+**As built (step 12, `desktop.rs`, PROTOCOL §6):** once Accessibility is granted, a background
+thread reads Claude Desktop's open chat every 2 s while Claude Desktop runs. There is no separate
+setting for it. What follows is the plan and the experiments that led there.
+
+The plan (this does not work on Windows): Electron apps build their
 accessibility tree for third-party assistive apps when the client sets the attribute
 **`AXManualAccessibility` = true** on the app's `AXUIElement`. With Accessibility permission,
 Clawdy can then look for the "Stop response" button / streaming indicator and the chat title.
@@ -502,10 +725,10 @@ Steps:
 1. `AXUIElementCreateApplication(pid)`, `AXUIElementSetAttributeValue(app, "AXManualAccessibility", kCFBooleanTrue)`.
 2. Dump the tree with Accessibility Inspector; find stable markers (prefer roles and AX identifiers over visible text).
 3. Poll at most every 2 s, and only while Claude Desktop runs.
-If it does not work, fall back to activity only: Claude Desktop running → `idle`; macOS has no public
+Without Accessibility there is activity only: Claude Desktop running → `idle`; macOS has no public
 API to read other apps' notifications.
 
-Ask for the Accessibility permission as in §1.2, when this feature is first used.
+The permission is the one the top bar asks for (§1.2, once); the menu offers it later.
 
 **Experiment results (step 12, 2026-12-18, M1, macOS 27.3, Claude Desktop 19.x):**
 - Setting `AXManualAccessibility` = true works (`AXEnhancedUserInterface` is refused, -25208).
@@ -516,8 +739,9 @@ Ask for the Accessibility permission as in §1.2, when this feature is first use
   "Permission mode: …"); the Claude/Code switch is an `AXRadioGroup` ("Claude", "Code"). DOM ids
   (`_r_8_`) and class lists (`cds-btn…`) are generated and change between builds: do not use them.
 - Every chat in the sidebar is an `AXLink` whose `AXURL` is `https://claude.ai/chat/<uuid>`
-  (projects `…/project/<uuid>`), its text is the chat title: the list can open the exact chat
-  with `claude://claude.ai/chat/<uuid>` (§7).
+  (projects `…/project/<uuid>`), its text is the chat title: the list could open the exact chat
+  with `claude://claude.ai/chat/<uuid>`. Not built: `focus.rs` only brings Claude Desktop
+  forward (§7).
 - Not seen yet: the markers of a reply in progress (expected: a "Stop response" button in the
   composer) and of a finished or waiting chat in the sidebar. Seeing them needs a chat that is
   streaming while the tree is read; sending a message from the user's account was not done in
@@ -525,8 +749,8 @@ Ask for the Accessibility permission as in §1.2, when this feature is first use
   appears and disappears (labels and roles only).
 - Cost to keep in mind: with the attribute on, Chromium keeps the accessibility tree of the
   renderer up to date for the life of the app (some CPU in Claude Desktop while it renders).
-  Read only while Claude Desktop runs, at most every 2 s, and only when the user turns the
-  feature on.
+  It is read only while Claude Desktop runs, every 2 s, and only once Accessibility is granted
+  (`App::watch_desktop`); there is no setting to turn it on or off.
 - Notification Center's store (`~/Library/Group Containers/group.com.apple.usernoted/db2/db`,
   SQLite: `app`, `record`, `delivered`…) was readable from a terminal that has Full Disk Access;
   whether Clawdy can read it without that permission is not known, and it is undocumented.
@@ -546,19 +770,21 @@ when no client shows its session), run with the server's own binary and socket (
 client's terminal. Terminal.app and iTerm2 by `tty` (AppleScript); WezTerm `wezterm cli
 activate-pane`; kitty `kitten @ focus-window` (needs its remote control); any other terminal or
 editor (VS Code, Cursor, Windsurf, VSCodium, Ghostty, Warp, Alacritty…): the window whose title has
-the session's folder is raised with Accessibility, then the app is activated; VS Code is no longer
-opened with `open -a … <folder>` (that could open a new window). Checked on the M1: Terminal.app
+the session's folder is raised with Accessibility, then the app is brought forward with `open
+<the app's path>`; nothing is ever opened with a folder argument (`open -a … <folder>` could open
+a new window). Checked on the M1: Terminal.app
 (`--focus-pid`, a development flag); the others are not installed here and were checked by build
 only.
 
-| Host | How |
+| Host | How (`focus.rs`) |
 |---|---|
+| tmux (in any terminal) | `tmux select-window` / `select-pane` on the hook's pane (and `switch-client` when its session is not shown), then the client's terminal as below |
 | Terminal.app | AppleScript: for each window/tab, compare `tty of tab` with the session's tty → `set selected tab`, `set index of window to 1`, `activate` |
 | iTerm2 | AppleScript: sessions have `tty` → `select` the session, its tab and window |
-| Ghostty, Warp, others | activate the app (`NSRunningApplication.activate`); no reliable tab API |
-| VS Code | `open -a "Visual Studio Code" "<cwd>"` focuses the window that has that folder open |
-| Claude Desktop (Code tab) | activate Claude Desktop; `claude://code/...` links for a specific session are not documented |
-| Claude Desktop chat | `claude://claude.ai/chat/<id>` when the id is known, otherwise activate |
+| WezTerm | `wezterm cli activate-pane --pane-id`, then the app is brought forward |
+| kitty | `kitten @ focus-window` (when its remote control is on), then the app is brought forward |
+| VS Code and editors built on it, Ghostty, Warp, Alacritty, others | the window whose title has the session's folder is raised with Accessibility (`AXRaise`), then the app is brought forward with `open <the app's path>`. Without Accessibility only the app comes forward; no tab is chosen |
+| Claude Desktop (Code tab and chats) | brought forward by its bundle id (`open -b com.anthropic.claudefordesktop`); no link to a specific session or chat |
 
 Apple Events need `NSAppleEventsUsageDescription` in Info.plist; macOS asks the user once per target app.
 
@@ -567,10 +793,10 @@ Apple Events need `NSAppleEventsUsageDescription` in Info.plist; macOS asks the 
 | Step | Tool |
 |---|---|
 | Apple Developer Program | $99/year, needed for Developer ID. Without it: ad-hoc signing only, users must use System Settings → Privacy & Security → "Open Anyway" (or `xattr -dr com.apple.quarantine`) |
-| Sign app + helper | `codesign --options runtime --timestamp -s "Developer ID Application: …"` (helper first, then the app) |
-| Notarize | `xcrun notarytool submit Clawdy.dmg --keychain-profile … --wait`, then `xcrun stapler staple` |
-| Package | DMG (`hdiutil create` or `create-dmg`) |
-| Updates | PROTOCOL §7: GitHub `releases/latest`, tag = version, menu "Check for updates" / "Update to X.Y.Z". Asset `Clawdy-X.Y.Z.dmg` (or `.zip`); install = replace `/Applications/Clawdy.app` and relaunch (a small helper process). Add the asset name to PROTOCOL §7 first |
+| Sign app + helper | `bundle.sh`: `codesign --force --options runtime --timestamp -s "$CLAWDY_SIGN_ID"` (a "Developer ID Application: …" identity; the helper first, then the app with `Clawdy.entitlements`). Without `CLAWDY_SIGN_ID`: the local "Clawdy Dev" identity, else ad hoc |
+| Package | `release.sh`: `Clawdy-X.Y.Z-macOS.zip` (`ditto -c -k --keepParent`, for the self-update) and `Clawdy-X.Y.Z.dmg` (`hdiutil create`: the app and a link to /Applications, for a manual install), both in `macos/build/` |
+| Notarize | `release.sh` with `CLAWDY_NOTARY_PROFILE`: `xcrun notarytool submit <zip> --keychain-profile … --wait` and `xcrun stapler staple Clawdy.app`, then the zip is made again from the stapled app; the DMG (signed with the same identity) is notarized and stapled too |
+| Updates | PROTOCOL §7 (the asset names are there): GitHub `releases/latest`, tag = version, menu "Check for updates" / "Update to X.Y.Z". The asset is `Clawdy-X.Y.Z-macOS.zip`. Install (`update.rs`): the zip is unpacked next to the app, checked, swapped with the running `Clawdy.app` in one step (`renamex_np`, `RENAME_SWAP`) and started with `open` (a short `/bin/sh` line waits until the old process is gone). No helper program |
 
 ## 9. Known macOS 27 issues
 Developer-forum reports for macOS 27 betas: `NSStatusItem` hover/drag/highlight/occlusion
@@ -584,29 +810,37 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
    its tests pass); `macos/` Cargo workspace with `clawdy` + `clawdy-hook`; `bundle.sh` makes a
    runnable `Clawdy.app` (LSUIElement) with both binaries in `Contents/MacOS`.
 2. ✅ `Atlas` + `MascotView` (`macos/clawdy/src/pet.rs`): the pet animating in a test window
-   (`Clawdy [--state <name>] [--new-year] [--light] [--compact] [--zoom <n>]`); `--print-screen`,
-   `--debug-layout`. Frame images are cached and walking only moves the layer; the app sleeps
+   (`Clawdy --test-window [--state <name>] [--new-year] [--light] [--compact] [--zoom <n>]`);
+   `--print-screen`, `--debug-layout`. Frame images are cached and walking only moves the layer; the app sleeps
    until `Player::next_due` instead of ticking every 25 ms. Release build, M1: CPU 0.03 % asleep,
    0.4 % typing or walking.
 3. ✅ `Placement` (`macos/clawdy/src/placement.rs`): `layout(readings, choice)` → place, display,
-   zone, home, pet size and the fallback reason; `offered` and `default_place`. Pure, 13 unit
-   tests (`cargo test` in `macos/`): M1 at 24 and 30 pt bars, notched Air and Pro values from step
-   0b at several scalings, lid closed, external display main, both ears taken, odd readings, Dock
-   bottom/left/right, both sides, no room, auto-hidden Dock, Dock estimate without AX.
-   `--print-screen` now also prints what `layout` picks for each place.
-   Found on the M1: without AX the Dock estimate (kept items × tilesize) ends ~50 pt before the
-   real Dock (running apps that are not kept, separators): step 5 must count those or use AX
-   before the pet stands next to the Dock. Status items unknown → the top bar uses the status
-   item until step 4 reads their edge.
+   zone, home, pet size and the fallback reason; `offered` and `default_place`. Pure, 10 unit
+   tests now (`cargo test` in `macos/`): the offered places and the default; pet sizes on the
+   M1's 30 pt bar, a 24 pt bar, the 60 pt Dock strip and a non-Retina external display; the top
+   bar zone with and without the app menus' edge; the status item fallbacks (no status edge, no
+   room, a hidden or too thick menu bar); never under the camera (the M4 at 1710×1107, the M5
+   value from step 0b); a bottom Dock on both sides; the other side, then the top bar, when
+   there is no room; a side Dock above and below the icons; a Dock too long for the display; the
+   estimate without AX and the auto-hidden Dock.
+   `--print-screen` also prints what `layout` picks for each place.
+   Found on the M1 then: without AX the Dock estimate (kept items × tilesize) ended ~50 pt
+   before the real Dock (running apps that are not kept, separators). Step 5 fixed it: the
+   estimate counts them (`screens::dock_tiles`) and AX reads the real frame. Status items
+   unknown → the top bar is a status item; since step 4 their edge comes from AX.
 4. ✅ `TopBarHost` on the M1 (`topbar.rs`, §2 "As built"): panel over the whole free space
-   with AX (walks it, knocked from both sides), status item without; feet on the icons' line;
-   plays every state in turn until the hooks (step 8). `CLAWDY_LOG=1` prints the free space.
+   with AX (walks it, knocked from both sides), status item without; feet on the icons' line.
+   It played every state in turn until the hooks came (step 8); now `--demo` does that.
+   `CLAWDY_LOG=1` prints the free space.
    To check by hand: fullscreen app and menu bar auto-hide; a light wallpaper; Ice/Bartender;
    the first-run Accessibility prompt from the bundle (`open macos/build/Clawdy.app`).
 5. ✅ `DockHost` on the M1 (`dock.rs`, run with `--place dock [--side left|right]`): a click-through
-   panel beside the icons at level 21, feet on the icons' line (`dock_ground`), sized from the
-   Dock **at rest** (compact at 1.5 pt per cell for the 60 pt strip of tilesize 40, at most
-   2 pt). Measured on the M1 (tilesize → strip): 16 → 36, 28 → 48, 40 → 60, 48 → 74, 64+ → 77
+   panel beside the icons at level 21, sized from the icons' line (`dock_ground`) of the Dock
+   **at rest**: at most the display's scale in pixels per cell (1 pt), the full pet first, so
+   the full pet at 2 px (52×38 pt) for the 60 pt strip of tilesize 40 (the `placement.rs` test;
+   at first it was the compact pet at 1.5 pt per cell, changed 2026-12-18, §4 "Size"). Its feet
+   stand on `DOCK_FLOOR`, 5.5 pt above the screen's edge (step 11), not on the icons' line.
+   Measured on the M1 (tilesize → strip): 16 → 36, 28 → 48, 40 → 60, 48 → 74, 64+ → 77
    (a Dock too long for the display is kept 41 pt from each edge and its icons shrink to ~53).
    - Icons at rest: with AX the `AXList` frame and one tile's size, read in the background only
      when the mouse is not over the Dock; without AX `dock_length` from counts (prefs, running
@@ -620,7 +854,7 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
      follows them.
    - **Room for every animation**: a side is offered only when the zone fits the widest clip
      (`core::anim::WIDEST`, the attention scene: 112 or 84 cells; a side Dock: two pets);
-     `dock_sides` lists them for Settings, a chosen side without room falls back (`NoRoom`).
+     `dock_sides` lists them for the menu, a chosen side without room falls back (`NoRoom`).
      With 24 icons the M1's side Dock and a tilesize-64 Dock have none.
    - Checked on the M1: bottom Dock both sides, knock by a launched app and by magnification,
      tilesize 16/28/64 on the fly, left Dock above and below the icons (tilesize 16). The user's
@@ -635,7 +869,8 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
      reader thread (the one for magnification) also runs while the mouse is near the edge and
      until the Dock has slid out again; the pet fades in and out (0.2 s) when the Dock is half
      way, so it goes with the slide (recorded: in within 0.13 s, out 0.1 s after the Dock). No
-     clicks and no bubble while hidden (the bubble's text waits). Without AX the pet stays.
+     clicks and no bubble while hidden (the bubble's 8 s run on: it shows only if the Dock is
+     back within them, §1.1). Without AX the pet stays.
      Checked with the user's Dock set to hide and restored from a backup afterwards.
 6. ✅ Places (`app.rs`, `settings.rs`): the controller hosts the pet in one place and moves it.
    - Settings in `UserDefaults` (`io.github.byun1u.clawdy`): `place` = topbar / dock,
@@ -646,14 +881,14 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
      (no Dock room → top bar); it goes back by itself.
    - Checked again on display or scaling changes (`NSApplicationDidChangeScreenParameters`, which
      also restarts the place; the Dock's resize fires it too), app launches and quits, settings
-     changes (read every 5 s; the menu in step 11 applies its own at once) and every 30 s.
+     changes (read every 5 s; the menu applies its own at once) and every 30 s.
    - Checked on the M1 with the bundle: first run saved `topbar`; `place dock` → right of the
      icons; `dockSide left` → left; tilesize 64 → no room → top bar; tilesize 40 → back to the
      Dock on the left; `place topbar` → top bar. Release: CPU 0.14–0.17 % asleep (one wake a
      second to follow the free space; the bar reader could wake the main thread instead),
      10–12 MB.
-   - Settings UI (offered places, greyed out with the reason, sides from `dock_sides`) comes
-     with the menu, step 11.
+   - The settings UI (offered places with the reason when one is not available, sides from
+     `dock_sides`) came with the menu, step 11.
 7. Dropped: a place beside the notch (§3, the user's decision of 2026-12-18 after trying it on the
    M4). Instead the top bar keeps off the camera on notched Macs.
 8. ✅ `HookServer` + `clawdy-hook` + `HookInstaller` (`hooks.rs`, `procs.rs`, `clawdy-hook`):
@@ -666,9 +901,19 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
      `claude`); host from an ancestor in `Claude.app` (desktop-code) or VS Code; `tty` of the
      Claude process (`/dev/ttys000`) for focusing (step 10). Median 3.9 ms, p95 4.9 ms, exit 0,
      no output, no prompt or tool content (checked).
-   - Processes every 5 s on a thread (~1 ms): Claude running, sessions whose process died.
-   - Hooks: `--install-hooks` / `--uninstall-hooks [--settings <path>]`; installed copies (in an
-     Applications folder) add them by themselves when Claude starts. Checked on a copy of the
+   - Processes every 3 s on a thread (~1 ms; 5 s until 2026-12-21, Windows had 3): Claude
+     running, sessions whose process died.
+   - Hooks: `--install-hooks` / `--uninstall-hooks [--settings <path>]` (without a path: every
+     settings file, a moved Claude folder too); installed copies (in an Applications folder)
+     add them by themselves when Claude starts. The command is guarded
+     (`[ -x "<helper>" ] && "<helper>" || true`, `core::hooks_install::guarded`): an app is
+     deleted by moving it to the Trash and nothing of ours runs then, so the hooks it leaves
+     must do nothing and succeed, not fail with "command not found" in every Claude Code
+     session. An app that finds itself in the Trash while it runs takes its hooks away and
+     quits (`hooks::ensure`). Hooks written by an older version (the plain command, or fewer
+     events: `PostCompact` came on 2026-12-21) are written again at the next pass. The socket
+     reads up to 16 clients at once, each on its own thread (one at a time before: a client
+     that stalled held the others for up to 1 s). Checked on a copy of the
      user's settings (merge next to the user's own hooks, backup, uninstall restores it exactly),
      then installed for real: Claude Code picked the hooks up in the running session at once
      and the pet showed `Working` from this very session.
@@ -680,8 +925,9 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
    the Windows bubble texts for 8 s (waiting / N chats, needs your approval, the return line,
    error). The bubble is our own click-through panel (13 pt semibold, the Windows sizes and
    colours, system light/dark), its tail at the pet: below the menu bar, above a bottom Dock,
-   beside a side Dock; it follows the pet while it walks. Focus / Do Not Disturb: no public API,
-   so only away and snooze (the brain) hold bubbles back.
+   beside a side Dock; it follows the pet while it walks. Held at the display's edge, the
+   body stays on the display and the tail stays at the pet (`bubble::tail_at`, as on Windows).
+   Away and snooze (the brain) hold bubbles back, and a Focus where the app can tell (§1.2).
    - Scene per place, as on Windows: the drawn wide clip (112/84 cells) in the top bar and beside
      a bottom Dock, opening towards the icons as on Windows (the home is at the zone's far end;
      left of the Dock it is mirrored; the status item widens while a wide clip plays); on a side Dock the scripted hops with the second pet coming
@@ -691,41 +937,60 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
      widened status item, and on a left Dock (tilesize 16) with the guest; the user's Dock was
      restored afterwards.
 10. ✅ `ListPanel` + `Focuser` (`list.rs`, `focus.rs`, `app.rs`): a click on the pet opens the
-    list of waiting sessions (the Windows list: 300 pt, header, rows with the status dot, title,
-    host and "waiting 5 min", hover, system light/dark), next to the pet away from its bar;
+    list of waiting sessions (the Windows list's parts: header, rows with the status dot, title,
+    host and "waiting 5 min", hover, system light/dark), next to the pet away from its bar. Its
+    metrics follow the system design (the owner's rule), not the Windows list's 300 / 34 / 42:
+    280 pt wide, a 24 pt header, 40 pt rows; text 11 pt (header, host, duration) and 13 pt
+    (title) (`list.rs`: `WIDTH`, `HEADER`, `ROW`);
     opening it snoozes reminders (PROTOCOL §5.3). A click on a row brings that session's existing
     tab forward and closes the list; a click elsewhere closes it.
     - Clicks: the status item's own window, or a transparent panel kept over the pet
       (`ignoresMouseEvents` false) while the pet's panel lets clicks through; both read by a local
-      event monitor (no Objective-C classes), outside clicks by a global one.
-    - Focus: from the session's `claude` process up to the first `.app`. Parents come from
+      event monitor (no view or delegate classes for clicks), outside clicks by a global one. The
+      app's only Objective-C class is `ClawdyKeyPanel` (`glass.rs`), the list's and the menu's
+      panel.
+    - Focus: from the session's `claude` process up to the outermost `.app` among its
+      ancestors (§7). Parents come from
       `PROC_PIDT_SHORTBSDINFO`: the full info is refused for the root-owned `login` between
-      Terminal and the shell. Terminal.app / iTerm2 by `tty` with AppleScript (`osascript`),
-      VS Code with `open -a … <cwd>`, Claude Desktop and other apps with `open` (LaunchServices:
-      `NSRunningApplication.activate` is refused to a background app since macOS 14).
+      Terminal and the shell. Terminal.app / iTerm2 by `tty` with AppleScript (`osascript`);
+      VS Code, other editors and other terminals: the window with the session's folder in its
+      title is raised with Accessibility, then the app comes forward with `open <the app's
+      path>`; Claude Desktop with `open -b` and its bundle id (LaunchServices:
+      `NSRunningApplication.activate` is refused to a background app since macOS 14). The first
+      build ran `open -a … <cwd>` for VS Code; that is gone (§7).
     - The hardened runtime refuses Apple Events silently without
       `com.apple.security.automation.apple-events`: `Clawdy.entitlements`, signed in `bundle.sh`.
     - Checked on the M1: click on the pet → list with a waiting session → click on the row → the
       session's Terminal tab came to the front (from Finder).
-11. ✅ Themes, menu, settings (`menu.rs`, `glass.rs`, `settings.rs`, `pet.rs::snow`); updates
-    move to step 13 (no macOS release or asset name in PROTOCOL §7 yet).
+11. ✅ Themes, menu, settings (`menu.rs`, `glass.rs`, `settings.rs`, `pet.rs` `StepSnow`). Updates
+    were done in step 13 (the asset name is in PROTOCOL §7 now).
     - Pet theme Automatic / Default / New Year: Automatic = 15 December to 15 January (local
       date, as on Windows), re-checked every 5 s; New Year atlases, the beanie falling off every
-      3–6 min while idle, snow. Snow is a `CAEmitterLayer` (the GPU moves the flakes, no wake-ups):
-      one cell per flake (two on a light bar, in the two blue-greys), 3–7 cells a second, about one
-      flake per 45 px of width, as on Windows. Beside the Dock the snow falls from the Dock's
-      height: the snow covers the Dock strip, its top edge where the flakes start.
+      3–6 min while idle, snow. The app moves the snow every 60 ms (`pet.rs` `StepSnow`, as on
+      Windows; not a `CAEmitterLayer`, the reason is below): one cell per flake (two on a light
+      bar, in the two blue-greys), 3–7 cells a second, one flake per 45 px of width. Beside the
+      Dock the snow falls from the Dock's height: the snow covers the Dock strip, its top edge
+      where the flakes start.
+      **Intended difference from Windows** (the owner asked for snow along the whole bar): the
+      number of flakes follows the width of the whole zone, the menu bar's free space or the
+      Dock's zone: `(width in px / 45)` clamped to 4..200 (`StepSnow::fill`). Windows counts the
+      pet's own window only and caps it at 14 (`windows/clawdy/src/main.rs`:
+      `(w / 45.0).clamp(4, 14)`).
     - Right-click menu: our own panel on the system backdrop (Liquid Glass `NSGlassEffectView` on
       macOS 26+, the menu material on 15; the list uses it too), text in the Windows colours,
       translucent hover. Sections: where Clawdy lives (offered places; one not available now
       says why, and can still be chosen: Clawdy goes there when it returns), the side (left/right or
       above/below the Dock; sides without room greyed), pet theme, language
-      (Automatic / Українська / English), then start at login (`SMAppService`), Allow
-      Accessibility… (while not granted), Quit. Changes apply at once and are saved.
+      (Automatic / Українська / English), then, in this order (`app.rs` `menu_items`): start at
+      login (`SMAppService`), "Move Clawdy to Applications to watch Claude…" (only when the app
+      runs straight from a download, `hooks::translocated`), "Allow Accessibility…" (while not
+      granted), "Check for updates" / "Checking for updates…" / "Update to X.Y.Z" (step 13),
+      Quit. Changes apply at once and are saved.
     - Grouped like a macOS menu (the user asked for it short and tidy): three rows — where Clawdy
       lives, pet theme, language — each with its current value and a submenu opening at the side
-      on hover (places with the side below a separator), then start at login, Accessibility
-      (while needed) and Quit between thin separators. No "copy diagnostics" item:
+      on hover (places with the side below a separator); then, after a thin separator, start at
+      login, the two items shown only when needed (move to Applications, Accessibility) and the
+      update item; then a separator and Quit. No "copy diagnostics" item:
       `--print-screen` gives the same report.
     - Rows are AppKit labels in the system menu font (`NSFont.menuFont`) and label colours,
       the check mark and chevron are SF Symbols, the width follows the longest row: the same
@@ -738,7 +1003,8 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
       the snow along the bar.
     - Snow falls along the whole free space of the bar (panel) or the Dock's side, not only
       around the pet (the user asked; Windows keeps it in the pet's window), at the Windows
-      density (one flake per 45 px). It is moved by the app every 60 ms like on Windows
+      density (one flake per 45 px, up to 200 flakes; Windows caps its window at 14). It is
+      moved by the app every 60 ms like on Windows
       (`StepSnow`), not by a `CAEmitterLayer`: measured on macOS 27, an emitter in a
       click-through panel advances only where something nearby is redrawn (snow showed only
       around the walking pet), in a status item never, and outside its layer's bounds it draws
@@ -754,13 +1020,17 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
       wallpaper. A new status item button reports the light look for one run-loop turn, the
       bar's own 0.04 s later, so the top bar follows the button's look at every step (pet
       colours and snow, PROTOCOL §5.5). The panel keeps the look read through the item it
-      starts from; a theme switch (`AppleInterfaceThemeChangedNotification`) or a new wallpaper
-      (checked every 5 s) restarts the place. A zero-length status item as a probe is no good:
+      starts from; a light/dark switch (`AppleInterfaceThemeChangedNotification`) or a new
+      wallpaper (checked every 5 s) restarts the place. A change of the pet's theme (the
+      setting, or the date under Automatic) does not: the atlas and the snow are swapped where
+      the pet is (`TopBar::set_theme`, `DockPet::set_theme`), as on Windows, so a pet that walks
+      goes on walking (checked on the M1: Default → New Year → Default while walking, no jump,
+      the beanie, scarf and snow come and go). A zero-length status item as a probe is no good:
       it still takes 16 pt and shifts the icons. The Dock follows the system theme. Checked:
       dark theme + Big Sur (dark bar), dark + Silver (light bar), light + Silver, back.
     - Checked on the M1: the menu on Liquid Glass, the New Year pet in the menu bar.
     - Parity with Windows (2026-12-18, from a code audit of both apps):
-      - a restart of the place (theme, wallpaper, side, Dock size, fallback) keeps the same
+      - a restart of the place (light/dark, wallpaper, side, Dock size, fallback) keeps the same
         pet (`core::anim::Player::moved`): it goes on with what it was doing, no new wake-up;
         a new wallpaper restarts only the top bar (the Dock does not depend on it);
       - side Dock: the pet faces the desktop (mirrored on a left Dock) and stands at the
@@ -768,16 +1038,18 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
       - snow: flakes stay put on the screen when the zone moves (no restart, no freeze while
         the Dock is magnified), move by one device pixel like Windows, a new pattern each time;
       - bubble: Windows colours (border `muted`), one outline around body and tail, no
-        shadow, the tail 2 device pixels off the bar, redrawn on a light/dark switch, hidden
-        while the list or the menu is open and back after, ends on time, a click opens the list;
+        shadow, the tail 2 device pixels off the bar, redrawn on a light/dark switch, ends on
+        time, a click opens the list. Opening the list clears the bubble for good (it was
+        seen). The menu only hides it: it is back when the menu closes if its 8 s are not
+        over;
       - list: the duration column as wide as its text (at most half the row); beside a side
         Dock it hangs above the pet like Windows;
       - the menu's theme and language lists in the Windows order, "Check for updates";
       - a locked screen pauses everything (`com.apple.screenIsLocked` / `…Unlocked`).
       - Kept on purpose: knocks also from longer app menus, new status items and the magnified
-        Dock (the user asked for both sides); no Do Not Disturb check (no public API).
+        Dock (the user asked for both sides).
       - Done after the user's check (2026-12-18): clicks count on the pet's drawn pixels only
-        (`PetLayer::drawn_at`); Esc closes the list and the menu (not on Windows): they are key
+        (`PetLayer::drawn_at`); Esc closes the list and the menu, as on Windows: they are key
         panels that take the keyboard without activating Clawdy (`glass::KeyPanel`, as in
         Spotlight), so no permission is needed (a global key monitor needs the new "System &
         App Protection Override" grant on macOS 27); no hand cursor (the user does not want
@@ -793,7 +1065,7 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
     found by bundle id. Limit: the open chat only (a reply in another chat shows nothing in the
     tree, the sidebar included: checked live).
 13. Sign, notarize, DMG, README/site GIFs and screenshots for macOS (README.md and README.uk.md
-    together; the site's macOS "coming soon" becomes a download).
+    together; the site's macOS "coming soon" becomes a download). Partly done:
     - Done (2026-12-18): self-update (PROTOCOL §7, `update.rs`, shared `core::release`; menu
       "Check for updates" like Windows; checked: GitHub check, download through curl, the
       in-place swap on a copy of the bundle, a broken zip changes nothing); `release.sh` makes
@@ -815,10 +1087,12 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
 - [ ] Dock at the bottom, left and right; pet on both sides; Dock sizes small to large; new app
       icon knocks the pet; needs-permission scene over the Dock icons.
 - [ ] Top bar: a new status icon knocks the pet; app menus growing knock it.
-- [ ] Hiding (§1.1): fullscreen app → pet hidden in the top bar and Dock places and back with the
-      bar; menu bar auto-hide and Dock auto-hide → pet shown only with its bar.
+- [ ] Hiding (§1.1): fullscreen app → the Dock pet hidden; the top bar pet never over the app,
+      but in the app's menu bar while it is slid down; both back when full screen ends. Menu bar
+      auto-hide and Dock auto-hide → pet shown only with its bar.
 - [ ] Accessibility is asked only when a feature needs it, once, and a "no" is respected.
-- [ ] Lid closed with an external display → default place of that screen; lid open → back.
+- [ ] Lid closed with an external display → the pet in the chosen place on that display (the
+      place does not depend on the screen); lid open → back, never under the camera.
 - [ ] Spaces, Stage Manager: nothing overlaps or gets stuck.
 - [ ] States from a real CLI session: working → waiting → wave at 5 min → walking → reminder at 10 min.
 - [ ] Permission prompt → bubble at once.
@@ -826,11 +1100,10 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
 - [ ] Click → list with correct durations; row → the right Terminal/iTerm tab comes forward.
 - [ ] `~/.claude/settings.json` keeps the user's own hooks; uninstall removes only ours.
 - [ ] uk system language → Ukrainian strings.
-- [ ] Light and dark appearance, Default and New Year themes, in all three places.
+- [ ] Light and dark appearance, Default and New Year themes, in both places.
 - [ ] Without Accessibility permission everything still works (estimates instead of exact frames).
 - [ ] Idle CPU ≈ 0%, RAM < 30 MB; nothing slow on the main thread.
 - [ ] `arm64` only; builds with deployment target 15.0 with no availability warnings; runs in a
       VM on macOS 15 and on both Macs on macOS 27.
 - [ ] Step 0 done: models, screens and every "Looks like" option recorded; step 0b rules written;
       `Placement` unit tests cover the table of known Macs.
-- [ ] MacBook Air M1 13" and MacBook Air M4 15": 2 places, top bar by default.

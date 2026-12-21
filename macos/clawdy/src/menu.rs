@@ -1,14 +1,19 @@
 //! The right-click menu (docs/macos.md §1 "Menu"): our own panel on the system glass, grouped
-//! like a macOS menu. Short at the top level: where Clawdy lives, pet theme and language each a
-//! row with its current value and a submenu opening at the side on hover (a place not available
-//! now says why; sides without room are greyed); then start at login, Accessibility (while not
-//! granted) and quit, between thin separators.
+//! like a macOS menu. Short at the top level, in this order (`app.rs` `menu_items`):
+//!
+//! - where Clawdy lives, pet theme and language: each a row with its current value and a
+//!   submenu opening at the side on hover (a place not available now says why; sides without
+//!   room are greyed);
+//! - a thin separator, then start at login, the move to Applications item (only when opened
+//!   straight from a download), "Allow Accessibility…" (while not granted) and the update item
+//!   ("Check for updates", "Checking for updates…" or "Update to X.Y.Z");
+//! - a thin separator, then quit.
 
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{
     NSApplication, NSColor, NSEvent, NSFont, NSImage, NSImageView, NSPanel, NSScreen, NSTextField,
-    NSWindow, NSWindowCollectionBehavior,
+    NSWindow,
 };
 use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
@@ -127,12 +132,7 @@ impl Menu {
         panel.setBackgroundColor(Some(&NSColor::clearColor()));
         panel.setHasShadow(true);
         panel.setLevel(LEVEL);
-        panel.setCollectionBehavior(
-            NSWindowCollectionBehavior::CanJoinAllSpaces
-                | NSWindowCollectionBehavior::Stationary
-                | NSWindowCollectionBehavior::IgnoresCycle
-                | NSWindowCollectionBehavior::FullScreenAuxiliary,
-        );
+        panel.setCollectionBehavior(crate::screens::EVERY_FULL);
         // the system's own backdrop: Liquid Glass on macOS 26+, the menu material on 15
         let content = crate::glass::install(mtm, &panel, RADIUS);
         Menu {
@@ -436,8 +436,10 @@ impl Menu {
         };
         if let Some(s) = NSScreen::mainScreen(mtm) {
             let f = s.visibleFrame();
-            x = x.clamp(f.origin.x + 4.0, f.origin.x + f.size.width - width - 4.0);
-            y = y.clamp(f.origin.y + 4.0, f.origin.y + f.size.height - h);
+            let (left, bottom) = (f.origin.x + 4.0, f.origin.y + 4.0);
+            let (right, top) = (left + f.size.width - 8.0, f.origin.y + f.size.height);
+            x = crate::screens::keep_in(x, width, (left, right), true);
+            y = crate::screens::keep_in(y, h, (bottom, top), false);
         }
         self.panel.setFrame_display(
             NSRect::new(NSPoint::new(x.round(), y.round()), NSSize::new(width, h)),

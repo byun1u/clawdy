@@ -1,4 +1,6 @@
-//! Session model (docs/PROTOCOL.md §4–5). Pure logic, no Win32.
+//! Session model (docs/PROTOCOL.md §4–5), shared by both apps. The `Store` is pure logic: the
+//! apps feed it events and the time. Two things here read the system: `InterruptWatch` reads the
+//! end of transcript files, and `Event::parse` reads the clock (`future_limit`).
 
 use std::collections::HashMap;
 
@@ -107,6 +109,13 @@ const INTERRUPTED: &str = "[Request interrupted by user";
 /// is the interruption marker: the turn was stopped by the user and no hook said so
 /// (PROTOCOL §1). Tool results and meta entries are not the user's.
 pub fn interrupted(tail: &str) -> bool {
+    interruption(tail).is_some()
+}
+
+/// The interruption marker's own name, when the marker is the newest user entry in `tail` (as
+/// for `interrupted`): its `uuid`, else its `timestamp`, else its text. None otherwise. The same
+/// marker read twice is one interruption (`InterruptWatch`).
+fn interruption(tail: &str) -> Option<String> {
     for line in tail.lines().rev() {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             continue;
@@ -133,19 +142,31 @@ pub fn interrupted(tail: &str) -> bool {
             }
             _ => continue,
         };
-        return text.starts_with(INTERRUPTED);
+        if !text.starts_with(INTERRUPTED) {
+            return None;
+        }
+        let name = ["uuid", "timestamp"]
+            .iter()
+            .find_map(|k| v.get(*k).and_then(Value::as_str));
+        return Some(name.unwrap_or(text).to_owned());
     }
-    false
+    None
 }
 
 /// How much of a transcript's end is read to find the newest user entry.
 const TRANSCRIPT_TAIL: u64 = 16 * 1024;
 
 /// Notices interrupted turns (PROTOCOL §1): call `check` every 2 s. A transcript is read only
-/// when it changed since the last look, and only its last 16 KB; nothing of it is kept.
+/// when it changed since the last look (`seen`: its modification time), and only its last 16 KB.
+/// Nothing of it is kept but the name of the marker a session was stopped for (`handled`).
 #[derive(Default)]
 pub struct InterruptWatch {
     seen: HashMap<String, std::time::SystemTime>,
+    /// The marker each session was last stopped for (`interruption`), until the session is
+    /// gone. At the next prompt (or a `/compact`) the session works again while that marker is
+    /// still the newest user entry on disk: read again, it is not a new interruption, and the
+    /// turn that just started is not stopped.
+    handled: HashMap<String, String>,
 }
 
 impl InterruptWatch {
@@ -153,6 +174,7 @@ impl InterruptWatch {
         let working = store.working_transcripts();
         self.seen
             .retain(|id, _| working.iter().any(|(w, _)| w == id));
+        self.handled.retain(|id, _| store.knows(id));
         for (id, path) in working {
             let Some(modified) = std::fs::metadata(&path).and_then(|m| m.modified()).ok() else {
                 continue;
@@ -160,8 +182,11 @@ impl InterruptWatch {
             if self.seen.insert(id.clone(), modified) == Some(modified) {
                 continue;
             }
-            if read_tail(&path).is_some_and(|t| interrupted(&t)) {
+            if let Some(mark) = read_tail(&path).and_then(|t| interruption(&t))
+                && self.handled.get(&id) != Some(&mark)
+            {
                 store.interrupt(&id);
+                self.handled.insert(id, mark);
             }
         }
     }
@@ -208,6 +233,9 @@ pub struct Session {
     pub compacting: bool,
     /// Start of the current working stretch (for the "done" celebration).
     working_since: Option<u64>,
+    /// The compaction going on began outside a turn (`PreCompact` in a session that was not
+    /// working): `PostCompact` ends it there.
+    idle_before_compact: bool,
     last_ts: u64,
     /// The transcript file, to notice an interrupted turn (PROTOCOL §1).
     transcript: Option<String>,
@@ -301,8 +329,21 @@ impl Store {
             // already waiting for the user: background subagents and late async hooks can still
             // report after `Stop`.
             "PreToolUse" | "PostToolUse" | "PostToolUseFailure" | "SubagentStart"
-            | "SubagentStop" | "PreCompact" | "PostCompact" => match current {
+            | "SubagentStop" | "PreCompact" => match current {
                 Some(SessionState::Waiting) => None,
+                _ => Some(SessionState::Working),
+            },
+            // The compaction is over. In the middle of a turn the turn goes on; one started at
+            // the prompt (`/compact`) ends where it began, with nothing running.
+            "PostCompact" => match current {
+                Some(SessionState::Waiting) => None,
+                _ if self
+                    .sessions
+                    .get(&e.session_id)
+                    .is_some_and(|s| s.idle_before_compact) =>
+                {
+                    Some(SessionState::Idle)
+                }
                 _ => Some(SessionState::Working),
             },
             "PermissionRequest" => Some(SessionState::Attention),
@@ -337,6 +378,7 @@ impl Store {
                 error: false,
                 compacting: false,
                 working_since: None,
+                idle_before_compact: false,
                 last_ts: 0,
                 transcript: None,
                 term: Term::default(),
@@ -363,6 +405,7 @@ impl Store {
 
         let state = next?;
         let mut shot = None;
+        s.idle_before_compact = e.event == "PreCompact" && s.state != SessionState::Working;
         match state {
             SessionState::Working => {
                 if s.state != SessionState::Working {
@@ -392,28 +435,39 @@ impl Store {
                 s.compacting = false;
                 s.working_since = None;
             }
-            SessionState::Idle => {}
+            SessionState::Idle => {
+                s.compacting = false;
+                s.working_since = None;
+            }
         }
         s.state = state;
         shot
     }
 
-    /// Working sessions and their transcripts: the app looks for an interruption in them
-    /// (PROTOCOL §1).
+    /// The sessions whose turn the user can stop with no hook saying so, each with its
+    /// transcript (a session without one is left out): working ones (Esc) and those that ask
+    /// for a permission (the tool call rejected). `InterruptWatch` looks for an interruption in
+    /// them (PROTOCOL §1).
     pub fn working_transcripts(&self) -> Vec<(String, String)> {
         self.sessions
             .iter()
-            .filter(|(_, s)| s.state == SessionState::Working)
+            .filter(|(_, s)| matches!(s.state, SessionState::Working | SessionState::Attention))
             .filter_map(|(id, s)| Some((id.clone(), s.transcript.clone()?)))
             .collect()
     }
 
-    /// The user interrupted the session's turn: it is idle (no reminders, PROTOCOL §1).
+    /// A session with this id is followed.
+    pub fn knows(&self, session_id: &str) -> bool {
+        self.sessions.contains_key(session_id)
+    }
+
+    /// The user interrupted the session's turn: a session that works or asks for a permission
+    /// becomes idle (no reminders, PROTOCOL §1). Any other session stays as it is.
     pub fn interrupt(&mut self, session_id: &str) {
         if let Some(s) = self
             .sessions
             .get_mut(session_id)
-            .filter(|s| s.state == SessionState::Working)
+            .filter(|s| matches!(s.state, SessionState::Working | SessionState::Attention))
         {
             s.state = SessionState::Idle;
             s.working_since = None;
@@ -567,7 +621,107 @@ mod tests {
             .unwrap();
         w.check(&mut st);
         assert_eq!(st.working_count(20), 0);
+        // the next prompt: working again while that marker is still the newest entry on disk
+        // (Claude Code has not written the prompt yet); the file is touched meanwhile
+        st.apply(&ev("UserPromptSubmit", "a", 30));
+        let touch = |secs: u64| {
+            let t = std::time::SystemTime::now() + std::time::Duration::from_secs(secs);
+            let f = std::fs::File::options().write(true).open(&path).unwrap();
+            f.set_modified(t).unwrap();
+        };
+        touch(10);
+        w.check(&mut st);
+        assert_eq!(
+            st.working_count(40),
+            1,
+            "the old marker stopped the new turn"
+        );
+        // the prompt arrives, then that turn is interrupted too: a new marker, stopped again
+        let stop2 =
+            r#"{"type":"user","uuid":"m-2","message":{"content":"[Request interrupted by user]"}}"#;
+        std::fs::write(&path, format!("{prompt}\n{stop}\n{prompt}\n{stop2}\n")).unwrap();
+        touch(15);
+        w.check(&mut st);
+        assert_eq!(st.working_count(40), 0);
+        // once the session is gone its marker is forgotten
+        assert_eq!(w.handled.len(), 1);
+        st = Store::default();
+        w.check(&mut st);
+        assert!(w.handled.is_empty());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_rejected_tool_call_ends_the_wait_for_a_permission() {
+        let mut st = Store::default();
+        let mut e = ev("UserPromptSubmit", "a", 10);
+        e.transcript = Some("/u/.claude/projects/p/a.jsonl".into());
+        st.apply(&e);
+        st.apply(&ev("PermissionRequest", "a", 20));
+        assert!(st.wait().is_some_and(|w| w.attention));
+        // still watched while it asks: the user may say no, and no hook runs then
+        assert_eq!(st.working_transcripts().len(), 1);
+        st.interrupt("a");
+        assert!(st.wait().is_none());
+        assert_eq!(st.working_count(30), 0);
+        // a session that only waits for the next prompt is not watched, and not stopped
+        st.apply(&ev("UserPromptSubmit", "a", 40));
+        st.apply(&ev("Stop", "a", 50));
+        assert!(st.working_transcripts().is_empty());
+        st.interrupt("a");
+        assert!(st.wait().is_some());
+    }
+
+    #[test]
+    fn a_compaction_ends_with_post_compact() {
+        let mut st = Store::default();
+        // in the middle of a turn (auto-compaction): compacting, then the turn goes on
+        st.apply(&ev("UserPromptSubmit", "a", 10));
+        st.apply(&ev("PreCompact", "a", 20));
+        assert!(st.all_compacting(25));
+        st.apply(&ev("PostCompact", "a", 30));
+        assert!(!st.all_compacting(35));
+        assert_eq!(st.working_count(35), 1);
+        st.apply(&ev("Stop", "a", 40));
+        assert!(st.wait().is_some());
+        // waiting for the user: `/compact` changes nothing (as a tool event does not)
+        st.apply(&ev("PreCompact", "a", 50));
+        st.apply(&ev("PostCompact", "a", 60));
+        assert!(st.wait().is_some());
+        assert_eq!(st.working_count(65), 0);
+        // at the prompt of an idle session (`/compact` after an interrupted turn, or the first
+        // thing heard of a session): compacting while it runs, then idle, not typing on
+        let mut st = Store::default();
+        st.apply(&ev("SessionStart", "b", 10));
+        st.apply(&ev("PreCompact", "b", 20));
+        assert!(st.all_compacting(25));
+        assert_eq!(st.working_count(25), 1);
+        st.apply(&ev("PostCompact", "b", 30));
+        assert_eq!(st.working_count(35), 0);
+        assert!(st.wait().is_none());
+        // and a prompt after it is a turn as any other
+        st.apply(&ev("UserPromptSubmit", "b", 40));
+        st.apply(&ev("PreCompact", "b", 50));
+        st.apply(&ev("PostCompact", "b", 60));
+        assert_eq!(st.working_count(65), 1);
+    }
+
+    #[test]
+    fn an_interruption_has_a_name_of_its_own() {
+        let a = r#"{"type":"user","uuid":"u-1","timestamp":"2026-12-07T11:13:36.512Z","message":{"content":"[Request interrupted by user]"}}"#;
+        let b = r#"{"type":"user","timestamp":"2026-12-07T11:20:00.000Z","message":{"content":"[Request interrupted by user]"}}"#;
+        let c =
+            r#"{"type":"user","message":{"content":"[Request interrupted by user for tool use]"}}"#;
+        assert_eq!(interruption(a).as_deref(), Some("u-1"));
+        assert_eq!(interruption(b).as_deref(), Some("2026-12-07T11:20:00.000Z"));
+        assert_eq!(
+            interruption(c).as_deref(),
+            Some("[Request interrupted by user for tool use]")
+        );
+        assert_eq!(
+            interruption(r#"{"type":"user","message":{"content":"go"}}"#),
+            None
+        );
     }
 
     #[test]

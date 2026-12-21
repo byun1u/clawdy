@@ -9,7 +9,13 @@
 //!      `Clawdy --test-window [--state <name>] [--new-year] [--light] [--compact] [--zoom <n>]`
 //!      `Clawdy --print-screen`   what the system says about each display, then exit
 //!      `Clawdy --debug-layout`   outline it on every display (Ctrl+C quits)
+//!      `Clawdy --focus-pid <pid> [--cwd <dir>]`   development: brings that process's window
+//!      forward as if it were a waiting session, prints whether it did, then exit
 //!      `Clawdy --version`
+//!
+//! Environment: `CLAWDY_LOG` (set to anything) prints diagnostics to stderr;
+//!              `CLAWDY_NO_AX` (set to anything) makes the app behave as without Accessibility.
+//!              `CLAWDY_FRAMES` (set to anything) prints each frame shown with its time.
 
 mod app;
 mod ax;

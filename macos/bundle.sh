@@ -1,5 +1,6 @@
 #!/bin/sh
-# Builds macos/build/Clawdy.app: release binaries, Info.plist, shared data. Signed with
+# Builds macos/build/Clawdy.app: the two release binaries (Clawdy, clawdy-hook) and Info.plist;
+# the sprite atlases and the strings are compiled into the binaries. Signed with
 # CLAWDY_SIGN_ID (a "Developer ID Application" identity for releases, docs/macos.md §8), else with
 # the local "Clawdy Dev" identity when it exists (dev-cert.sh: rebuilds keep the Accessibility
 # permission), else ad hoc.

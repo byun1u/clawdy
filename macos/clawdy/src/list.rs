@@ -1,14 +1,15 @@
-//! The list of waiting sessions (docs/macos.md §1 "Click", PROTOCOL §4): our own panel in the
-//! system light/dark theme with the Windows list's sizes and colours (300 pt wide, a 34 pt header,
-//! 42 pt rows: a status dot, the title and the host, "waiting 5 min" on the right). A click on a
-//! row brings that session's existing window forward (`focus.rs`) and closes the list; a click
-//! anywhere else closes it. Opened away from the pet's bar, like the bubble.
+//! The list of waiting sessions (docs/macos.md §1 "Click", PROTOCOL §4): our own panel on the
+//! system glass (`glass.rs`) in the light/dark theme, with the menu's metrics (`menu.rs`) and the
+//! Windows list's colours: 280 pt wide, a 24 pt header, 40 pt rows (a status dot, the title and
+//! the host, "waiting 5 min" on the right). A click on a row brings that session's existing
+//! window forward (`focus.rs`) and closes the list; a click anywhere else closes it. Opened away
+//! from the pet's bar, like the bubble.
 
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{
     NSApplication, NSColor, NSEvent, NSFont, NSFontWeightRegular, NSFontWeightSemibold, NSPanel,
-    NSScreen, NSWindow, NSWindowCollectionBehavior,
+    NSScreen, NSWindow,
 };
 use objc2_core_foundation::{CFType, CGFloat, CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
@@ -90,6 +91,8 @@ pub struct List {
     anchor: (f64, f64, Toward),
     /// The text drawn last (the durations change every minute): no redraw when equal.
     drawn: Option<String>,
+    /// The time the durations shown are counted to (Unix ms).
+    clock: u64,
 }
 
 impl List {
@@ -101,12 +104,7 @@ impl List {
         panel.setBackgroundColor(Some(&NSColor::clearColor()));
         panel.setHasShadow(true);
         panel.setLevel(LEVEL);
-        panel.setCollectionBehavior(
-            NSWindowCollectionBehavior::CanJoinAllSpaces
-                | NSWindowCollectionBehavior::Stationary
-                | NSWindowCollectionBehavior::IgnoresCycle
-                | NSWindowCollectionBehavior::FullScreenAuxiliary,
-        );
+        panel.setCollectionBehavior(crate::screens::EVERY_FULL);
         // the system's own backdrop: Liquid Glass on macOS 26+, the menu material on 15
         let content = crate::glass::install(mtm, &panel, RADIUS);
         List {
@@ -117,6 +115,7 @@ impl List {
             open: false,
             anchor: (0.0, 0.0, Toward::Down),
             drawn: None,
+            clock: 0,
         }
     }
 
@@ -140,6 +139,7 @@ impl List {
         self.hover = None;
         self.open = true;
         self.drawn = None;
+        self.clock = unix_ms();
         self.draw(mtm, t);
         self.panel.orderFrontRegardless();
         self.panel.makeKeyWindow();
@@ -156,6 +156,17 @@ impl List {
     pub fn refresh(&mut self, mtm: MainThreadMarker, rows: Vec<Row>, t: &I18n) {
         if !self.open {
             return;
+        }
+        // the durations are as of `clock`: brought up to date every 30 s and when a row came,
+        // went or changed (as on Windows, PROTOCOL §5.4), not at each minute's turn
+        let same = self.rows.len() == rows.len()
+            && self.rows.iter().zip(&rows).all(|(a, b)| {
+                (&a.title, &a.subtitle, a.since, a.attention, a.error)
+                    == (&b.title, &b.subtitle, b.since, b.attention, b.error)
+            });
+        let now = unix_ms();
+        if !same || now.saturating_sub(self.clock) >= CLOCK_MS {
+            self.clock = now;
         }
         self.rows = rows;
         // the row under the mouse
@@ -185,9 +196,7 @@ impl List {
     }
 
     fn draw(&mut self, mtm: MainThreadMarker, t: &I18n) {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as u64);
+        let now = self.clock;
         let waited: Vec<String> = self.rows.iter().map(|r| waited(r, now, t)).collect();
         let key = format!(
             "{:?}{:?}{:?}",
@@ -337,14 +346,26 @@ impl List {
         };
         if let Some(s) = NSScreen::mainScreen(mtm) {
             let f = s.visibleFrame();
-            x = x.clamp(f.origin.x + 4.0, f.origin.x + f.size.width - WIDTH - 4.0);
-            y = y.clamp(f.origin.y + 4.0, f.origin.y + f.size.height - h);
+            // a list taller than the display keeps its top on it: the longest waits are there
+            let (left, bottom) = (f.origin.x + 4.0, f.origin.y + 4.0);
+            let (right, top) = (left + f.size.width - 8.0, f.origin.y + f.size.height);
+            x = crate::screens::keep_in(x, WIDTH, (left, right), true);
+            y = crate::screens::keep_in(y, h, (bottom, top), false);
         }
         self.panel.setFrame_display(
             NSRect::new(NSPoint::new(x.round(), y.round()), NSSize::new(WIDTH, h)),
             true,
         );
     }
+}
+
+/// The durations in the open list are counted again this often (ms).
+const CLOCK_MS: u64 = 30_000;
+
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 /// "waiting 5 min", "needs approval 2 min", "just now", "error" (the Windows rules).

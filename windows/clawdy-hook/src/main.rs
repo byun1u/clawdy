@@ -10,11 +10,14 @@ use std::io::Read;
 use std::ptr::{null, null_mut};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use clawdy_core::procs::{is_claude_desktop_exe, is_vscode_like_exe};
+use clawdy_core::procs::{is_claude_code_node, is_claude_desktop_exe, is_vscode_like_exe};
 use serde_json::{Value, json};
+use windows_sys::Wdk::System::Threading::{
+    NtQueryInformationProcess, ProcessCommandLineInformation,
+};
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, GENERIC_WRITE, GetLastError, HANDLE,
-    INVALID_HANDLE_VALUE,
+    INVALID_HANDLE_VALUE, STATUS_SUCCESS, UNICODE_STRING,
 };
 use windows_sys::Win32::Security::{
     EqualSid, GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser,
@@ -51,6 +54,7 @@ fn run() -> Option<()> {
     let hook: Value = serde_json::from_str(&input).ok()?;
 
     let (claude_pid, host) = ancestry();
+    let env = |k: &str| std::env::var(k).ok();
     let message = json!({
         "v": 1,
         "event": hook.get("hook_event_name").and_then(Value::as_str)?,
@@ -61,7 +65,11 @@ fn run() -> Option<()> {
         "transcript": hook.get("transcript_path"),
         "host": host,
         "claude_pid": claude_pid,
-        "term": { "wt_session": std::env::var("WT_SESSION").ok(), "tmux_pane": std::env::var("TMUX_PANE").ok() },
+        "term": {
+            "wt_session": env("WT_SESSION"),
+            "tmux_pane": env("TMUX_PANE"),
+            "tmux": env("TMUX"),
+        },
         "ts": SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_millis() as u64,
     });
     let mut line = serde_json::to_vec(&message).ok()?;
@@ -76,9 +84,9 @@ fn pipe_name() -> Vec<u16> {
     ))
 }
 
-/// The username part of the pipe name (PROTOCOL §3; the app has the same function): its ASCII letters, digits, `-` and `_`,
-/// plus a hash of the whole name when anything else was dropped, so users whose names are not
-/// ASCII (Cyrillic, say) never share one pipe.
+/// The username part of the pipe name (PROTOCOL §3; the app has the same function): its ASCII
+/// letters, digits, `-` and `_`, plus a hash of the whole name when anything else was dropped,
+/// so users whose names are not ASCII (Cyrillic, say) never share one pipe.
 fn pipe_user(name: &str) -> String {
     let kept: String = name
         .chars()
@@ -186,7 +194,8 @@ fn token_user(process: HANDLE) -> Option<Vec<u64>> {
 }
 
 /// Walks up the process tree: the nearest `claude.exe` that is not the Claude Desktop app
-/// itself is the Claude Code process. `host` tells where that Claude Code runs.
+/// itself is the Claude Code process, and so is a `node.exe` whose command line names the npm
+/// package (an old npm release, PROTOCOL §2). `host` tells where that Claude Code runs.
 fn ancestry() -> (Option<u32>, &'static str) {
     let tree = process_tree();
     let mut pid = unsafe { GetCurrentProcessId() };
@@ -208,6 +217,13 @@ fn ancestry() -> (Option<u32>, &'static str) {
                 if path.contains("\\claude-data\\") || path.contains("\\claude-code\\") {
                     host = "desktop-code";
                 }
+            }
+        } else if name == "node.exe" {
+            // only Node pays for reading a command line, and only until Claude Code is found
+            if claude_pid.is_none()
+                && command_line(pid).is_some_and(|args| is_claude_code_node(&name, &args))
+            {
+                claude_pid = Some(pid);
             }
         } else if is_vscode_like_exe(&name) {
             if claude_pid.is_some() {
@@ -260,6 +276,47 @@ fn image_path(pid: u32) -> Option<String> {
         CloseHandle(h);
         (ok != 0).then(|| String::from_utf16_lossy(&buf[..len as usize]))
     }
+}
+
+/// The command line of a process, whole as it was started (`ProcessCommandLineInformation`,
+/// Windows 8.1 and newer: a `UNICODE_STRING`, then its text, both in our buffer). None when
+/// anything fails: the process is then not taken for Claude Code.
+fn command_line(pid: u32) -> Option<String> {
+    let header = std::mem::size_of::<UNICODE_STRING>();
+    // 8-byte aligned, with room for the longest text a UNICODE_STRING holds (64 KB): a longer
+    // buffer is never needed, a shorter one would fail on a long command line
+    let mut buf = vec![0u64; (header + 0x1_0000).div_ceil(8)];
+    let size = buf.len() * 8;
+    let status = unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let mut returned = 0u32;
+        let status = NtQueryInformationProcess(
+            h,
+            ProcessCommandLineInformation,
+            buf.as_mut_ptr().cast(),
+            size as u32,
+            &mut returned,
+        );
+        CloseHandle(h);
+        status
+    };
+    if status != STATUS_SUCCESS {
+        return None;
+    }
+    let units = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u16>(), size / 2) };
+    let text = unsafe { &*buf.as_ptr().cast::<UNICODE_STRING>() };
+    // the text must lie in our buffer, after the header: nothing else is ever read
+    let offset = (text.Buffer as usize).checked_sub(buf.as_ptr() as usize)?;
+    if offset < header || offset % 2 != 0 {
+        return None;
+    }
+    let text = units
+        .get(offset / 2..)?
+        .get(..usize::from(text.Length) / 2)?;
+    Some(String::from_utf16_lossy(text))
 }
 
 fn wide(s: &str) -> Vec<u16> {

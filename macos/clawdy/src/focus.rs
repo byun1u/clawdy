@@ -3,15 +3,18 @@
 //! (`tty`), the app it runs in (the outermost `.app` among its ancestors) and the terminal pane
 //! the hook saw (PROTOCOL §2 `term`).
 //!
-//! | Host | How |
-//! |---|---|
-//! | tmux (in any terminal) | `tmux select-window` / `select-pane` on that pane (and `switch-client` when its session is not shown), then the client's terminal as below |
-//! | Terminal.app | AppleScript: the tab whose `tty` is the session's → selected, its window first |
-//! | iTerm2 | AppleScript: the session whose `tty` matches → selected with its tab and window |
-//! | WezTerm | `wezterm cli activate-pane --pane-id` |
-//! | kitty | `kitten @ focus-window` (when its remote control is on) |
-//! | VS Code and editors built on it, Ghostty, Warp, Alacritty, others | the window whose title has the session's folder is raised (Accessibility), then the app is activated |
-//! | Claude Desktop | the app is activated |
+//! How, by host:
+//!
+//! - **tmux** (in any terminal): `tmux select-window` / `select-pane` on that pane (and
+//!   `switch-client` when its session is not shown), then the client's terminal as below.
+//! - **Terminal.app**: AppleScript: the tab whose `tty` is the session's → selected, its window
+//!   first.
+//! - **iTerm2**: AppleScript: the session whose `tty` matches → selected with its tab and window.
+//! - **WezTerm**: `wezterm cli activate-pane --pane-id`.
+//! - **kitty**: `kitten @ focus-window` (when its remote control is on).
+//! - **VS Code and editors built on it, Ghostty, Warp, Alacritty, others**: the window whose
+//!   title has the session's folder is raised (Accessibility), then the app is activated.
+//! - **Claude Desktop**: the app is activated.
 //!
 //! AppleScript runs in `osascript` off the main thread; macOS asks the user once per target app
 //! (`NSAppleEventsUsageDescription` in Info.plist).

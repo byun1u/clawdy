@@ -105,7 +105,7 @@ fn own_bundle() -> Option<PathBuf> {
 pub fn install(r: &Release) -> Result<PathBuf, String> {
     let app = own_bundle().ok_or("not running from an app bundle")?;
     let parent = app.parent().ok_or("no folder")?;
-    // next to the app: the same volume, so the swap is two renames
+    // next to the app: the same volume, so the two can change places in one step (`swap`)
     let dir = fresh_dir(parent)?;
     let result = install_in(r, &app, &dir);
     if result.is_err() {

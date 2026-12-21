@@ -1,5 +1,7 @@
 //! Telling a Claude Code process from its executable's path and, for an old npm install that runs
-//! under Node, its command line (PROTOCOL §4). Shared by the apps and the macOS hook helper.
+//! under Node, its command line (PROTOCOL §4). Also, on Windows, Claude Desktop's own executable
+//! (by its path) and VS Code-like editors (by the file name). Shared by both apps and both hook
+//! helpers.
 //!
 //! Claude Code runs as:
 //! - the native installer's binary: `~/.local/share/claude/versions/2.1.352` (named by version)

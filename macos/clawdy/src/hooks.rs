@@ -40,8 +40,22 @@ pub enum ServeError {
     Io(#[allow(dead_code)] std::io::Error),
 }
 
-/// Starts listening; every event goes to `on_event` (on the reader thread).
-pub fn serve(on_event: impl Fn(Event) + Send + 'static) -> Result<(), ServeError> {
+/// Clients read at once; more are dropped unread (PROTOCOL §3).
+const MAX_CLIENTS: usize = 16;
+static CLIENTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// One of the `MAX_CLIENTS` places, given back when the client's thread ends (or never starts).
+struct Place;
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        CLIENTS.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Starts listening; every event goes to `on_event` (on a reader thread, one a client: a
+/// client that stalls, up to `READ_TIMEOUT`, does not hold the others up).
+pub fn serve(on_event: impl Fn(Event) + Send + Sync + 'static) -> Result<(), ServeError> {
     let path = socket_path().ok_or(ServeError::NoPath)?;
     if path.exists() {
         if UnixStream::connect(&path).is_ok() {
@@ -57,17 +71,29 @@ pub fn serve(on_event: impl Fn(Event) + Send + 'static) -> Result<(), ServeError
         .name("clawdy-hooks".into())
         .spawn(move || {
             let me = unsafe { libc::getuid() };
+            let on_event = std::sync::Arc::new(on_event);
             for client in listener.incoming().flatten() {
                 if peer_uid(&client) != Some(me) {
                     continue; // someone else's process: never read
                 }
-                let _ = client.set_read_timeout(Some(READ_TIMEOUT));
-                let reader = BufReader::new(client.take(MAX_CLIENT_BYTES));
-                for line in reader.lines().map_while(Result::ok) {
-                    if let Some(e) = Event::parse(&line) {
-                        on_event(e);
-                    }
+                if CLIENTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= MAX_CLIENTS {
+                    drop(Place); // too many at once: this one is not read
+                    continue;
                 }
+                let place = Place;
+                let on_event = on_event.clone();
+                let _ = std::thread::Builder::new()
+                    .name("clawdy-hook-client".into())
+                    .spawn(move || {
+                        let _place = place;
+                        let _ = client.set_read_timeout(Some(READ_TIMEOUT));
+                        let reader = BufReader::new(client.take(MAX_CLIENT_BYTES));
+                        for line in reader.lines().map_while(Result::ok) {
+                            if let Some(e) = Event::parse(&line) {
+                                on_event(e);
+                            }
+                        }
+                    });
             }
         })
         .map_err(ServeError::Io)?;
@@ -103,6 +129,14 @@ pub fn helper_path() -> Option<PathBuf> {
 /// straight from a download). Its path changes on every start, so hooks must not point there.
 pub fn translocated() -> bool {
     std::env::current_exe().is_ok_and(|e| e.to_string_lossy().contains("/AppTranslocation/"))
+}
+
+/// The app was moved to the Trash (the user's, or a volume's).
+fn in_trash() -> bool {
+    std::env::current_exe().is_ok_and(|e| {
+        let p = e.to_string_lossy();
+        p.contains("/.Trash/") || p.contains("/.Trashes/")
+    })
 }
 
 /// A development build: the bundle next to the Cargo workspace (`macos/build/Clawdy.app`) or a
@@ -148,8 +182,24 @@ fn config_dir() -> Option<PathBuf> {
 /// folder; points them here when the app was moved. Not from a development build (its hooks are
 /// set by hand) or a translocated copy. File work: call it off the main thread.
 pub fn ensure() {
+    // one at a time: at the start two threads may come here at once (the start itself and
+    // "Claude was just started"), and two merges of one file would write over each other
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock();
     if dev_build() || translocated() {
         return;
+    }
+    if in_trash() {
+        // Deleted while it runs: its hooks go with it (they would do nothing, the command is
+        // guarded, but they are ours to take away), and the app quits.
+        for (settings, r) in hooks_install::apply_everywhere(config_dir().as_deref(), None) {
+            log(&format!(
+                "hooks: {} -> {r:?} (in the Trash)",
+                settings.display()
+            ));
+        }
+        close();
+        std::process::exit(0);
     }
     let Some(helper) = helper_path() else {
         return;
@@ -162,16 +212,10 @@ pub fn ensure() {
     }
 }
 
-/// `--install-hooks` / `--uninstall-hooks [--settings <path>]` (development, and the uninstaller
-/// later). Returns the process exit code.
+/// `--install-hooks` / `--uninstall-hooks [--settings <path>]`: by hand (a development build,
+/// and before the app is moved to the Trash: nothing else removes its hooks). Without a path:
+/// every settings file the app keeps hooks in. Returns the process exit code.
 pub fn command(install: bool, settings: Option<&Path>) -> i32 {
-    let Some(settings) = settings
-        .map(Path::to_path_buf)
-        .or_else(hooks_install::default_settings_path)
-    else {
-        eprintln!("no home folder");
-        return 1;
-    };
     let cmd = if install {
         match helper_path() {
             Some(h) => Some(hooks_install::hook_command(&h)),
@@ -183,21 +227,26 @@ pub fn command(install: bool, settings: Option<&Path>) -> i32 {
     } else {
         None
     };
-    match hooks_install::apply_to_file(&settings, cmd.as_deref()) {
-        Ok(changed) => {
-            println!(
-                "{} {}: {}",
-                if install { "install" } else { "uninstall" },
-                settings.display(),
-                if changed { "changed" } else { "nothing to do" }
-            );
-            0
-        }
-        Err(e) => {
-            eprintln!("{}: {e}", settings.display());
-            1
+    let results = match settings {
+        Some(path) => vec![(
+            path.to_path_buf(),
+            hooks_install::apply_to_file(path, cmd.as_deref()),
+        )],
+        None => hooks_install::apply_everywhere(config_dir().as_deref(), cmd.as_deref()),
+    };
+    if results.is_empty() {
+        eprintln!("no home folder");
+        return 1;
+    }
+    for (settings, result) in &results {
+        let what = if install { "install" } else { "uninstall" };
+        match result {
+            Ok(true) => println!("{what} {}: changed", settings.display()),
+            Ok(false) => println!("{what} {}: nothing to do", settings.display()),
+            Err(e) => eprintln!("{}: {e}", settings.display()),
         }
     }
+    hooks_install::exit_code(&results)
 }
 
 /// Diagnostics to stderr when `CLAWDY_LOG` is set.
