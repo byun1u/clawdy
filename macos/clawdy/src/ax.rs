@@ -33,7 +33,34 @@ const TIMEOUT_S: f32 = 0.05;
 /// `CLAWDY_NO_AX=1` makes the app behave as without the permission (testing those paths from a
 /// terminal that has it).
 pub fn trusted() -> bool {
-    std::env::var_os("CLAWDY_NO_AX").is_none() && unsafe { AXIsProcessTrusted() }
+    std::env::var_os("CLAWDY_NO_AX").is_none()
+        && unsafe { AXIsProcessTrusted() }
+        // since 27.3 that is also true with access to a few chosen apps only
+        && all_apps().is_none_or(|(key, all)| {
+            let options = CFDictionary::from_slices(&[key], &[all]);
+            unsafe { AXIsProcessTrustedWithOptions(Some(options.as_opaque())) }
+        })
+}
+
+/// macOS 27.3 and newer: the option that names the apps access is asked for, and its value for all
+/// apps (`kAXTrustedCheckOptionTargetBundleIdentifier`, `kAXTrustedCheckTargetAllApplications`).
+/// Looked up at run time: older systems do not have them.
+fn all_apps() -> Option<(&'static CFString, &'static CFString)> {
+    let constant = |name: &std::ffi::CStr| -> Option<&'static CFString> {
+        let p = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
+        // the symbol is a variable that holds the string
+        unsafe { p.cast::<*const CFString>().as_ref()?.as_ref() }
+    };
+    Some((
+        constant(c"kAXTrustedCheckOptionTargetBundleIdentifier")?,
+        constant(c"kAXTrustedCheckTargetAllApplications")?,
+    ))
+}
+
+/// The user has to add Clawdy to the settings' list by hand (macOS 27.3 and newer: asking shows
+/// nothing and lists nothing, §1.2). Clawdy does not ask by itself there; `guide.rs` helps.
+pub fn by_hand() -> bool {
+    all_apps().is_some()
 }
 
 /// Shows the system's Accessibility prompt (once; the menu has an item to ask again, §1.2).

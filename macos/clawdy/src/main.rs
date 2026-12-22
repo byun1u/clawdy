@@ -25,6 +25,7 @@ mod desktop;
 mod dock;
 mod focus;
 mod glass;
+mod guide;
 mod hooks;
 mod l10n;
 mod list;

@@ -329,6 +329,13 @@ Bubbles and reminders while the pet is hidden (`app.rs`: `say`, `show_bubble`, `
 
 ### 1.2 Accessibility permission
 
+**macOS 27.3 and newer** (`ax::by_hand`: the system has `kAXTrustedCheckTargetAllApplications`, looked
+up at run time): an app that asks gets no window and is not listed, and Apple names no way around it
+for a new app (§10.3). So Clawdy does not ask by itself. "Allow Accessibility…" opens our own window
+(`guide.rs`) with the steps, a button to the settings page ("System & App Protection Override") and
+the app's icon to drag into the file window that "+" opens; it closes by itself once the permission is
+there. Access to a few chosen apps only does not count (`ax::trusted`). Before 27.3:
+
 Asked once: the top bar place shows our own alert with a short explanation a second after it
 first starts (`topbar::ask_once`; "Open Settings" opens Privacy & Security → Accessibility), and
 never again after an answer. The menu has "Allow Accessibility…" while it is not granted. The
@@ -691,6 +698,7 @@ The app's modules (`macos/clawdy/src/`):
 | `bubble` | The speech bubble panel |
 | `list` | The waiting list panel |
 | `menu` | The right-click menu panel with submenus |
+| `guide` | The window with the steps to allow Accessibility on macOS 27.3+ (§1.2) |
 | `glass` | The system backdrop of the list and the menu (Liquid Glass on macOS 26+, the menu material on 15); `ClawdyKeyPanel`, a panel that can take the keyboard |
 | `focus` | Bring the **existing** session window forward (§7) |
 | `hooks` | The Unix socket server (`clawdy.sock` in the user's temporary folder, `socket_path`); keeping our hooks in Claude's settings (`core::hooks_install`) |
@@ -1403,13 +1411,17 @@ Before starting: quit the Clawdy that runs, and move an installed `/Applications
 
 - The self-signed DMG was blocked itself ("Not Opened"): the image is not signed now (`release.sh`).
 - The app had no icon: `clawdy.icns` from `tools/make_icon.py`.
-- **Open: Accessibility on macOS 27.3.** The settings page is "System & App Protection Override" now. An
+- Accessibility on macOS 27.3: the settings page is "System & App Protection Override" now. An
   app that asks (`AXIsProcessTrustedWithOptions`) gets no window and is not listed. Tried from a test
   app too, with the new target option (all apps, three named apps, Finder): each time
   `universalAccessAuthWarn` logs `phase=notEntitled`. Apps granted before 27.3 stay listed; a new one is
-  there only after the user adds it with "+".
-- **Open: the pet between the icons.** Without Accessibility it is a status item, and macOS puts every
-  item that comes later left of it (seen: the system's blue indicator, two test items).
+  there only after the user adds it with "+". Apple says no more (developer.apple.com/news/?id=oqng0zjk;
+  forum thread 860570 has no answer), other apps show the steps themselves (WorkspaceMenu, KiwiDesk).
+  So does Clawdy now (`guide.rs`, §1.2), and it does not ask by itself there. Not tried: an app with a
+  paid Developer ID (forum users with one report the same).
+- The pet between the icons: without Accessibility it is a status item, and macOS puts every item that
+  comes later left of it. An empty item, made for 0.3 s every 10 s, shows whether that happened; only
+  then is the pet's item made again (`TopBar::keep_leftmost`), as that blinks for 0.2 s.
 
 **If the M4 is at hand (else the release notes say it was not checked there)**
 - [ ] §11's notch item: the pet never under the camera, at each "Looks like" size.

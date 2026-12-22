@@ -1350,7 +1350,8 @@ impl App {
                 Action::MoveToApplications,
             ));
         }
-        if !ax::trusted() {
+        // by hand, the app is dragged into the list: only from its lasting place
+        if !ax::trusted() && !(ax::by_hand() && hooks::not_installed()) {
             items.push(Item::entry(
                 t.t("menu.accessibility"),
                 false,
@@ -1421,6 +1422,17 @@ impl App {
                     }
                 };
                 log(&format!("start at login {}: {r:?}", !on));
+            }
+            Action::Accessibility if ax::by_hand() => {
+                if let Some(mtm) = MainThreadMarker::new() {
+                    // the place reads with the permission from its start on
+                    let (dirty, restart) = (self.dirty.clone(), self.restart.clone());
+                    crate::guide::show(mtm, &self.i18n, move || {
+                        restart.set(true);
+                        dirty.set(true);
+                        poke();
+                    });
+                }
             }
             Action::Accessibility => {
                 std::thread::spawn(ax::open_settings);

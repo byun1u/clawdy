@@ -73,6 +73,11 @@ pub struct TopBar {
     shown: bool,
     /// When the next once-a-second check is due (the bar's look, Accessibility).
     slow_at: u64,
+    /// The next look whether another status item came left of the pet's (`keep_leftmost`), the
+    /// time between looks, and the empty item that shows it, while there is one.
+    front_at: u64,
+    front_every: u64,
+    probe: Option<Retained<NSStatusItem>>,
     host: Host,
     pet: PetLayer,
     atlas: Atlas,
@@ -145,7 +150,7 @@ pub fn start(mtm: MainThreadMarker, new_year: bool) -> TopBar {
     let bar = if menu_h > 0.0 && ax::trusted() {
         Some(Bar::start(Reads::TopBar))
     } else {
-        if menu_h > 0.0 {
+        if menu_h > 0.0 && !ax::by_hand() {
             ask_once(mtm);
         }
         None
@@ -153,6 +158,9 @@ pub fn start(mtm: MainThreadMarker, new_year: bool) -> TopBar {
 
     let mut top = TopBar {
         slow_at: 0,
+        front_at: FRONT_MS,
+        front_every: FRONT_MS,
+        probe: None,
         host,
         pet,
         atlas,
@@ -470,7 +478,47 @@ impl TopBar {
         layer.addSublayer(root);
         NSStatusBar::systemStatusBar().removeStatusItem(item);
         *item = new;
-        log("status item made again, left of the others, before it widens");
+        log("status item made again, left of the others");
+    }
+
+    /// Status item: back to the left end when another item came after it. macOS puts every new item
+    /// left of the others and, without Accessibility, tells nobody: an empty item made for a
+    /// moment stands at the left end, and touches the pet's when nothing is between them. Only
+    /// then is the pet's item made again, as that blinks (0.2 s). An item that is back in front
+    /// each time (the system's own) is looked for ever more rarely.
+    fn keep_leftmost(&mut self, mtm: MainThreadMarker, now: u64) {
+        if now < self.front_at {
+            return;
+        }
+        let bar = NSStatusBar::systemStatusBar();
+        let Some(probe) = self.probe.take() else {
+            // walking or a wide clip: at the left end already
+            if self.len <= self.home_len {
+                self.probe = Some(bar.statusItemWithLength(1.0));
+                self.front_at = now + PROBE_MS;
+            }
+            return;
+        };
+        let frame = |i: &NSStatusItem| i.button(mtm)?.window().map(|w| w.frame());
+        let frames = match &self.host {
+            Host::Item { item, .. } => frame(&probe).zip(frame(item)),
+            Host::Panel { .. } => None,
+        };
+        bar.removeStatusItem(&probe);
+        self.front_at = now + self.front_every;
+        let Some((p, own)) = frames else { return };
+        // not given a place (no room left in the bar): nothing is known
+        if p.size.height < 1.0 || p.origin.y != own.origin.y || self.len > self.home_len {
+            return;
+        }
+        if own.origin.x - (p.origin.x + p.size.width) < 4.0 {
+            self.front_every = FRONT_MS;
+            return;
+        }
+        self.fronted = false;
+        self.go_leftmost(mtm);
+        self.fronted = false;
+        self.front_every = (self.front_every * 2).min(3_600_000);
     }
 
     /// New Year: the snow over a status item `bar_h` high (the button; the bar is higher).
@@ -519,8 +567,15 @@ impl TopBar {
         self.player.x = self.bounds().home;
     }
 
+    fn drop_probe(&mut self) {
+        if let Some(probe) = self.probe.take() {
+            NSStatusBar::systemStatusBar().removeStatusItem(&probe);
+        }
+    }
+
     /// Moves from the status item into the panel over the free space.
     fn move_to_panel(&mut self, mtm: MainThreadMarker, left: f64, right: f64) {
+        self.drop_probe();
         log(&format!(
             "panel {left}..{right}, edges {:?}",
             self.bar.as_ref().map(Bar::get)
@@ -946,6 +1001,7 @@ impl TopBar {
         if let Some((p, _, _)) = self.snow_panel.take() {
             p.orderOut(None);
         }
+        self.drop_probe();
         match &self.host {
             Host::Item { item, .. } => NSStatusBar::systemStatusBar().removeStatusItem(item),
             Host::Panel { panel, .. } => panel.orderOut(None),
@@ -955,6 +1011,11 @@ impl TopBar {
         self.bar = None;
     }
 }
+
+/// How often the pet's status item looks whether another one came left of it, and how long the
+/// empty item it looks with stays (macOS gives it its place in about 0.15 s).
+const FRONT_MS: u64 = 10_000;
+const PROBE_MS: u64 = 300;
 
 fn tick(t: &mut TopBar, mtm: MainThreadMarker, now: u64, base: Base) -> u64 {
     // the bar's look and the Accessibility permission: at most once a second (each costs a
@@ -985,6 +1046,7 @@ fn tick(t: &mut TopBar, mtm: MainThreadMarker, now: u64, base: Base) -> u64 {
         // Walking (after the first reminder) widens the item; so does a wide clip (the
         // needs-permission scene reaches 45 cells left of the pet). Back home, it narrows.
         let walking = base == Base::Waiting(Phase::Walk);
+        t.keep_leftmost(mtm, now);
         let wide = (t.atlas.clip(t.player.clip).w as f64 * t.cell + GAP).ceil();
         if walking && t.len <= t.home_len {
             t.go_leftmost(mtm);
