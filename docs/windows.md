@@ -386,32 +386,51 @@ publish: the owner says when. Demo sessions only on screenshots.
 - `core::sessions`: a compaction right after a refused request goes back to working, not to idle.
 - `windows.yml`: the installer's version comes from `windows/Cargo.toml`; no file, no release.
 
-**Must pass (the release waits for them)**
-- [ ] `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked` in
+**Must pass (the release waits for them)**. Run on the PC on 2026-12-22, results in italics.
+- [x] `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked` in
       `windows/`, `cargo test --locked -p clawdy-core`, and the ignored network tests
-      (`cargo test -- --ignored update_check download`).
-- [ ] The helper: exit code 0, no output, under 20 ms for a normal event, for garbage and for a 5 MB
-      event (the Mac: 4.5 ms and 10.6 ms, medians).
-- [ ] **Claude Code from npm** in Windows Terminal (`npm i -g @anthropic-ai/claude-code`): the list says
+      (`cargo test -- --ignored update_check download`). *All green: 24 + 103 tests, 2 network ones.*
+- [x] The helper: exit code 0, no output, under 20 ms for a normal event, for garbage and for a 5 MB
+      event (the Mac: 4.5 ms and 10.6 ms, medians). *CI's build, 60 runs each: 8.0 ms (0.1.6: 8.0),
+      garbage 5.0, 5 MB 18.6 (95 % under 19.4, one run 20.9). Always 0, nothing printed. The 5 MB
+      event arrives; 0.1.6 lost it.*
+- [ ] **Claude Code from npm** (done; the Desktop half is open) in Windows Terminal (`npm i -g @anthropic-ai/claude-code`): the list says
       "Terminal", a click raises that tab. A session in Claude Desktop's Code tab still says
       "Claude · Code". Write both `claude.exe` paths down: the Desktop one in the test of
-      `is_claude_desktop_code` is a guess, put the real one there.
-- [ ] **The silent update over an installed 0.1.6**, with CI's installer of the last commit:
+      `is_claude_desktop_code` is a guess, put the real one there. *npm 2.1.355, installed with a
+      prefix of its own: `…\node_modules\@anthropic-ai\claude-code\bin\claude.exe`; the list says
+      "Terminal", a real click raised its window and chose its tab (the other tab was in front).
+      Open: Claude Desktop's Code tab was never used on this PC, there is no `claude.exe` of its
+      own in its folders, so the path in the test is still a guess.*
+- [x] **The silent update over an installed 0.1.6**, with CI's installer of the last commit:
       `Clawdy-Setup-0.2.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LAUNCH=1 /MERGETASKS=!autostart`
       while a Claude session works. The old pet stops, the new one is in the taskbar, Settings → Apps
       says 0.2.0; autostart, side, theme and language kept; `settings.json` has 14 Clawdy hooks, none
       twice, the user's own unchanged and all keys in their order. Again with `/MERGETASKS=autostart`.
+      *Both as written, with the installer of `f74b708`: 13 hooks became 14, the rest of the file
+      equal with its order, `Run` absent and then set. The side, theme and language were the
+      defaults: their file was not touched.*
 - [ ] **A clean install and uninstall by the README**, SmartScreen included. After it our hooks and the
       `Run` value are gone, the user's stay. Again with `CLAUDE_CONFIG_DIR` set as a user variable:
       both settings files get the hooks and lose them.
-- [ ] Esc in a live turn: typing stops within about 2 s, no reminders; a new prompt at once: it types. A
-      refused tool call: idle.
+      *Silent installs and uninstalls: all as written, in both files (the variable was given to the
+      installer's process, not saved for the user). An old `clawdy.log` made by `--log` stays in the
+      folder. Open: the wizard by hand and SmartScreen.*
+- [x] Esc in a live turn: typing stops within about 2 s, no reminders; a new prompt at once: it types. A
+      refused tool call: idle. *Esc in the middle of the text: idle
+      1.1 s later (the marker, no `Stop`); the next prompt
+      typed; a refused `Write`: gone from the list. An open list follows an interruption with the
+      next look at the processes, up to 5 s after it (the pet itself: 2 s). **Esc before the first
+      word of the answer** (also after 20 s of thinking) is not seen, and cannot be: PROTOCOL §1.*
 - [ ] A real Win+L with a chat waiting for a few minutes: a greeting with the time after the unlock;
       nothing when none waits. The list or the menu open before the lock: gone after it.
-- [ ] A start from the Start menu: the pet shows at the next click at the latest.
-- [ ] 200 % with many taskbar icons: the pet takes the other side when its own has no room for the
-      widest scene, and comes back.
-- [ ] `python tools/social_preview.py` (needs Segoe UI): its text says "next to your Mac's Dock" now, the
+- [x] A start from the Start menu: the pet shows at the next click at the latest. *Typed in the real
+      Start menu: in the taskbar 1.2 s after Enter.*
+- [x] 200 % with many taskbar icons: the pet takes the other side when its own has no room for the
+      widest scene, and comes back. *Right zone 104 px of the 224 needed: on the left (506 px); with 6
+      more buttons neither held the scene: it stayed on the left (123 px); with 8 no left zone: on
+      the right; buttons closed: left; back at 100 %: right.*
+- [x] `python tools/social_preview.py` (needs Segoe UI): its text says "next to your Mac's Dock" now, the
       two pictures in `docs/media` still have the old one. Look at both, commit them.
 
 **After the release is published**

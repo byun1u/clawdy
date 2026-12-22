@@ -54,6 +54,11 @@ the app started anew, finds such a marker as the newest entry until Claude Code 
 prompt (the marker's `timestamp` against the event's `ts`; a marker without one counts as new).
 Only the marker's id is kept, nothing else of the transcript, and nothing is logged.
 
+Not seen: Esc **before the first word of the answer** (also after a long time of thinking). Claude Code
+puts the prompt back into the input box and writes no marker, and no hook ran in the next 66 s
+(checked 2026-12-22, Claude Code 2.1.355). The session stays `working` until its next event, or until
+it has been silent for 10 min (§5.1).
+
 ### settings.json entry (written by the installer / first run)
 
 ```json
