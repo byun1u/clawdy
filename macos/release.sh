@@ -33,11 +33,10 @@ ditto "$app" "$stage/Clawdy.app"
 ln -s /Applications "$stage/Applications"
 hdiutil create -quiet -volname Clawdy -srcfolder "$stage" -fs APFS -format UDZO "$dmg"
 rm -rf "$stage"
-if [ -n "${CLAWDY_SIGN_ID:-}" ]; then
-    if [ -n "${CLAWDY_NOTARY_PROFILE:-}" ]; then stamp=--timestamp; else stamp=--timestamp=none; fi
-    codesign --force $stamp -s "$CLAWDY_SIGN_ID" "$dmg"
-fi
+# The disk image is signed only to be notarized. Self-signed, Gatekeeper blocks the image itself
+# ("Not Opened", macOS 27.3); unsigned, it opens and only the app inside needs "Open Anyway".
 if [ -n "${CLAWDY_NOTARY_PROFILE:-}" ]; then
+    codesign --force --timestamp -s "$CLAWDY_SIGN_ID" "$dmg"
     notarize "$dmg"
     xcrun stapler staple "$dmg"
     # Gatekeeper must accept what users download
