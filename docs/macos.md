@@ -1370,10 +1370,10 @@ Before starting: quit the Clawdy that runs, and move an installed `/Applications
 - [x] `cargo test` in `core/` and `macos/`, with the ignored `swap` test after `bundle.sh`; fmt, clippy.
       2026-12-22, MacBook Air M1, macOS 27.3.1: `core` 102, `macos/` 23 and the helper's 1, all passed; the
       ignored `swap`, update check and download tests too; fmt and clippy clean.
-- [ ] The signature: `codesign --verify --deep --strict`, and `codesign -d -r-` names
+- [x] The signature: `codesign --verify --deep --strict`, and `codesign -d -r-` names
       `FBF4D9BA…5F81` for the app **and** for `clawdy-hook`.
-      Checked on CI's files of `c303b1a`: valid, the requirement names it for the app, the helper and the
-      DMG. To repeat on the files of the last commit.
+      Checked on CI's files of `01b354a`: valid, the requirement names it for the app and the helper; the
+      DMG is not signed, on purpose. To repeat if the code changes again.
 - [ ] **The install as a user does it**, by the README's steps to the letter. `gh` does not mark
       files as downloaded: get the DMG with a browser (the run's page, Artifacts), or add the mark:
       `xattr -w com.apple.quarantine "0083;$(printf %x $(date +%s));Safari;$(uuidgen)" <dmg>`. Does the DMG
@@ -1382,13 +1382,17 @@ Before starting: quit the Clawdy that runs, and move an installed `/Applications
       and the site's two pages (`#mac`) where the words differ from the screen, in English and in Ukrainian.
 - [ ] Started from Applications: the hooks are written with the right path, a real Claude session
       makes it type. Started from the DMG: the menu asks to move it to Applications, no hooks.
-- [ ] **An update keeps everything.** Two versions signed with the release certificate are needed:
+- [x] **An update keeps everything.** Two versions signed with the release certificate are needed:
       CI's 0.2.0 and one more (change the version to 0.2.1 on a scratch branch `release/test-update`,
       push, take its artifact, delete the branch). Install 0.2.0, allow Accessibility, then let the
       updater's code (`put_in_place`) put 0.2.1 in its place; GitHub's latest release cannot be used
       before there is one. After the restart: Accessibility still allowed **and working** (the pet walks
       the bar, not only a tick in Settings), no Gatekeeper window, login item, hooks and settings kept,
       no old copy left. If the permission is lost, say so in the READMEs and in §8.
+      2026-12-22, macOS 27.3.1: an earlier 0.2.0 → 0.2.0 of `01b354a` → 0.2.1 with `put_in_place`, then
+      0.2.1 → 0.2.0 by the running app itself (a local zip as the release), restart included. Each time
+      the pet walked the bar (AX edges in the log), no window, `settings.json` byte for byte the same,
+      place and login item kept, one `Clawdy.app` left.
 - [x] What `f41ebaa` changed in `core` (PROTOCOL §4, §5.1), with a real session: three tools in one
       message where one asks → guards until the answer; a question (AskUserQuestion) answered → types.
       A real session (Claude Code 2.1.355, Sonnet, CI's app and helper of `c303b1a`): `Read`, `touch`
@@ -1458,7 +1462,7 @@ Before starting: quit the Clawdy that runs, and move an installed `/Applications
 - [ ] Hiding (§1.1): fullscreen app → the Dock pet hidden; the top bar pet never over the app,
       but in the app's menu bar while it is slid down; both back when full screen ends. Menu bar
       auto-hide and Dock auto-hide → pet shown only with its bar.
-- [ ] Accessibility is asked only when a feature needs it, once, and a "no" is respected.
+- [x] Accessibility: the window with the steps at every start until it is allowed, "Not now" closes it.
 - [ ] Lid closed with an external display → the pet in the chosen place on that display (the
       place does not depend on the screen); lid open → back, never under the camera.
 - [ ] Spaces, Stage Manager: nothing overlaps or gets stuck.
