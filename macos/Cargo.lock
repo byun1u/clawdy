@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "clawdy"
-version = "0.1.6"
+version = "0.2.0"
 dependencies = [
  "block2",
  "clawdy-core",
@@ -38,14 +38,14 @@ dependencies = [
 
 [[package]]
 name = "clawdy-core"
-version = "0.1.6"
+version = "0.2.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "clawdy-hook"
-version = "0.1.6"
+version = "0.2.0"
 dependencies = [
  "clawdy-core",
  "libc",

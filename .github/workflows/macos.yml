@@ -2,7 +2,7 @@ name: macos
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'release/**'] # a release branch: signed files to try before the tag
     tags: ['v*']
   pull_request:
 
@@ -55,10 +55,11 @@ jobs:
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' macos/Cargo.toml | head -n 1)
           test "v$version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME != v$version in macos/Cargo.toml"; exit 1; }
 
-      # Developer ID signing and notarization (docs/macos.md §8). Off until these secrets exist:
-      # MACOS_CERT_P12 (base64 of the "Developer ID Application" .p12), MACOS_CERT_PASSWORD,
-      # MACOS_SIGN_ID (the identity's name), APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD (an
-      # app-specific password). Without them the app is signed ad hoc and not notarized.
+      # Signing (docs/macos.md §8) with the project's self-signed certificate "Clawdy Release", the
+      # same for every version, so macOS keeps the Accessibility permission after an update.
+      # Secrets: MACOS_CERT_P12 (base64), MACOS_CERT_PASSWORD, MACOS_SIGN_ID (its name). A pull
+      # request from a fork has none and is signed ad hoc. Not notarized: that needs a paid
+      # Developer ID (then also APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD).
       - name: Signing identity
         env:
           P12: ${{ secrets.MACOS_CERT_P12 }}
@@ -68,7 +69,7 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
-          if [ -z "$P12" ]; then echo "no Developer ID: ad-hoc signature"; exit 0; fi
+          if [ -z "$P12" ]; then echo "no certificate: ad-hoc signature"; exit 0; fi
           keychain="$RUNNER_TEMP/signing.keychain-db"
           kc_password=$(uuidgen)
           security create-keychain -p "$kc_password" "$keychain"
@@ -89,6 +90,13 @@ jobs:
 
       - name: App, update zip and disk image
         run: macos/release.sh
+
+      # a release signed with anything else would cost every user the Accessibility permission
+      - name: Signed with the release certificate
+        if: github.event_name == 'push'
+        run: |
+          codesign -d -r- macos/build/Clawdy.app 2>&1 | tee "$RUNNER_TEMP/requirement.txt"
+          grep -qi 'H"fbf4d9ba1fdfc38e95c8f62df75a55d2e2045f81"' "$RUNNER_TEMP/requirement.txt"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

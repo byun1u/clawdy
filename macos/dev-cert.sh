@@ -2,7 +2,7 @@
 # Creates a self-signed code signing identity "Clawdy Dev" in the login keychain, once per Mac.
 # bundle.sh signs with it when it exists, so a rebuilt Clawdy.app keeps the same signature
 # identity and macOS keeps its Accessibility permission (an ad-hoc signature changes with every
-# build). For development only: releases are signed with Developer ID (docs/macos.md §8).
+# build). For development only: releases are signed with "Clawdy Release" (docs/macos.md §8).
 # The key never leaves the keychain; nothing is written to the repository.
 set -eu
 NAME="Clawdy Dev"

@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "clawdy"
-version = "0.1.6"
+version = "0.2.0"
 dependencies = [
  "clawdy-core",
  "embed-manifest",
@@ -16,14 +16,14 @@ dependencies = [
 
 [[package]]
 name = "clawdy-core"
-version = "0.1.6"
+version = "0.2.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "clawdy-hook"
-version = "0.1.6"
+version = "0.2.0"
 dependencies = [
  "clawdy-core",
  "serde_json",

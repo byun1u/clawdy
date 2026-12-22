@@ -2,9 +2,10 @@
 # Release files for macOS (docs/PROTOCOL.md §7, docs/macos.md §8), in macos/build/:
 #   Clawdy-X.Y.Z-macOS.zip  the app for the self-update (ditto, keeps the signature)
 #   Clawdy-X.Y.Z.dmg        the app and a link to /Applications, for a manual install
-# Signing as bundle.sh does (CLAWDY_SIGN_ID = a "Developer ID Application" identity for real
-# releases). With CLAWDY_NOTARY_PROFILE (a `xcrun notarytool store-credentials` profile) the app
-# and the disk image are notarized and stapled; without it they are not (Gatekeeper then asks).
+# Signing as bundle.sh does (CLAWDY_SIGN_ID: releases use the self-signed "Clawdy Release", the
+# same for every version). With CLAWDY_NOTARY_PROFILE (a `xcrun notarytool store-credentials`
+# profile; needs a Developer ID, which the project does not have) the app and the disk image are
+# notarized and stapled; without it Gatekeeper blocks the first start (README, "Install").
 # Usage: macos/release.sh
 set -eu
 cd "$(dirname "$0")"
@@ -33,7 +34,8 @@ ln -s /Applications "$stage/Applications"
 hdiutil create -quiet -volname Clawdy -srcfolder "$stage" -fs APFS -format UDZO "$dmg"
 rm -rf "$stage"
 if [ -n "${CLAWDY_SIGN_ID:-}" ]; then
-    codesign --force --timestamp -s "$CLAWDY_SIGN_ID" "$dmg"
+    if [ -n "${CLAWDY_NOTARY_PROFILE:-}" ]; then stamp=--timestamp; else stamp=--timestamp=none; fi
+    codesign --force $stamp -s "$CLAWDY_SIGN_ID" "$dmg"
 fi
 if [ -n "${CLAWDY_NOTARY_PROFILE:-}" ]; then
     notarize "$dmg"

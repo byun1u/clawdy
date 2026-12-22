@@ -15,14 +15,16 @@ Installer: Inno Setup 6 (`winget install JRSoftware.InnoSetup`), then from the r
 
 ```powershell
 python tools/make_icon.py                      # only when the sprite changes
-& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" /DAppVersion=0.1.6 windows\installer\clawdy.iss
-# -> windows\installer\Output\Clawdy-Setup-0.1.6.exe
+& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" /DAppVersion=0.2.0 windows\installer\clawdy.iss
+# -> windows\installer\Output\Clawdy-Setup-0.2.0.exe
 ```
 
 CI (`.github/workflows/windows.yml`) checks formatting and lints, runs the tests and builds the release
 binaries and the installer on pushes to `main`, `v*` tags and pull requests; a `v*` tag (which must match
-the workspace version) publishes a GitHub Release. Code signing is not set up yet (a SignPath Foundation
-application is planned; a comment marks where the step goes).
+the workspace version) publishes a GitHub Release. A push to a
+`release/**` branch builds the same files without publishing them. The files are not signed: SignPath
+Foundation refused (2026-12-22: the project has to be popular first) and a self-signed certificate
+changes nothing for SmartScreen, so the README tells users about "More info → Run anyway".
 
 Clean Windows: the C runtime is linked statically (`windows/.cargo/config.toml`, `+crt-static`), so
 both executables import only Windows system DLLs (kernel32, user32, gdi32, ole32, oleaut32,

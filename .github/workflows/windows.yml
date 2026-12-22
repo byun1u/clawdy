@@ -2,7 +2,7 @@ name: windows
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'release/**'] # a release branch: files to try before the tag
     tags: ['v*']
   pull_request:
 
@@ -66,38 +66,16 @@ jobs:
       - name: Build installer
         shell: pwsh
         run: |
-          $version = if ($env:GITHUB_REF -like 'refs/tags/v*') { $env:GITHUB_REF_NAME.TrimStart('v') } else { '0.1.6' }
+          $version = if ($env:GITHUB_REF -like 'refs/tags/v*') { $env:GITHUB_REF_NAME.TrimStart('v') } else { '0.2.0' }
           $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue).Source
           if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
           & $iscc /Q "/DAppVersion=$version" windows/installer/clawdy.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      # Code signing (SignPath Foundation). Not active until the project is approved; then:
-      # 1. add the repository secret SIGNPATH_API_TOKEN and the variables SIGNPATH_ORGANIZATION_ID
-      #    and SIGNPATH_PROJECT_SLUG (from the SignPath web app);
-      # 2. uncomment the steps below and move them between "Build release" and "Build installer"
-      #    (the installer must pack the signed .exe files), then sign the installer the same way;
-      # 3. check the input names against SignPath's current documentation for its GitHub Action.
-      #
-      # - name: Upload unsigned binaries
-      #   id: unsigned
-      #   uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-      #   with:
-      #     name: unsigned
-      #     path: |
-      #       windows/target/release/clawdy.exe
-      #       windows/target/release/clawdy-hook.exe
-      # - name: Sign with SignPath
-      #   uses: signpath/github-action-submit-signing-request@v1
-      #   with:
-      #     api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-      #     organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-      #     project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
-      #     signing-policy-slug: release-signing
-      #     github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
-      #     wait-for-completion: true
-      #     output-artifact-directory: windows/target/release
+      # The files are not signed: SignPath Foundation (free for open source) refused on 2026-12-22,
+      # the project has to be better known first; a self-signed certificate does not help with
+      # SmartScreen (docs/windows.md, Build).
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
