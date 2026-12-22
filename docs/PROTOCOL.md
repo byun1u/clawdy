@@ -355,6 +355,17 @@ striped scarf, plus:
 | away from home → state that stands still | walks home, turns to the front (hops on a side taskbar) |
 | a new taskbar icon takes its place | `knocked`, then on with the current state |
 
+### 5.7 Menu and start with the system
+- **The menu's names are the same on both systems** (one key in `shared/i18n` for one thing): Position,
+  Pet theme, Language, Start with the system, Check for updates, Quit. Only what one system alone has gets a
+  name of its own (macOS: the Dock and the menu bar as positions, "Allow Accessibility…", "Move Clawdy to
+  Applications…"). Decided 2026-12-22.
+- **Start with the system is on by default** (decided 2026-12-22 for macOS too). Windows: the installer's
+  ticked task; a silent update keeps the user's choice. macOS: the first start of an installed copy (not a
+  development build, not from a download or the disk image, not a demo) switches the login item on once and
+  remembers that. After that it is the user's: the app never switches it on again, and an item switched
+  off in System Settings stays off.
+
 ## 6. Claude Desktop chats and Design (not Claude Code)
 
 Claude Desktop does not expose chat state to other apps (its web content is not in the

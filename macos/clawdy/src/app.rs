@@ -609,10 +609,34 @@ pub fn run(mtm: MainThreadMarker, over: Overrides) -> bool {
     if !ax::trusted() && !hooks::not_installed() {
         app.show_guide(mtm);
     }
+    if hooks::installed_copy() && !app.demo() {
+        std::thread::spawn(start_at_login_once);
+    }
     let app = Rc::new(RefCell::new(app));
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
     wake(app, mtm, false);
     true
+}
+
+/// "Start with the system" is on by default, as the Windows installer has it (the owner,
+/// 2026-12-22): the first start of an installed copy switches it on, once. After that it is the
+/// user's: switched off in the menu or in System Settings, it stays off. Talks to a system
+/// service: call it off the main thread.
+fn start_at_login_once() {
+    if settings::login_item_set() {
+        return;
+    }
+    let service = unsafe { SMAppService::mainAppService() };
+    let status = unsafe { service.status() };
+    // "requires approval": the user has switched it off in System Settings
+    if status != SMAppServiceStatus::Enabled && status != SMAppServiceStatus::RequiresApproval {
+        let r = unsafe { service.registerAndReturnError() };
+        log(&format!("start at login, by default: {r:?}"));
+        if r.is_err() {
+            return; // tried again at the next start
+        }
+    }
+    settings::mark_login_item_set();
 }
 
 /// Diagnostics to stderr when `CLAWDY_LOG` is set.
@@ -1334,11 +1358,7 @@ impl App {
         ];
         let value = |key: &str| t.t(key);
         let mut items = vec![
-            Item::group(
-                t.t("settings.placement"),
-                place_label(self.choice.place),
-                places,
-            ),
+            Item::group(t.t("menu.position"), place_label(self.choice.place), places),
             Item::group(
                 t.t("menu.theme"),
                 value(themes.iter().find(|x| x.0 == theme).map_or("", |x| x.1)),

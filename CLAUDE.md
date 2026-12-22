@@ -29,8 +29,11 @@ Public, open source (MIT), unofficial fan project. Read before working:
   `python tools/newyear_atlas.py` (New Year) then `python tools/compact_atlas.py` (the compact 39×28
   pet for small and side taskbars, `*-compact.json`; fails on a check problem). Run both after any
   change to `clawdy.json`.
+- The menu's names are the same on Windows and macOS, except for what one system alone has; "Start with the system" is on
+  by default on both (PROTOCOL §5.7, decided 2026-12-22).
 - Menu, list and bubble are our own windows in the system light/dark theme (no Win32 menus).
-- README GIFs are rendered from the atlases: `python tools/readme_media.py` (Pillow). The list and
+- README and website GIFs are rendered from the atlases: `python tools/readme_media.py` (Pillow, on Windows: its fonts);
+  `mac-*.gif` are the same scenes beside the Dock and in the menu bar, shown by the site's Windows/Mac switch. The list and
   menu screenshots in `docs/media` are taken from the running app with demo sessions only.
 - Click → popup list of waiting sessions with "waiting N min"; click a row → focus the **existing**
   window/tab, never open a new one.

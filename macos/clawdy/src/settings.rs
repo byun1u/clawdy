@@ -15,6 +15,7 @@ const PLACE: &str = "place";
 const DOCK_SIDE: &str = "dockSide";
 const THEME: &str = "theme";
 const LANGUAGE: &str = "language";
+const LOGIN_ASKED: &str = "loginItemSet";
 
 fn get(key: &str) -> Option<String> {
     NSUserDefaults::standardUserDefaults()
@@ -132,6 +133,16 @@ pub fn set_language(l: Language) {
             Language::En => "en",
         },
     );
+}
+
+/// Start at login was switched on once (`app::start_at_login_once`): from then on it is the
+/// user's, whatever it is set to.
+pub fn login_item_set() -> bool {
+    get(LOGIN_ASKED).is_some()
+}
+
+pub fn mark_login_item_set() {
+    set(LOGIN_ASKED, "yes");
 }
 
 pub fn set_place(p: PlaceKind) {

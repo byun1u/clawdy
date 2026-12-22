@@ -170,7 +170,7 @@ the notch strip (the Notch row above). The M1's other "Looks like" options are s
 
 Build `Clawdy.app` for macOS with the same states, timings, reminders, list and focusing as the
 Windows app (PROTOCOL §4–7). The pet can live in **two places**, picked in the right-click menu →
-"Where Clawdy lives":
+"Position" (the Windows menu's name; the owner, 2026-12-22):
 
 | Place | Offered on | Default | Section |
 |---|---|---|---|
@@ -357,7 +357,7 @@ Shared by all places:
 | Monitor | The main display (`NSScreen.main`, follow changes) |
 | Themes | Default, New Year, Automatic (PROTOCOL §5.5): New Year atlases, `hat_fall`, snow. Colours for a light bar (PROTOCOL §5.5) wherever the bar under the pet is light: the top bar follows the menu bar's own look (on macOS 26+ the wallpaper under the see-through bar decides it), the Dock the system appearance |
 | Away / locked / Do Not Disturb | Idle time from `CGEventSource.secondsSinceLastEventType`, lock from the `com.apple.screenIsLocked` / `screenIsUnlocked` distributed notifications; Do Not Disturb (a Focus): no bubbles while the menu bar shows the Focus item, read with Accessibility (below) |
-| Menu (right-click) | Our own panel like on Windows, not `NSMenu` (`app.rs` `menu_items`, in this order): Where Clawdy lives (the places and, when the Dock is chosen, its side), Pet theme, Language, each with a submenu; a separator; Start with the system; "Move Clawdy to Applications to watch Claude…" (only when the app runs straight from a download); "Allow Accessibility…" (while not granted); Check for updates / Checking for updates… / Update to X.Y.Z; a separator; Quit |
+| Menu (right-click) | Our own panel like on Windows, not `NSMenu` (`app.rs` `menu_items`, in this order): Position (the places and, when the Dock is chosen, its side), Pet theme, Language, each with a submenu; a separator; Start with the system; "Move Clawdy to Applications to watch Claude…" (only when the app runs straight from a download); "Allow Accessibility…" (while not granted); Check for updates / Checking for updates… / Update to X.Y.Z; a separator; Quit |
 | Fullscreen apps, hidden bars | §1.1 |
 | Size rule | As PROTOCOL §5.4, counted in **pixels**: the biggest pet (full 52×38, compact 39×28) at the largest integer scale that fits the bar's thickness × `backingScaleFactor`, at most the display's scale in pixels per cell. In the menu bar nothing is cut: the whole frame stays in the bar (`Pet::menu_bar`, §2). Beside a bottom Dock the pet is sized from the icons' line, with up to 3 empty rows above the head allowed past the strip's top (`Pet::on_ground`, `CUT_ROWS`). On a side Dock the whole frame fits across the strip (`Pet::fit`). A new, smaller atlas would need GIF approval first |
 
@@ -709,7 +709,7 @@ The app's modules (`macos/clawdy/src/`):
 | `hooks` | The Unix socket server (`clawdy.sock` in the user's temporary folder, `socket_path`); keeping our hooks in Claude's settings (`core::hooks_install`) |
 | `procs` | Is Claude running, which session processes are alive: the process numbers every 3 s on a thread, their paths until a Claude is found (`proc_listallpids` + `proc_pidpath`), as on Windows; a session's own process must still be Claude Code (`claude_process`) |
 | `desktop` | Claude Desktop's open chat through Accessibility (§6), every 2 s while Claude Desktop runs (Launch Services is asked for it by its bundle id) |
-| `settings` | `UserDefaults` (`io.github.byun1u.clawdy`): `place`, `dockSide` (only the Dock has a side), `theme`, `language`. Start at login is `SMAppService`, set from the menu in `app.rs` |
+| `settings` | `UserDefaults` (`io.github.byun1u.clawdy`): `place`, `dockSide` (only the Dock has a side), `theme`, `language`. Start at login is `SMAppService`: on by default, switched on once at the first start of an installed copy (`start_at_login_once`, the owner 2026-12-22; `loginItemSet` remembers it), then the user's, set from the menu in `app.rs` |
 | `l10n` | The UI language: the Language setting, else Ukrainian when the system's first language is Ukrainian, else English (`core::i18n`) |
 | `update` | PROTOCOL §7 on a worker thread: HTTPS through the system's `curl`, size and SHA-256 check, `codesign` check, the in-place swap, restart |
 | `demo` | `--test-window`: the pet in a plain window, playing every state; the test states that `--demo` and `--state` play in the app |
@@ -1406,7 +1406,17 @@ Before starting: quit the Clawdy that runs, and move an installed `/Applications
       (`place-mac-bar.png`, `place-mac-dock.png`; Default theme). Taken at 2 px per point with demo
       sessions on the socket, over a plain window; the language from the argument `-language uk`,
       which changes no saved setting.
-- [x] Put them into both READMEs ("On a Mac") and the site's two pages (`site/index.html`, `site/uk/index.html`, `#mac`); alt texts in the page's language.
+- [x] Put them into both READMEs ("On a Mac"); alt texts in the page's language. The website shows `mac-*.gif`
+      (`tools/readme_media.py`) instead of screenshots since 2026-12-22 (the owner).
+- [ ] **Take `menu-mac-en.png` and `menu-mac-uk.png` again, before the release:** the first row is "Position" /
+      "Розташування" now (it was "Where Clawdy lives"), as on Windows.
+
+**Start with the system, on by default** (the owner, 2026-12-22; `app.rs` `start_at_login_once`; written and linted
+on the PC, never run). On a Mac, with a bundle in Applications:
+- [ ] `defaults delete io.github.byun1u.clawdy loginItemSet`, the login item off, start → the menu's item is ticked,
+      Clawdy is in System Settings → General → Login Items; log out and in: it starts.
+- [ ] Switch it off in the menu, restart Clawdy → still off. The same after switching it off in System Settings.
+- [ ] Started from the DMG or as a development build: no login item.
 
 **Found on the way, fixed**
 - Started from a DMG without the quarantine mark (`curl`, `gh`), the app is not translocated: it wrote
