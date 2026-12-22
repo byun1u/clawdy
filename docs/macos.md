@@ -1401,6 +1401,16 @@ Before starting: quit the Clawdy that runs, and move an installed `/Applications
 - The shadow of the list and the menu outlined square corners around the round glass: the panel's
   content is clipped to the radius now (`glass.rs`).
 
+- The self-signed DMG was blocked itself ("Not Opened"): the image is not signed now (`release.sh`).
+- The app had no icon: `clawdy.icns` from `tools/make_icon.py`.
+- **Open: Accessibility on macOS 27.3.** The settings page is "System & App Protection Override" now. An
+  app that asks (`AXIsProcessTrustedWithOptions`) gets no window and is not listed. Tried from a test
+  app too, with the new target option (all apps, three named apps, Finder): each time
+  `universalAccessAuthWarn` logs `phase=notEntitled`. Apps granted before 27.3 stay listed; a new one is
+  there only after the user adds it with "+".
+- **Open: the pet between the icons.** Without Accessibility it is a status item, and macOS puts every
+  item that comes later left of it (seen: the system's blue indicator, two test items).
+
 **If the M4 is at hand (else the release notes say it was not checked there)**
 - [ ] §11's notch item: the pet never under the camera, at each "Looks like" size.
 - [ ] A macOS 15 virtual machine (§0.1): starts, menu bar, hooks, "Open Anyway" wording.

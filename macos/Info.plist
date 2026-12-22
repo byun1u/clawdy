@@ -10,6 +10,8 @@
 	<string>io.github.byun1u.clawdy</string>
 	<key>CFBundleExecutable</key>
 	<string>Clawdy</string>
+	<key>CFBundleIconFile</key>
+	<string>clawdy</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
