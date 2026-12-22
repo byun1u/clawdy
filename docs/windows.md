@@ -417,7 +417,8 @@ publish: the owner says when. Demo sessions only on screenshots.
       both settings files get the hooks and lose them.
       *Silent installs and uninstalls: all as written, in both files (the variable was given to the
       installer's process, not saved for the user). An old `clawdy.log` made by `--log` stays in the
-      folder. The install by hand: checked by the owner.*
+      folder. The wizard by hand: done by the owner.
+      SmartScreen showed nothing on this PC, so its warning was not seen; the owner closed the item.*
 - [x] Esc in a live turn: typing stops within about 2 s, no reminders; a new prompt at once: it types. A
       refused tool call: idle. *Esc in the middle of the text: idle
       1.1 s later (the marker, no `Stop`); the next prompt
