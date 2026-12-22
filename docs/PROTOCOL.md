@@ -417,7 +417,7 @@ pre-releases). Only installed copies update; a development build never does.
   (Developer ID) the new one must have the same. The running app and the new one change places
   in one step (same volume: `renamex_np` with `RENAME_SWAP`, so there is never a moment without
   an app), the new one is started with `open` and the old one quits; the next start deletes the folder. Login item,
-  hooks (same helper path) and, with a Developer ID, the Accessibility permission stay. The
+  hooks (same helper path) and, with the same signing certificate, the Accessibility permission stay. The
   manual download is `Clawdy-X.Y.Z.dmg` (the app and a link to Applications).
 - **Network:** one HTTPS request to `api.github.com` per check (no data about the user or Claude
   is sent); failures are silent apart from the bubble after a manual check.

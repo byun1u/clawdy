@@ -4,15 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="google-site-verification" content="pAn9coXlibFlNcwoT_BONjWpmW43AW2vjfswCnCBIXk">
-<title>Clawdy: a taskbar pet for Claude Code on Windows 11</title>
-<meta name="description" content="Free, open-source pixel pet for the Windows 11 taskbar. It types while Claude Code works, waves when Claude answers and tells you when it needs your OK.">
+<title>Clawdy: a pixel pet for Claude Code on Windows 11 and macOS</title>
+<meta name="description" content="Free, open-source pixel pet for the Windows 11 taskbar and the Mac menu bar. It types while Claude Code works, waves when Claude answers and tells you when it needs your OK.">
 <link rel="canonical" href="https://byun1u.github.io/clawdy/">
 <meta name="theme-color" content="#f7f1e8">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Clawdy">
-<meta property="og:title" content="Clawdy: a taskbar pet for Claude Code">
+<meta property="og:title" content="Clawdy: a pixel pet for Claude Code">
 <meta property="og:locale" content="en_US">
-<meta property="og:description" content="A tiny pixel pet on your Windows 11 taskbar that shows what Claude is doing.">
+<meta property="og:description" content="A tiny pixel pet on your Windows 11 taskbar or in your Mac's menu bar that shows what Claude is doing.">
 <meta property="og:url" content="https://byun1u.github.io/clawdy/">
 <meta property="og:image" content="https://byun1u.github.io/clawdy/media/social-preview.png">
 <meta property="og:image:width" content="1280">
@@ -30,9 +30,9 @@
   "@type": "SoftwareApplication",
   "name": "Clawdy",
   "alternateName": "Clawdy Taskbar Pet",
-  "description": "A tiny pixel pet on the Windows 11 taskbar that shows what Claude Code is doing: typing, waiting for you, needing your approval, done.",
+  "description": "A tiny pixel pet on the Windows 11 taskbar or in the Mac menu bar that shows what Claude Code is doing: typing, waiting for you, needing your approval, done.",
   "applicationCategory": "DeveloperApplication",
-  "operatingSystem": "Windows 11",
+  "operatingSystem": "Windows 11, macOS 15 or newer (Apple silicon)",
   "isAccessibleForFree": true,
   "license": "https://opensource.org/licenses/MIT",
   "url": "https://byun1u.github.io/clawdy/",
@@ -48,7 +48,7 @@
   "featureList": [
     "Shows when Claude Code is working, waiting for you or needs your approval",
     "Lists waiting sessions and focuses the right terminal tab or VS Code window",
-    "Fits bottom, top, small and side taskbars",
+    "Fits bottom, top, small and side taskbars, the Mac menu bar and the Dock",
     "No sounds, no runtimes, no admin rights"
   ],
   "offers": {
@@ -73,10 +73,10 @@
     },
     {
       "@type": "Question",
-      "name": "What does Clawdy change on my PC?",
+      "name": "What does Clawdy change on my computer?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Only its own hooks in ~/.claude/settings.json, with a backup. Uninstalling removes only those."
+        "text": "Only its own hooks in ~/.claude/settings.json, with a backup. They can be removed without touching yours."
       }
     },
     {
@@ -92,7 +92,15 @@
       "name": "Do I need anything else to run Clawdy?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "No runtimes and no admin rights: Windows 11 and Claude."
+        "text": "No runtimes and no admin rights: Claude, and Windows 11 or a Mac with Apple silicon and macOS 15 or newer."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Why does macOS block Clawdy the first time?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "It has no paid Apple certificate. Open it once, then allow it in System Settings, Privacy & Security, Open Anyway. Updates install by themselves."
       }
     }
   ]
@@ -115,8 +123,9 @@
         <p class="lead">A tiny pixel pet that types, waves and waits with you.</p>
         <div class="actions">
           <a class="btn btn--primary" href="https://github.com/byun1u/clawdy/releases/latest">Download for Windows 11</a>
+          <a class="btn btn--primary" href="https://github.com/byun1u/clawdy/releases/latest">Download for Mac</a>
         </div>
-        <p class="note">Free and open source. No admin rights, nothing else to install.</p>
+        <p class="note">Free and open source. Windows 11, or a Mac with Apple silicon and macOS 15 or newer. <a href="#mac">Installing on a Mac</a></p>
       </div>
       <figure class="screen screen--hero">
         <img src="media/hero.gif" width="510" height="246" alt="Clawdy types on a laptop on the Windows taskbar, puts it away, waves with a 'Waiting for you, 2 chats' bubble and walks along the taskbar" fetchpriority="high">
@@ -223,9 +232,21 @@
           <tr><th scope="row">Claude Code in VS Code</th><td>Everything</td></tr>
           <tr><th scope="row">Claude Desktop, Code tab</th><td>Everything</td></tr>
           <tr><th scope="row">Claude Desktop chats</th><td>Answered and waiting for you</td></tr>
-          <tr><th scope="row">macOS</th><td>Coming soon</td></tr>
+          <tr><th scope="row">On a Mac</th><td>The same, in the menu bar or next to the Dock</td></tr>
         </tbody>
       </table>
+    </div>
+  </section>
+
+  <section class="section" id="mac" aria-labelledby="q-mac">
+    <div class="container rows">
+      <h2 id="q-mac">Installing on a Mac?</h2>
+      <dl>
+        <div class="row"><dt>1. Drag it to Applications</dt><dd>Open the downloaded <code>.dmg</code> and drag Clawdy onto Applications.</dd></div>
+        <div class="row"><dt>2. Open it once</dt><dd>Clawdy has no paid Apple certificate, so macOS blocks it the first time. Click Done.</dd></div>
+        <div class="row"><dt>3. Allow it</dt><dd>System Settings → Privacy &amp; Security → Security → Open Anyway, within an hour.</dd></div>
+        <div class="row"><dt>That is all</dt><dd>Only the first time: updates install by themselves. <a href="https://github.com/byun1u/clawdy#macos">Full steps</a></dd></div>
+      </dl>
     </div>
   </section>
 
@@ -236,6 +257,7 @@
         <p class="lead">Install it, start a Claude session and watch it get to work.</p>
         <div class="actions">
           <a class="btn btn--primary" href="https://github.com/byun1u/clawdy/releases/latest">Download for Windows 11</a>
+          <a class="btn btn--primary" href="https://github.com/byun1u/clawdy/releases/latest">Download for Mac</a>
         </div>
       </div>
       <figure class="screen"><img src="media/multi.gif" width="510" height="246" alt="Clawdy types faster with several sessions running" loading="lazy"></figure>
@@ -251,7 +273,7 @@
         <li><a href="https://github.com/byun1u/clawdy">Source</a></li>
         <li><a href="https://github.com/byun1u/clawdy/releases">Releases</a></li>
         <li><a href="https://github.com/byun1u/clawdy/issues">Report a problem</a></li>
-        <li><a href="https://github.com/byun1u/clawdy#code-signing-policy">Code signing policy</a></li>
+        <li><a href="https://github.com/byun1u/clawdy#code-signing">Code signing</a></li>
       </ul>
     </nav>
     <p class="footer__legal">Unofficial fan project, not affiliated with or endorsed by Anthropic. Claude is a trademark of Anthropic. MIT License.</p>

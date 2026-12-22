@@ -188,8 +188,8 @@ fn team(p: &Path) -> Option<String> {
 }
 
 /// The new app's signature must be valid and name this app; when this one has a team
-/// identifier (Developer ID), the new one must have the same. Without one (ad-hoc builds before
-/// a Developer ID) the trust is the download's: from this project's releases over HTTPS, with
+/// identifier (Developer ID), the new one must have the same. Without one (the
+/// releases are self-signed, docs/macos.md §8) the trust is the download's: from this project's releases over HTTPS, with
 /// GitHub's size and SHA-256 (as for the unsigned Windows installer).
 fn check_signature(current: &Path, new: &Path) -> Result<(), String> {
     if sign_info(new, "Identifier").as_deref() != Some("io.github.byun1u.clawdy") {

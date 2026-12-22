@@ -50,11 +50,14 @@ Public, open source (MIT), unofficial fan project. Read before working:
   identified by `clawdy-hook` in the command.
 - macOS app in **Rust + `objc2`**, not Swift (measured 2026-12-17: same memory, CPU and energy, faster
   hook helper, one shared logic; docs/ANALYSIS.md §4.1).
-- Code signing: Windows via SignPath Foundation (planned, not applied yet), macOS via Apple Developer ID + notarization.
+- Code signing (2026-12-22): nothing paid. Windows is unsigned (SignPath Foundation refused: the project must be
+  popular first). macOS is signed with one self-signed certificate, "Clawdy Release", the same for every version
+  (GitHub secrets; never replace it: users would have to allow Accessibility again), not notarized: no Apple
+  Developer ID. Both READMEs and the site tell users how to allow the first start.
 
 ## Layout
 ```
-docs/                 PROTOCOL, ANALYSIS, windows.md, macos.md, media/ (README GIFs)
+docs/                 PROTOCOL, ANALYSIS, windows.md, macos.md, media/ (README GIFs), releases/ (release notes)
 shared/i18n/          en.json, uk.json
 shared/sprites/       sprite atlases (JSON: default, New Year, both compact), shared by both apps
 windows/              Cargo workspace: clawdy (app), clawdy-hook (hook helper)

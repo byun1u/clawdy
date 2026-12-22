@@ -1,7 +1,7 @@
 # Clawdy for macOS: build task
 
 This file is everything needed to build the macOS app **on a Mac**. The Windows app is done
-(v0.1.6), so `windows/` shows working code for every part: read it when a step here says
+(v0.1.6 at the time), so `windows/` shows working code for every part: read it when a step here says
 "as on Windows". Behaviour must match [PROTOCOL.md](PROTOCOL.md) exactly; this file covers only
 what is specific to macOS.
 
@@ -16,14 +16,14 @@ claude      # then: "Read CLAUDE.md and docs/macos.md and start the macOS app, s
 Needed: the Xcode command line tools (`xcode-select --install`: the linker and the macOS SDK that
 cargo uses; `bundle.sh` also calls `codesign` and `security`, which come with macOS) and Rust via
 `rustup` (target `aarch64-apple-darwin`). Full Xcode works too (run `sudo xcodebuild -license accept`
-once). Only a release (§8, `release.sh`) also needs `xcrun notarytool` and `stapler`. The app is
+once). Notarization, if there ever is a Developer ID (§8), also needs `xcrun notarytool` and `stapler`. The app is
 Rust + `objc2`, not Swift (ANALYSIS §4.1), so no Xcode project is needed.
 
 Build and run (bundle id `io.github.byun1u.clawdy`). Once per Mac, `macos/dev-cert.sh` creates a
 self-signed "Clawdy Dev" code signing identity in the login keychain; `bundle.sh` signs with it,
 so the designated requirement (bundle id + certificate) stays the same across rebuilds and the
 Accessibility permission is kept (an ad-hoc signature changes with every build). Releases use
-Developer ID (§8).
+their own certificate, "Clawdy Release" (§8).
 ```bash
 macos/dev-cert.sh                                  # once per Mac
 macos/bundle.sh && open macos/build/Clawdy.app     # release build → macos/build/Clawdy.app
@@ -800,10 +800,12 @@ Apple Events need `NSAppleEventsUsageDescription` in Info.plist; macOS asks the 
 
 | Step | Tool |
 |---|---|
-| Apple Developer Program | $99/year, needed for Developer ID. Without it: ad-hoc signing only, users must use System Settings → Privacy & Security → "Open Anyway" (or `xattr -dr com.apple.quarantine`) |
-| Sign app + helper | `bundle.sh`: `codesign --force --options runtime --timestamp -s "$CLAWDY_SIGN_ID"` (a "Developer ID Application: …" identity; the helper first, then the app with `Clawdy.entitlements`). Without `CLAWDY_SIGN_ID`: the local "Clawdy Dev" identity, else ad hoc |
+| Certificate | **"Clawdy Release"**, self-signed, valid to 2051, SHA-1 `FBF4D9BA1FDFC38E95C8F62DF75A55D2E2045F81` (decided 2026-12-22: no Apple Developer Program, $99/year). The same for every version, so the designated requirement (bundle id + certificate) does not change and macOS should keep the Accessibility permission after an update (to confirm: §10.3). It is in the GitHub secrets `MACOS_CERT_P12`, `MACOS_CERT_PASSWORD`, `MACOS_SIGN_ID`; the original is with the owner (made on the Windows PC). CI stops a build signed with another one |
+| First start | Not notarized, so Gatekeeper blocks it: System Settings → Privacy & Security → "Open Anyway" (or `xattr -dr com.apple.quarantine`). README, "Install" |
+| Sign app + helper | `bundle.sh`: `codesign --force --options runtime -s "$CLAWDY_SIGN_ID"` (the helper first, then the app with `Clawdy.entitlements`). Without `CLAWDY_SIGN_ID`: the local "Clawdy Dev" identity, else ad hoc |
+| Try before a tag | A push to a `release/**` branch builds the same signed zip and DMG as a tag (the run's artifact `clawdy-macos`) and publishes nothing |
 | Package | `release.sh`: `Clawdy-X.Y.Z-macOS.zip` (`ditto -c -k --keepParent`, for the self-update) and `Clawdy-X.Y.Z.dmg` (`hdiutil create`: the app and a link to /Applications, for a manual install), both in `macos/build/` |
-| Notarize | `release.sh` with `CLAWDY_NOTARY_PROFILE`: `xcrun notarytool submit <zip> --keychain-profile … --wait` and `xcrun stapler staple Clawdy.app`, then the zip is made again from the stapled app; the DMG (signed with the same identity) is notarized and stapled too |
+| Notarize (not used: needs a Developer ID) | `release.sh` with `CLAWDY_NOTARY_PROFILE`: `xcrun notarytool submit <zip> --keychain-profile … --wait` and `xcrun stapler staple Clawdy.app`, then the zip is made again from the stapled app; the DMG (signed with the same identity) is notarized and stapled too |
 | Updates | PROTOCOL §7 (the asset names are there): GitHub `releases/latest`, tag = version, menu "Check for updates" / "Update to X.Y.Z". The asset is `Clawdy-X.Y.Z-macOS.zip`. Install (`update.rs`): the zip is unpacked next to the app, checked, swapped with the running `Clawdy.app` in one step (`renamex_np`, `RENAME_SWAP`) and started with `open` (a short `/bin/sh` line waits until the old process is gone). No helper program |
 
 ## 9. Known macOS 27 issues
@@ -1085,7 +1087,8 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
     - Waiting for the user: an Apple Developer Program membership (Developer ID certificate and
       notarization; without it macOS asks before the first start and the Accessibility
       permission is lost on every update, because an ad-hoc signature changes with each build).
-    - Not done yet: README/site for macOS (needs the first real release and its media).
+    - 2026-12-22: no membership (the owner). Releases are signed with a self-signed certificate (§8);
+      README and site have the macOS texts. Left: §10.3.
 
 ### 10.1 The Mac session of 2026-12-21 (the task written on the Windows PC, and what was found)
 
@@ -1334,6 +1337,67 @@ aside; a real Claude Code 2.1.354 session with Haiku, or hook inputs through the
   505 px at 200 %); `windows/clawdy` type-checks and lints for Windows from the Mac. **Not
   run on Windows**: docs/windows.md has what to check. The Mac keeps its own rule (a Dock
   side without room for every animation is not offered, §1).
+
+### 10.3 Before the release of 0.2.0: what only the Mac can do
+
+Branch `release/0.2.0` (`git fetch && git switch release/0.2.0`). The owner decided on 2026-12-22:
+0.2.0 for both systems, not a beta; no Apple Developer ID; a self-signed certificate (§8). Do **not**
+tag, merge into `main` or publish: `main` deploys the site, a tag releases for everybody, and the
+owner says when. Commit results and fixes to this branch and tick the items here.
+
+The files to test are CI's, not a local build (that one is signed "Clawdy Dev"):
+```bash
+gh run list --workflow macos --branch release/0.2.0 --limit 1
+gh run download <id> -n clawdy-macos -D ~/Downloads/clawdy-ci
+```
+Before starting: quit the Clawdy that runs, and move an installed `/Applications/Clawdy.app` aside
+(do not delete it). The owner has to be there for the password and for the Accessibility switch.
+
+**Must pass (the release waits for them)**
+- [ ] `cargo test` in `core/` and `macos/`, with the ignored `swap` test after `bundle.sh`; fmt, clippy.
+- [ ] The signature: `codesign --verify --deep --strict`, and `codesign -d -r-` names
+      `FBF4D9BA…5F81` for the app **and** for `clawdy-hook`.
+- [ ] **The install as a user does it**, by the README's steps to the letter. `gh` does not mark
+      files as downloaded: get the DMG with a browser (the run's page, Artifacts), or add the mark:
+      `xattr -w com.apple.quarantine "0083;$(printf %x $(date +%s));Safari;$(uuidgen)" <dmg>`. Does the DMG
+      itself open? Is the first start blocked, what do the window and its buttons say, does "Open
+      Anyway" come and does one approval do? Then the `xattr` way, on a fresh copy. Correct both READMEs
+      and the site (`#mac`) where the words differ from the screen, in English and in Ukrainian.
+- [ ] Started from Applications: the hooks are written with the right path, a real Claude session
+      makes it type. Started from the DMG: the menu asks to move it to Applications, no hooks.
+- [ ] **An update keeps everything.** Two versions signed with the release certificate are needed:
+      CI's 0.2.0 and one more (change the version to 0.2.1 on a scratch branch `release/test-update`,
+      push, take its artifact, delete the branch). Install 0.2.0, allow Accessibility, then let the
+      updater's code (`put_in_place`) put 0.2.1 in its place; GitHub's latest release cannot be used
+      before there is one. After the restart: Accessibility still allowed **and working** (the pet walks
+      the bar, not only a tick in Settings), no Gatekeeper window, login item, hooks and settings kept,
+      no old copy left. If the permission is lost, say so in the READMEs and in §8.
+- [ ] What `f41ebaa` changed in `core` (PROTOCOL §4, §5.1), with a real session: three tools in one
+      message where one asks → guards until the answer; a question (AskUserQuestion) answered → types.
+- [ ] A real lock (the owner): a chat waits for a few minutes, lock, unlock → a wave with "Waiting for
+      you N min"; nothing when no chat waits.
+- [ ] Uninstall by the README: only our hooks go, the login item goes, nothing of ours is left running.
+
+**Media** (demo sessions only, nothing private on the screen; new animations need the owner's yes first)
+- [ ] `docs/media/list-mac-en.png`, `list-mac-uk.png`, `menu-mac-en.png`, `menu-mac-uk.png` from the
+      running app, and one picture of the pet in the menu bar and one next to the Dock.
+- [ ] Put them into both READMEs ("On a Mac") and the site (`#mac`); alt texts in the page's language.
+
+**If the M4 is at hand (else the release notes say it was not checked there)**
+- [ ] §11's notch item: the pet never under the camera, at each "Looks like" size.
+- [ ] A macOS 15 virtual machine (§0.1): starts, menu bar, hooks, "Open Anyway" wording.
+
+**After the owner's yes (one machine does it, once)**
+1. CI green on the branch, then the tag on its last commit: `git tag v0.2.0 && git push origin v0.2.0`.
+2. The release must have three files: `Clawdy-Setup-0.2.0.exe`, `Clawdy-0.2.0-macOS.zip`,
+   `Clawdy-0.2.0.dmg`. Only then fast-forward `main` to the same commit and push it: that puts the
+   READMEs and the site live, and they must not offer a DMG that is not there yet.
+3. `gh release edit v0.2.0 --title "Clawdy 0.2.0" --notes-file docs/releases/0.2.0.md`.
+4. The repository's page: `gh repo edit --description "A tiny pixel pet on your Windows 11 taskbar or in
+   your Mac's menu bar that shows what Claude is doing. Unofficial fan project." --add-topic macos
+   --add-topic menu-bar`; the social preview picture is still Windows only.
+5. An installed Windows 0.1.6 updates itself to 0.2.0 (Check for updates); install the DMG from the
+   release page once more.
 
 ## 11. Acceptance checklist
 - [ ] Every Mac: 2 places, top bar by default.
