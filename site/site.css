@@ -4,8 +4,7 @@
 /* Hallmark · pre-emit critique: P4 H4 E4 S5 R4 V4 · weakest: P, an FAQ is a soft argument; every head is a real question a Claude user asks and the answers are facts from the docs */
 /* waive 33-heat: the Kiln heat ramp is not used; nothing on this page is a temperature, so ember stays the single signal */
 /* waive 59: the user asked for less air between sections; 96px is the chosen rhythm */
-@import url("./tokens.css");
-@import url("./base.css");
+/* tokens.css and base.css come first: linked in the pages (an @import would load them one after another) */
 
 :root {
   --screen-ground: oklch(17% 0.006 260);
@@ -24,18 +23,52 @@
 :root:lang(uk) { --font-display: "Onest", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; }
 
 /* nav */
-.nav { position: relative; z-index: var(--z-sticky-nav); }
+.nav { position: sticky; top: 0; z-index: var(--z-sticky-nav); background: var(--color-paper); }
 .nav__row { display: flex; align-items: center; justify-content: space-between; min-height: 72px; }
 .wordmark { display: inline-flex; align-items: center; min-height: 44px; font-family: var(--font-display); font-weight: var(--display-weight); font-size: var(--text-title); letter-spacing: var(--tracking-display); text-decoration: none; }
-.nav__side { display: flex; align-items: center; gap: var(--space-md); }
-.nav__lang { display: inline-flex; align-items: center; min-height: 44px; padding-inline: var(--space-2xs); color: var(--color-ink-2); }
-.nav__lang:hover { color: var(--color-ink); }
+.nav__side { display: flex; align-items: center; gap: var(--space-sm); }
+
+/* the system the page shows: Windows or Mac */
+.os { position: relative; display: inline-grid; grid-template-columns: 1fr 1fr; padding: 3px; border-radius: var(--radius-pill); background: var(--color-paper-3); }
+.os::before { content: ""; position: absolute; inset: 3px auto 3px 3px; width: calc(50% - 3px); border-radius: var(--radius-pill); background: var(--color-ink); transition: transform var(--dur-long) var(--ease-out); }
+:root[data-os="mac"] .os::before { transform: translateX(100%); }
+.os button { position: relative; min-height: 38px; padding: 0 var(--space-md); border: 0; border-radius: var(--radius-pill); background: transparent; color: var(--color-ink-2); font-weight: 500; cursor: pointer; transition: color var(--dur-short) var(--ease-out); }
+.os button:hover { color: var(--color-ink); }
+.os button[aria-pressed="true"] { color: var(--color-paper); }
+/* both texts lie in one place, so nothing below moves; the old one goes out, then the new one comes in */
+.swap { display: grid; }
+.swap > [data-for] { grid-area: 1 / 1; min-width: 0; transition: opacity 280ms var(--ease-out) 140ms, transform var(--dur-long) var(--ease-out) 140ms, visibility 0s; }
+:root:not([data-os="mac"]) .swap > [data-for="mac"], :root[data-os="mac"] .swap > [data-for="windows"] { visibility: hidden; opacity: 0; transform: translateY(6px); transition: opacity 140ms linear, transform 0s 140ms, visibility 0s 140ms; }
+
+/* the language: a button with the current one, and a list */
+.lang { position: relative; }
+.lang summary { display: inline-flex; align-items: center; gap: var(--space-xs); min-height: 44px; padding: 0 var(--space-md); border-radius: var(--radius-pill); box-shadow: inset 0 0 0 var(--rule-hair) var(--color-rule); font-weight: 500; list-style: none; cursor: pointer; user-select: none; }
+.lang summary::-webkit-details-marker { display: none; }
+.lang summary:hover, .lang[open] summary { background: var(--color-paper-2); }
+.lang__short { display: none; }
+.lang__arrow { transition: transform var(--dur-short) var(--ease-out); }
+.lang[open] .lang__arrow { transform: rotate(180deg); }
+.lang ul { position: absolute; right: 0; top: calc(100% + var(--space-xs)); min-width: 100%; margin: 0; padding: var(--space-2xs); list-style: none; border-radius: var(--radius-well); background: var(--color-paper); box-shadow: 0 0 0 var(--rule-hair) var(--color-rule), var(--shadow-card); }
+.lang a { display: flex; align-items: center; justify-content: space-between; gap: var(--space-md); min-height: 44px; padding: 0 var(--space-sm); border-radius: 12px; text-decoration: none; white-space: nowrap; }
+.lang a:hover { background: var(--color-paper-2); }
+.lang a[aria-current]::after { content: "✓"; }
 .wordmark:hover { color: var(--color-ink-2); }
+
+/* English and Ukrainian are two pages: one flows into the other, the header stays where it is */
+@view-transition { navigation: auto; }
+@media (prefers-reduced-motion: reduce) { @view-transition { navigation: none; } }
+.nav { view-transition-name: nav; }
+::view-transition-group(*) { animation-duration: var(--dur-long); animation-timing-function: var(--ease-in-out); }
+::view-transition-old(*), ::view-transition-new(*) { animation-duration: var(--dur-long); }
 
 /* controls, eight states */
 .btn { display: inline-flex; align-items: center; gap: var(--space-xs); min-height: 50px; padding: 0 var(--space-lg); border: 0; border-radius: var(--radius-pill); font: 500 var(--text-md)/1 var(--font-body); white-space: nowrap; text-decoration: none; cursor: pointer; transition: background-color var(--dur-short) var(--ease-out), transform var(--dur-micro) var(--ease-out); }
 .btn--primary { background: var(--color-accent); color: var(--color-accent-ink); }
 .btn--primary:hover { background: var(--color-paper-3); }
+/* two download buttons: the one for the system shown is filled, the colours flow from one to the other */
+.btn[data-get] { box-shadow: inset 0 0 0 var(--rule-hair) transparent; transition: background-color var(--dur-long) var(--ease-in-out), box-shadow var(--dur-long) var(--ease-in-out), transform var(--dur-micro) var(--ease-out); }
+:root:not([data-os="mac"]) .btn[data-get="mac"], :root[data-os="mac"] .btn[data-get="windows"] { background: var(--color-paper); color: var(--color-ink); box-shadow: inset 0 0 0 var(--rule-hair) var(--color-rule); }
+:root:not([data-os="mac"]) .btn[data-get="mac"]:hover, :root[data-os="mac"] .btn[data-get="windows"]:hover { background: var(--color-paper-2); }
 .btn--quiet { min-height: 44px; background: transparent; color: var(--color-ink); box-shadow: inset 0 0 0 var(--rule-hair) var(--color-rule); }
 .btn--quiet:hover { background: var(--color-paper-2); }
 .btn:active { transform: translateY(1px); }
@@ -43,9 +76,11 @@
 .btn[aria-disabled="true"] { opacity: 0.55; cursor: not-allowed; transform: none; }
 .btn[aria-busy="true"] { cursor: progress; }
 
-/* the product, shown as itself: pixel art scaled up without blur, on a taskbar-dark well */
-.screen { margin: 0; overflow: hidden; border-radius: var(--radius-card); background: var(--screen-ground); outline: var(--rule-hair) solid var(--color-rule); outline-offset: -1px; }
-.screen img { width: 100%; image-rendering: pixelated; }
+/* the product, shown as itself, on a taskbar-dark well: only the pet is pixel art, drawn big enough
+   to stay sharp; the system around it is smooth, so the browser scales the picture smoothly */
+.screen { position: relative; margin: 0; overflow: hidden; border-radius: var(--radius-card); background: var(--screen-ground); outline: var(--rule-hair) solid var(--color-rule); outline-offset: -1px; }
+.screen img { width: 100%; }
+.screen img.is-coming { position: absolute; inset: 0; height: 100%; }
 
 /* hero: Stage, text on five columns, the pet on seven */
 .hero { padding-block: var(--space-xl) 0; min-height: min(calc(100dvh - 72px), 640px); display: grid; align-items: center; }
@@ -80,7 +115,9 @@
 .tile--tall { grid-row: span 2; }
 .tile figcaption { font-size: var(--text-md); color: var(--color-ink); max-width: 46ch; }
 .tile figcaption b { font-weight: 600; }
-.screen--side img { max-height: 560px; width: auto; margin-inline: auto; }
+.screen--side { aspect-ratio: 10 / 11; }
+/* the picture fills the frame, the topmost icon is cut */
+.screen--side img { width: 100%; height: 100%; object-fit: cover; object-position: bottom; }
 
 /* split: winter, and the close */
 .split { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: var(--space-3xl); align-items: center; }
@@ -94,12 +131,16 @@
 .row dt { font-family: var(--font-display); font-weight: var(--display-weight); font-size: var(--text-title); line-height: 1.2; letter-spacing: var(--tracking-display); }
 .row dd { margin: 0; font-size: var(--text-lg, 18px); color: var(--color-ink); }
 
-/* the Mac: screenshots at twice the size (Retina), so they are scaled smoothly */
-.mac { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-lg); }
-.mac .screen { display: grid; place-items: center; background: rgb(33 33 35); } /* the screenshots' own ground */
-.mac .screen img { width: auto; max-width: 100%; height: auto; max-height: 204px; image-rendering: auto; }
-.mac .mac__bar { grid-column: 1 / -1; border-radius: var(--space-xs); }
-.mac .mac__bar img { width: 100%; max-height: none; }
+/* install: both systems side by side */
+.hows { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--gap-columns); align-items: start; }
+.how { display: grid; gap: var(--space-lg); padding: var(--space-xl); border-radius: var(--radius-card); background: var(--color-paper-2); }
+.how h3 { font-size: clamp(28px, 2.6vw, 40px); }
+.how ol { display: grid; gap: var(--space-lg); margin: 0; padding: 0; list-style: none; counter-reset: step; }
+.how li { position: relative; padding-left: 52px; counter-increment: step; }
+.how li::before { content: counter(step); position: absolute; left: 0; top: 0; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; background: var(--color-ink); color: var(--color-paper); font-weight: 600; }
+.how h4 { margin: 0 0 var(--space-2xs); font: 600 var(--text-lg)/1.6 var(--font-body); }
+.how code { background: var(--color-paper-3); }
+.how__more { padding-left: 52px; }
 code { font-family: var(--font-outlier); font-size: 0.9em; padding: 0.1em 0.35em; border-radius: 6px; background: var(--color-paper-2); }
 
 /* table: where it works */
@@ -120,16 +161,29 @@ code { font-family: var(--font-outlier); font-size: 0.9em; padding: 0.1em 0.35em
 
 @media (max-width: 60rem) {
   .hero { min-height: 0; }
-  .hero__grid, .split, .panel, .bento, .rows, .row, .footer__grid { grid-template-columns: minmax(0, 1fr); row-gap: var(--space-xl); }
+  .hero__grid, .split, .panel, .bento, .rows, .row, .hows, .footer__grid { grid-template-columns: minmax(0, 1fr); row-gap: var(--space-xl); }
   .tile--tall { grid-row: auto; }
   .footer__links { justify-content: start; }
   .panel__text p { max-width: none; }
   .row { row-gap: var(--space-xs); }
-  .mac { grid-template-columns: minmax(0, 1fr); }
-  .screen--side img { max-height: 420px; }
 }
-@media (max-width: 26rem) {
-  .nav__row { flex-wrap: wrap; }
+@media (max-width: 48rem) {
+  .nav__code { display: none; } /* the same link is in the footer */
+}
+@media (max-width: 30rem) {
   .nav__side { gap: var(--space-xs); }
-  .nav__side .btn { padding-inline: var(--space-sm); }
+  .os button { padding-inline: var(--space-sm); }
+  .lang summary { padding-inline: var(--space-sm); gap: 6px; }
+  .lang__full { display: none; }
+  .lang__short { display: inline; }
+  .how { padding: var(--space-lg); }
+}
+@media (max-width: 26rem) { /* the narrow phones: the name, the switch and the language in one line */
+  .nav__side > * { flex: none; }
+  .os button { padding-inline: var(--space-xs); font-size: 0.875rem; }
+  .lang summary { padding-inline: 10px; font-size: 0.875rem; }
+}
+@media (max-width: 22rem) {
+  .nav .wordmark { font-size: 1.0625rem; }
+  .lang summary svg:first-child { display: none; }
 }

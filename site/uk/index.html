@@ -12,6 +12,7 @@
 <link rel="alternate" hreflang="uk" href="https://byun1u.github.io/clawdy/uk/">
 <link rel="alternate" hreflang="x-default" href="https://byun1u.github.io/clawdy/">
 <script src="../lang.js"></script>
+<script src="../os.js"></script>
 <meta name="theme-color" content="#f7f1e8">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Clawdy">
@@ -29,7 +30,10 @@
 <link rel="apple-touch-icon" href="../media/apple-touch-icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Onest:wght@700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../base.css">
 <link rel="stylesheet" href="../site.css">
+<link rel="expect" href="#end" blocking="render">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -129,8 +133,18 @@
   <div class="container nav__row">
     <a class="wordmark" href="./">Clawdy</a>
     <div class="nav__side">
-      <a class="nav__lang" href="../" hreflang="en" lang="en" data-lang="en">English</a>
-      <a class="btn btn--quiet" href="https://github.com/byun1u/clawdy">Код на GitHub</a>
+      <div class="os" role="group" aria-label="Показати Clawdy на" hidden>
+        <button type="button" data-pick="windows" aria-pressed="true">Windows</button>
+        <button type="button" data-pick="mac" aria-pressed="false">Mac</button>
+      </div>
+      <details class="lang">
+        <summary aria-label="Мова: українська"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3.6 6 3.6 9s-.6 6-3.6 9c-3-3-3.6-6-3.6-9S9 6 12 3Z"/></svg><span class="lang__full">Українська</span><span class="lang__short">УК</span><svg class="lang__arrow" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m2.5 4.5 3.5 3.5 3.5-3.5"/></svg></summary>
+        <ul>
+          <li><a href="../" hreflang="en" lang="en" data-lang="en">English</a></li>
+          <li><a href="./" hreflang="uk" lang="uk" data-lang="uk" aria-current="true">Українська</a></li>
+        </ul>
+      </details>
+      <a class="btn btn--quiet nav__code" href="https://github.com/byun1u/clawdy">Код на GitHub</a>
     </div>
   </div>
 </header>
@@ -139,16 +153,16 @@
   <section class="hero">
     <div class="container hero__grid">
       <div class="hero__text">
-        <h1>Стан Claude на панелі задач.</h1>
+        <h1 class="swap"><span data-for="windows">Стан Claude на панелі задач.</span> <span data-for="mac" data-nosnippet>Стан Claude біля Dock.</span></h1>
         <p class="lead">Маленький піксельний маскот, який друкує, махає й чекає разом із тобою.</p>
         <div class="actions">
-          <a class="btn btn--primary" href="https://github.com/byun1u/clawdy/releases/latest">Завантажити для Windows 11</a>
-          <a class="btn btn--primary" href="https://github.com/byun1u/clawdy/releases/latest">Завантажити для Mac</a>
+          <a class="btn btn--primary" data-get="windows" href="https://github.com/byun1u/clawdy/releases/latest">Завантажити для Windows 11</a>
+          <a class="btn btn--primary" data-get="mac" href="https://github.com/byun1u/clawdy/releases/latest">Завантажити для Mac</a>
         </div>
-        <p class="note">Безкоштовний, з відкритим кодом. Windows 11 або Mac на Apple silicon з macOS 15 чи новішою. <a href="#mac">Як встановити на Mac</a></p>
+        <p class="note">Безкоштовний, з відкритим кодом. Windows 11 або Mac на Apple silicon з macOS 15 чи новішою. <a href="#install">Як встановити</a></p>
       </div>
       <figure class="screen screen--hero">
-        <img src="../media/hero-uk.gif" width="510" height="246" alt="Clawdy друкує на ноутбуці на панелі задач Windows, ховає його, махає з бульбашкою «Чекаю на тебе · чатів: 2» і ходить панеллю" fetchpriority="high">
+        <img src="../media/hero-uk.gif" data-mac="../media/mac-hero-uk.gif" data-mac-alt="Clawdy друкує на ноутбуці біля Dock на Mac, ховає його, махає з бульбашкою «Чекаю на тебе · чатів: 2» і гуляє біля Dock" width="510" height="246" alt="Clawdy друкує на ноутбуці на панелі задач Windows, ховає його, махає з бульбашкою «Чекаю на тебе · чатів: 2» і ходить панеллю" fetchpriority="high">
       </figure>
     </div>
   </section>
@@ -161,35 +175,35 @@
       </div>
       <div class="switch" data-switch>
         <div class="tabs" role="tablist" aria-label="Що робить Clawdy" hidden>
-          <button role="tab" id="t-work" aria-controls="p-work" aria-selected="true">Claude працює</button>
-          <button role="tab" id="t-wait" aria-controls="p-wait" aria-selected="false" tabindex="-1">Claude відповів</button>
+          <button role="tab" id="t-work" aria-controls="p-work" aria-selected="true">Працює</button>
+          <button role="tab" id="t-wait" aria-controls="p-wait" aria-selected="false" tabindex="-1">Відповів</button>
           <button role="tab" id="t-ask" aria-controls="p-ask" aria-selected="false" tabindex="-1">Потрібен дозвіл</button>
           <button role="tab" id="t-done" aria-controls="p-done" aria-selected="false" tabindex="-1">Готово</button>
           <button role="tab" id="t-err" aria-controls="p-err" aria-selected="false" tabindex="-1">Помилка</button>
           <button role="tab" id="t-zz" aria-controls="p-zz" aria-selected="false" tabindex="-1">Тиша</button>
         </div>
         <div class="panel" role="tabpanel" id="p-work" data-ms="5350" aria-labelledby="t-work">
-          <figure class="screen"><img src="../media/working.gif" width="510" height="246" alt="Clawdy дістає ноутбук і друкує" loading="lazy"></figure>
+          <figure class="screen"><img src="../media/working.gif" data-mac="../media/mac-working.gif" data-mac-alt="Clawdy дістає ноутбук і друкує біля Dock" width="510" height="246" alt="Clawdy дістає ноутбук і друкує" loading="lazy"></figure>
           <div class="panel__text"><h3>Claude працює</h3><p>Дістає ноутбук і друкує. Що більше сесій працює, то швидше.</p></div>
         </div>
-        <div class="panel" role="tabpanel" id="p-wait" data-ms="25660" aria-labelledby="t-wait">
-          <figure class="screen"><img src="../media/waiting-uk.gif" width="510" height="246" alt="Clawdy махає з бульбашкою «Чекаю на тебе» і гуляє панеллю задач" loading="lazy"></figure>
-          <div class="panel__text"><h3>Claude відповів</h3><p>Махає з бульбашкою, потім гуляє панеллю. Нагадує ненав’язливо й без жодного звуку.</p></div>
+        <div class="panel" role="tabpanel" id="p-wait" data-ms="23460" data-mac-ms="24260" aria-labelledby="t-wait">
+          <figure class="screen"><img src="../media/waiting-uk.gif" data-mac="../media/mac-waiting-uk.gif" data-mac-alt="Clawdy махає з бульбашкою «Чекаю на тебе» і гуляє біля Dock" width="510" height="246" alt="Clawdy махає з бульбашкою «Чекаю на тебе» і гуляє панеллю задач" loading="lazy"></figure>
+          <div class="panel__text"><h3>Claude відповів</h3><p class="swap"><span data-for="windows">Махає з бульбашкою, потім гуляє панеллю. Нагадує ненав’язливо й без жодного звуку.</span> <span data-for="mac" data-nosnippet>Махає з бульбашкою, потім гуляє біля Dock. Нагадує ненав’язливо й без жодного звуку.</span></p></div>
         </div>
         <div class="panel" role="tabpanel" id="p-ask" data-ms="8490" aria-labelledby="t-ask">
-          <figure class="screen"><img src="../media/attention-uk.gif" width="510" height="246" alt="Другий Clawdy підбігає і б’є першого по руках" loading="lazy"></figure>
+          <figure class="screen"><img src="../media/attention-uk.gif" data-mac="../media/mac-attention-uk.gif" data-mac-alt="Другий Clawdy вибігає з-за Dock і б’є першого по руках" width="510" height="246" alt="Другий Clawdy підбігає і б’є першого по руках" loading="lazy"></figure>
           <div class="panel__text"><h3>Потрібен твій дозвіл</h3><p>Другий Clawdy підбігає і б’є його по руках: без твого «так» не можна.</p></div>
         </div>
         <div class="panel" role="tabpanel" id="p-done" data-ms="3680" aria-labelledby="t-done">
-          <figure class="screen"><img src="../media/done.gif" width="510" height="246" alt="Clawdy стрибає у хмарі конфеті" loading="lazy"></figure>
+          <figure class="screen"><img src="../media/done.gif" data-mac="../media/mac-done.gif" data-mac-alt="Clawdy стрибає у хмарі конфеті біля Dock" width="510" height="246" alt="Clawdy стрибає у хмарі конфеті" loading="lazy"></figure>
           <div class="panel__text"><h3>Готово</h3><p>Довга задача готова: він стрибає у хмарі конфеті.</p></div>
         </div>
         <div class="panel" role="tabpanel" id="p-err" data-ms="3970" aria-labelledby="t-err">
-          <figure class="screen"><img src="../media/error-uk.gif" width="510" height="246" alt="Clawdy розгублено озирається з бульбашкою «Помилка»" loading="lazy"></figure>
+          <figure class="screen"><img src="../media/error-uk.gif" data-mac="../media/mac-error-uk.gif" data-mac-alt="Clawdy розгублено озирається біля Dock з бульбашкою «Помилка»" width="510" height="246" alt="Clawdy розгублено озирається з бульбашкою «Помилка»" loading="lazy"></figure>
           <div class="panel__text"><h3>Помилка</h3><p>Сесія впала з помилкою: він розгублено озирається.</p></div>
         </div>
         <div class="panel" role="tabpanel" id="p-zz" data-ms="18100" aria-labelledby="t-zz">
-          <figure class="screen"><img src="../media/sleeping.gif" width="510" height="246" alt="Clawdy лягає і спить" loading="lazy"></figure>
+          <figure class="screen"><img src="../media/sleeping.gif" data-mac="../media/mac-sleeping.gif" data-mac-alt="Clawdy лягає і спить біля Dock" width="510" height="246" alt="Clawdy лягає і спить" loading="lazy"></figure>
           <div class="panel__text"><h3>Тиша</h3><p>Нічого не відбувається: він лягає і спить, доки Claude знову не візьметься до роботи.</p></div>
         </div>
       </div>
@@ -199,19 +213,19 @@
   <section class="section" aria-labelledby="q-fit">
     <div class="container">
       <div class="head">
-        <h2 id="q-fit">Чи влізе на мою панель?</h2>
+        <h2 id="q-fit" class="swap"><span data-for="windows">Чи влізе на мою панель?</span> <span data-for="mac" data-nosnippet>Де він живе на Mac?</span></h2>
       </div>
       <div class="bento">
         <figure class="tile tile--tall">
-          <div class="screen screen--side"><img src="../media/side-uk.gif" width="684" height="930" alt="На боковій панелі другий Clawdy стрибає по іконках і приземляється першому на голову" loading="lazy"></div>
-          <figcaption><b>Бокова панель.</b> Він стрибає вгору-вниз, а друг спускається до нього по іконках.</figcaption>
+          <div class="screen screen--side"><img src="../media/side-uk.gif" data-mac="../media/mac-side-uk.gif" data-mac-alt="Коли Dock збоку, другий Clawdy стрибає по іконках і приземляється першому на голову" width="684" height="930" alt="На боковій панелі другий Clawdy стрибає по іконках і приземляється першому на голову" loading="lazy"></div>
+          <figcaption class="swap"><span data-for="windows"><b>Бокова панель.</b> Він стрибає вгору-вниз, а друг спускається до нього по іконках.</span> <span data-for="mac" data-nosnippet><b>Dock збоку.</b> Він стрибає вгору-вниз, а друг спускається до нього по іконках.</span></figcaption>
         </figure>
         <figure class="tile">
-          <div class="screen"><img src="../media/small-uk.gif" width="510" height="198" alt="Clawdy у 3/4 розміру друкує й ходить на маленькій панелі задач" loading="lazy"></div>
-          <figcaption><b>Маленька панель.</b> Той самий маскот у 3/4 розміру.</figcaption>
+          <div class="screen"><img src="../media/small-uk.gif" data-mac="../media/mac-small-uk.gif" data-mac-alt="Clawdy друкує, махає й гуляє рядком меню ліворуч від іконки Wi-Fi" width="510" height="198" alt="Clawdy у 3/4 розміру друкує й ходить на маленькій панелі задач" loading="lazy"></div>
+          <figcaption class="swap"><span data-for="windows"><b>Маленька панель.</b> Той самий маскот у 3/4 розміру.</span> <span data-for="mac" data-nosnippet><b>Рядок меню.</b> Вибери його в меню, якщо подобається більше за Dock.</span></figcaption>
         </figure>
         <figure class="tile">
-          <div class="screen"><img src="../media/knocked.gif" width="750" height="246" alt="Нова іконка з’являється там, де друкує Clawdy, і відкидає його" loading="lazy"></div>
+          <div class="screen"><img src="../media/knocked.gif" data-mac="../media/mac-knocked.gif" data-mac-alt="Іконка нової програми розширює Dock і відкидає Clawdy" width="750" height="246" alt="Нова іконка з’являється там, де друкує Clawdy, і відкидає його" loading="lazy"></div>
           <figcaption><b>Нова програма?</b> Її іконка збиває маскота з ніг. Він встає і працює далі.</figcaption>
         </figure>
       </div>
@@ -224,7 +238,7 @@
         <h2 id="q-winter">Це що, сніг?</h2>
         <p class="lead">З 15 грудня до 15 січня: шапка, шарф і сніг.</p>
       </div>
-      <figure class="screen"><img src="../media/newyear.gif" width="510" height="246" alt="Clawdy у в’язаній шапці й смугастому шарфі друкує під снігом" loading="lazy"></figure>
+      <figure class="screen"><img src="../media/newyear.gif" data-mac="../media/mac-newyear.gif" data-mac-alt="Clawdy у в’язаній шапці й смугастому шарфі друкує біля Dock під снігом" width="510" height="246" alt="Clawdy у в’язаній шапці й смугастому шарфі друкує під снігом" loading="lazy"></figure>
     </div>
   </section>
 
@@ -258,20 +272,32 @@
     </div>
   </section>
 
-  <section class="section" id="mac" aria-labelledby="q-mac">
-    <div class="container rows">
-      <h2 id="q-mac">Встановлюєш на Mac?</h2>
-      <dl>
-        <div class="row"><dt>1. Перетягни в Applications</dt><dd>Відкрий завантажений <code>.dmg</code> і перетягни Clawdy на Applications (Програми).</dd></div>
-        <div class="row"><dt>2. Відкрий один раз</dt><dd>У Clawdy немає платного сертифіката Apple, тому перший запуск macOS блокує. Натисни Done (Готово).</dd></div>
-        <div class="row"><dt>3. Дозволь</dt><dd>System Settings → Privacy &amp; Security → Security → Open Anyway (Все одно відкрити), протягом години.</dd></div>
-        <div class="row"><dt>4. Accessibility, за бажанням</dt><dd>Clawdy відкриє вікно: для чого цей дозвіл і як його дати. Воно з'являється при кожному запуску, поки дозволу немає; без нього решта працює.</dd></div>
-        <div class="row"><dt>Це все</dt><dd>Лише вперше: оновлення встановлюються самі. <a href="https://github.com/byun1u/clawdy/blob/main/README.uk.md#macos">Докладна інструкція</a></dd></div>
-      </dl>
-      <div class="mac">
-        <figure class="screen mac__bar"><img src="../media/place-mac-bar.png" width="1040" height="60" alt="Clawdy гуляє рядком меню на Mac, одразу після меню Finder" loading="lazy"></figure>
-        <figure class="screen"><img src="../media/list-mac-uk.png" width="616" height="368" alt="Список на Mac: my-api чекає 15 хв, landing-page чекає 6 хв, mobile-app потрібен дозвіл 2 хв" loading="lazy"></figure>
-        <figure class="screen"><img src="../media/menu-mac-uk.png" width="570" height="408" alt="Меню на Mac: Де живе Clawdy, Тема маскота, Мова, Запускати разом із системою, Перевірити оновлення, Вийти" loading="lazy"></figure>
+  <section class="section" id="install" aria-labelledby="q-install">
+    <div class="container">
+      <div class="head">
+        <h2 id="q-install">Як встановити?</h2>
+        <p class="lead">Один раз. Далі він оновлюється сам.</p>
+      </div>
+      <div class="hows">
+        <div class="how" id="windows">
+          <h3>Windows 11</h3>
+          <ol>
+            <li><h4>Завантаж і запусти</h4><p>Відкрий завантажений <code>.exe</code>. Права адміністратора не потрібні.</p></li>
+            <li><h4>Якщо Windows попередить</h4><p>У Clawdy немає платного сертифіката, тож SmartScreen може його зупинити: Докладніше → Виконати все одно.</p></li>
+            <li><h4>Пройди інсталятор</h4><p>«Запускати Clawdy разом із Windows» уже позначено. Маскот з’явиться на панелі задач.</p></li>
+          </ol>
+          <p class="how__more"><a href="https://github.com/byun1u/clawdy/blob/main/README.uk.md#windows-11">Докладна інструкція</a></p>
+        </div>
+        <div class="how" id="mac">
+          <h3>Mac</h3>
+          <ol>
+            <li><h4>Перетягни в Applications</h4><p>Відкрий завантажений <code>.dmg</code> і перетягни Clawdy на Applications (Програми).</p></li>
+            <li><h4>Відкрий один раз</h4><p>У Clawdy немає платного сертифіката Apple, тому перший запуск macOS блокує. Натисни Done (Готово).</p></li>
+            <li><h4>Дозволь</h4><p>System Settings → Privacy &amp; Security → Security → Open Anyway (Все одно відкрити), протягом години. Маскот з’явиться біля Dock і запускатиметься разом із Mac.</p></li>
+            <li><h4>Accessibility</h4><p>Clawdy відкриє вікно з кроками: пройди їх. Так він зможе гуляти всім рядком меню, стояти точно біля іконок Dock і відкривати потрібне вікно, коли клацаєш чат.</p></li>
+          </ol>
+          <p class="how__more"><a href="https://github.com/byun1u/clawdy/blob/main/README.uk.md#macos">Докладна інструкція</a></p>
+        </div>
       </div>
     </div>
   </section>
@@ -282,16 +308,16 @@
         <h2 id="q-get">Готовий познайомитися?</h2>
         <p class="lead">Встанови, запусти сесію Claude і дивись, як він береться до роботи.</p>
         <div class="actions">
-          <a class="btn btn--primary" href="https://github.com/byun1u/clawdy/releases/latest">Завантажити для Windows 11</a>
-          <a class="btn btn--primary" href="https://github.com/byun1u/clawdy/releases/latest">Завантажити для Mac</a>
+          <a class="btn btn--primary" data-get="windows" href="https://github.com/byun1u/clawdy/releases/latest">Завантажити для Windows 11</a>
+          <a class="btn btn--primary" data-get="mac" href="https://github.com/byun1u/clawdy/releases/latest">Завантажити для Mac</a>
         </div>
       </div>
-      <figure class="screen"><img src="../media/multi.gif" width="510" height="246" alt="Clawdy друкує швидше, коли працює кілька сесій" loading="lazy"></figure>
+      <figure class="screen"><img src="../media/multi.gif" data-mac="../media/mac-multi.gif" data-mac-alt="Clawdy друкує швидше біля Dock, коли працює кілька сесій" width="510" height="246" alt="Clawdy друкує швидше, коли працює кілька сесій" loading="lazy"></figure>
     </div>
   </section>
 </main>
 
-<footer class="footer">
+<footer class="footer" id="end">
   <div class="container footer__grid">
     <p class="footer__sign">Автор: <a href="https://github.com/byun1u">byun1u</a>.</p>
     <nav aria-label="Проєкт">
@@ -302,7 +328,7 @@
         <li><a href="https://github.com/byun1u/clawdy/blob/main/README.uk.md#підпис-коду">Підпис коду</a></li>
       </ul>
     </nav>
-    <p class="footer__legal">Неофіційний фан-проєкт, не пов’язаний з Anthropic і не схвалений нею. Claude — торгова марка Anthropic. Ліцензія MIT. Щоб відкрити потрібну мову, сайт може спитати <a href="https://www.geojs.io/">GeoJS</a>, з якої країни твоя IP-адреса.</p>
+    <p class="footer__legal">Неофіційний фан-проєкт, не пов’язаний з Anthropic і не схвалений нею. Claude — торгова марка Anthropic. Ліцензія MIT.</p>
   </div>
 </footer>
 

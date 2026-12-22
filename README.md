@@ -63,10 +63,10 @@ Click the pet again, or anywhere else, to close it.
 <img src="docs/media/menu-en.png" width="366" align="right" alt="The menu: Position, Pet theme (Default, New Year, Automatic), Language, Start with the system, Check for updates, Quit">
 
 **Right-click** for the menu:
-- **Position:** left or right of your taskbar icons (above or below them on a side taskbar). On a Mac: **Where Clawdy lives**, the menu bar or next to the Dock
+- **Position:** left or right of your taskbar icons (above or below them on a side taskbar). On a Mac: the menu bar or next to the Dock, and the side of the Dock
 - **Pet theme:** Default, New Year or Automatic
 - **Language:** Automatic, Українська, English
-- **Start with the system**
+- **Start with the system** (on after the install)
 - **Check for updates** (becomes **Update to X.Y.Z** when a new version is out)
 - **Quit**
 
@@ -118,7 +118,7 @@ On a side taskbar, when Claude needs your approval, the second Clawdy comes out 
 
 <p align="center">
 <img src="docs/media/list-mac-en.png" width="308" alt="The list on a Mac: my-api waiting 15 min, landing-page waiting 6 min, mobile-app needs approval 2 min">
-<img src="docs/media/menu-mac-en.png" width="333" alt="The menu on a Mac: Where Clawdy lives, Pet theme, Language, Start with the system, Check for updates, Quit"><br>
+<img src="docs/media/menu-mac-en.png" width="333" alt="The menu on a Mac: Position, Pet theme, Language, Start with the system, Check for updates, Quit"><br>
 <em>The list and the menu</em>
 </p>
 
@@ -143,7 +143,7 @@ When the place you picked has no room or is not there, Clawdy waits in the menu 
 
 A moved Claude folder (`CLAUDE_CONFIG_DIR`) gets the hooks too, when the app can see the variable (on a Mac: set it with `launchctl setenv` too, apps started from the Dock do not get your shell's variables).
 
-**Privacy:** Clawdy never reads your prompts, files or answers. For Claude Desktop chats it reads only the title line of Claude's own notifications, locally; on a Mac, with the Accessibility permission, only the open chat's title and whether a reply is being written. When you stop Claude mid-answer no hook runs, so while a session is working or asks for a permission Clawdy looks at the last lines of its transcript file for Claude Code's "interrupted" marker; it keeps nothing of it. The hook passes only the event name and time, the kind of notification, the session id, the folder, the transcript file's path, Claude's process id, where Claude runs (a terminal, VS Code or Claude Desktop), the id Claude Code gives a subagent, a fingerprint (a hash) of a tool call that tells two calls apart and the terminal tab id to Clawdy on your own machine, through a channel only your own account on the computer can use (see [PROTOCOL.md](docs/PROTOCOL.md)). None of it leaves your computer. The only thing Clawdy sends out is a question to GitHub, "what is the latest version?", when it starts and once a day, plus the download of a new version.
+**Privacy:** Clawdy never reads your prompts, files or answers. For Claude Desktop chats it reads only the title line of Claude's own notifications, locally; on a Mac, with the Accessibility permission, only the open chat's title and whether a reply is being written. When you stop Claude mid-answer no hook runs, so while a session is working or asks for a permission Clawdy looks at the last lines of its transcript file for Claude Code's "interrupted" marker; it keeps nothing of it. The hook passes only the event name and time, the kind of notification, the session id, the folder, the transcript file's path, Claude's process id, where Claude runs (a terminal, VS Code or Claude Desktop), the id Claude Code gives a subagent, a fingerprint (a hash) of a tool call that tells two calls apart and the terminal tab id to Clawdy on your own machine, through a channel only your own account on the computer can use (see [PROTOCOL.md](docs/PROTOCOL.md)). None of it leaves your computer. The only thing Clawdy sends out is a question to GitHub, "what is the latest version?", when it starts and once a day, plus the download of a new version. (The website, not the app, may ask [GeoJS](https://www.geojs.io/) which country a visitor's IP address is from, to open the right language; it keeps nothing but the country, in the visitor's own browser.)
 
 **What Clawdy changes:** the installer (on a Mac: the app, when it starts) adds Clawdy's hooks to `~/.claude/settings.json`. Your own hooks and settings stay as they are, a backup is saved as `settings.json.clawdy-bak`, and uninstalling removes only Clawdy's entries. If you install Claude Code later, Clawdy adds its hooks the first time Claude starts.
 
@@ -176,7 +176,8 @@ Clawdy is free and has no paid Apple certificate, so macOS blocks it the first t
    - **For what:** to walk the whole menu bar, see the open Claude Desktop chat, bring the right editor or terminal window forward, stand exactly beside the Dock's icons and stay quiet while a Focus is on.
    - **macOS 27.3 and newer:** **Open Settings** → **+** under the list → **Clawdy** → **Override System Protections** (not Choose Apps) → **OK** on every warning → **Allow System & App Protection Override** and your password. macOS warns about full control of your Mac: it has no smaller permission that would do.
    - **macOS 15 to 27.2:** **Open Settings** → turn on the switch next to Clawdy.
-6. To have it there after a restart, right-click Clawdy → **Start with the system**.
+
+Clawdy starts together with your Mac from now on (macOS shows a notice about a new login item). To change that, right-click Clawdy → **Start with the system**.
 
 <details>
 <summary>The same with one Terminal command instead of steps 2–4</summary>

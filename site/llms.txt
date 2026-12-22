@@ -13,7 +13,9 @@ Clawdy is a small pixel-art character that lives in the free space of the Window
 
 How it works: the installer (on a Mac: the app itself) merges small hooks into `~/.claude/settings.json` (keeping a backup; uninstalling removes only Clawdy's hooks). The hook helper finishes in about 10 ms and never blocks Claude. Clawdy does not read prompts, files or answers and sends nothing about you anywhere; its only network access is a daily update check against GitHub Releases. It needs only Claude and Windows 11, or a Mac with Apple silicon and macOS 15 or newer: no runtimes and no admin rights. Written in Rust (native Win32 and AppKit), very light on CPU and memory.
 
-Installing on a Mac: drag Clawdy from the .dmg to Applications and open it. It has no paid Apple certificate, so macOS blocks the first start: allow it in System Settings → Privacy & Security → Open Anyway. A window then explains the optional Accessibility permission at every start until it is allowed. Updates install by themselves.
+Installing on Windows 11: run the installer (no admin rights). It has no paid certificate, so SmartScreen may stop it: More info → Run anyway. "Start Clawdy when Windows starts" is ticked by default.
+
+Installing on a Mac: drag Clawdy from the .dmg to Applications and open it. It has no paid Apple certificate, so macOS blocks the first start: allow it in System Settings → Privacy & Security → Open Anyway. A window then explains the optional Accessibility permission at every start until it is allowed. Clawdy starts together with the Mac; that can be switched off in its menu. Updates install by themselves.
 
 ## Links
 

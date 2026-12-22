@@ -5,13 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="google-site-verification" content="pAn9coXlibFlNcwoT_BONjWpmW43AW2vjfswCnCBIXk">
 <title>Clawdy: a pixel pet for Claude Code on Windows 11 and macOS</title>
-<meta name="description" content="Free, open-source pixel pet for the Windows 11 taskbar and the Mac Dock or menu bar. Types while Claude Code works, waves when it answers, tells you when it needs your OK.">
+<meta name="description" content="Free, open-source pixel pet for the Windows 11 taskbar and the Mac Dock or menu bar. Types while Claude Code works, waves when it answers or needs your OK.">
 <meta name="robots" content="index, follow, max-image-preview:large">
 <link rel="canonical" href="https://byun1u.github.io/clawdy/">
 <link rel="alternate" hreflang="en" href="https://byun1u.github.io/clawdy/">
 <link rel="alternate" hreflang="uk" href="https://byun1u.github.io/clawdy/uk/">
 <link rel="alternate" hreflang="x-default" href="https://byun1u.github.io/clawdy/">
 <script src="lang.js"></script>
+<script src="os.js"></script>
 <meta name="theme-color" content="#f7f1e8">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Clawdy">
@@ -29,7 +30,10 @@
 <link rel="apple-touch-icon" href="media/apple-touch-icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="base.css">
 <link rel="stylesheet" href="site.css">
+<link rel="expect" href="#end" blocking="render">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -129,8 +133,18 @@
   <div class="container nav__row">
     <a class="wordmark" href="./">Clawdy</a>
     <div class="nav__side">
-      <a class="nav__lang" href="uk/" hreflang="uk" lang="uk" data-lang="uk">Українська</a>
-      <a class="btn btn--quiet" href="https://github.com/byun1u/clawdy">Source on GitHub</a>
+      <div class="os" role="group" aria-label="Show Clawdy on" hidden>
+        <button type="button" data-pick="windows" aria-pressed="true">Windows</button>
+        <button type="button" data-pick="mac" aria-pressed="false">Mac</button>
+      </div>
+      <details class="lang">
+        <summary aria-label="Language: English"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3.6 6 3.6 9s-.6 6-3.6 9c-3-3-3.6-6-3.6-9S9 6 12 3Z"/></svg><span class="lang__full">English</span><span class="lang__short">EN</span><svg class="lang__arrow" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m2.5 4.5 3.5 3.5 3.5-3.5"/></svg></summary>
+        <ul>
+          <li><a href="./" hreflang="en" lang="en" data-lang="en" aria-current="true">English</a></li>
+          <li><a href="uk/" hreflang="uk" lang="uk" data-lang="uk">Українська</a></li>
+        </ul>
+      </details>
+      <a class="btn btn--quiet nav__code" href="https://github.com/byun1u/clawdy">Source on GitHub</a>
     </div>
   </div>
 </header>
@@ -139,16 +153,16 @@
   <section class="hero">
     <div class="container hero__grid">
       <div class="hero__text">
-        <h1>Claude’s status, on your taskbar.</h1>
+        <h1 class="swap"><span data-for="windows">Claude’s status, on your taskbar.</span> <span data-for="mac" data-nosnippet>Claude’s status, next to your Dock.</span></h1>
         <p class="lead">A tiny pixel pet that types, waves and waits with you.</p>
         <div class="actions">
-          <a class="btn btn--primary" href="https://github.com/byun1u/clawdy/releases/latest">Download for Windows 11</a>
-          <a class="btn btn--primary" href="https://github.com/byun1u/clawdy/releases/latest">Download for Mac</a>
+          <a class="btn btn--primary" data-get="windows" href="https://github.com/byun1u/clawdy/releases/latest">Download for Windows 11</a>
+          <a class="btn btn--primary" data-get="mac" href="https://github.com/byun1u/clawdy/releases/latest">Download for Mac</a>
         </div>
-        <p class="note">Free and open source. Windows 11, or a Mac with Apple silicon and macOS 15 or newer. <a href="#mac">Installing on a Mac</a></p>
+        <p class="note">Free and open source. Windows 11, or a Mac with Apple silicon and macOS 15 or newer. <a href="#install">How to install</a></p>
       </div>
       <figure class="screen screen--hero">
-        <img src="media/hero.gif" width="510" height="246" alt="Clawdy types on a laptop on the Windows taskbar, puts it away, waves with a 'Waiting for you, 2 chats' bubble and walks along the taskbar" fetchpriority="high">
+        <img src="media/hero.gif" data-mac="media/mac-hero.gif" data-mac-alt="Clawdy types on a laptop next to the Mac's Dock, puts it away, waves with a 'Waiting for you, 2 chats' bubble and walks beside the Dock" width="510" height="246" alt="Clawdy types on a laptop on the Windows taskbar, puts it away, waves with a 'Waiting for you, 2 chats' bubble and walks along the taskbar" fetchpriority="high">
       </figure>
     </div>
   </section>
@@ -161,35 +175,35 @@
       </div>
       <div class="switch" data-switch>
         <div class="tabs" role="tablist" aria-label="What Clawdy does" hidden>
-          <button role="tab" id="t-work" aria-controls="p-work" aria-selected="true">Claude works</button>
-          <button role="tab" id="t-wait" aria-controls="p-wait" aria-selected="false" tabindex="-1">Claude answered</button>
+          <button role="tab" id="t-work" aria-controls="p-work" aria-selected="true">Working</button>
+          <button role="tab" id="t-wait" aria-controls="p-wait" aria-selected="false" tabindex="-1">Answered</button>
           <button role="tab" id="t-ask" aria-controls="p-ask" aria-selected="false" tabindex="-1">Needs approval</button>
           <button role="tab" id="t-done" aria-controls="p-done" aria-selected="false" tabindex="-1">Done</button>
           <button role="tab" id="t-err" aria-controls="p-err" aria-selected="false" tabindex="-1">Error</button>
           <button role="tab" id="t-zz" aria-controls="p-zz" aria-selected="false" tabindex="-1">Quiet</button>
         </div>
         <div class="panel" role="tabpanel" id="p-work" data-ms="5350" aria-labelledby="t-work">
-          <figure class="screen"><img src="media/working.gif" width="510" height="246" alt="Clawdy pulls out a laptop and types" loading="lazy"></figure>
+          <figure class="screen"><img src="media/working.gif" data-mac="media/mac-working.gif" data-mac-alt="Clawdy pulls out a laptop and types next to the Dock" width="510" height="246" alt="Clawdy pulls out a laptop and types" loading="lazy"></figure>
           <div class="panel__text"><h3>Claude works</h3><p>It pulls out a laptop and types. The more sessions run, the faster it types.</p></div>
         </div>
-        <div class="panel" role="tabpanel" id="p-wait" data-ms="25660" aria-labelledby="t-wait">
-          <figure class="screen"><img src="media/waiting.gif" width="510" height="246" alt="Clawdy waves with a 'Waiting for you' bubble and strolls along the taskbar" loading="lazy"></figure>
-          <div class="panel__text"><h3>Claude answered</h3><p>It waves with a bubble, then strolls along the taskbar. Gentle reminders, never a sound.</p></div>
+        <div class="panel" role="tabpanel" id="p-wait" data-ms="23460" data-mac-ms="24260" aria-labelledby="t-wait">
+          <figure class="screen"><img src="media/waiting.gif" data-mac="media/mac-waiting.gif" data-mac-alt="Clawdy waves with a 'Waiting for you' bubble and strolls beside the Dock" width="510" height="246" alt="Clawdy waves with a 'Waiting for you' bubble and strolls along the taskbar" loading="lazy"></figure>
+          <div class="panel__text"><h3>Claude answered</h3><p class="swap"><span data-for="windows">It waves with a bubble, then strolls along the taskbar. Gentle reminders, never a sound.</span> <span data-for="mac" data-nosnippet>It waves with a bubble, then strolls beside the Dock. Gentle reminders, never a sound.</span></p></div>
         </div>
         <div class="panel" role="tabpanel" id="p-ask" data-ms="8490" aria-labelledby="t-ask">
-          <figure class="screen"><img src="media/attention.gif" width="510" height="246" alt="A second Clawdy runs in and slaps the first one's hand" loading="lazy"></figure>
+          <figure class="screen"><img src="media/attention.gif" data-mac="media/mac-attention.gif" data-mac-alt="A second Clawdy runs in from the Dock and slaps the first one's hand" width="510" height="246" alt="A second Clawdy runs in and slaps the first one's hand" loading="lazy"></figure>
           <div class="panel__text"><h3>Needs your approval</h3><p>A second Clawdy runs in and slaps its hand. Not without your OK.</p></div>
         </div>
         <div class="panel" role="tabpanel" id="p-done" data-ms="3680" aria-labelledby="t-done">
-          <figure class="screen"><img src="media/done.gif" width="510" height="246" alt="Clawdy jumps in a burst of confetti" loading="lazy"></figure>
+          <figure class="screen"><img src="media/done.gif" data-mac="media/mac-done.gif" data-mac-alt="Clawdy jumps in a burst of confetti next to the Dock" width="510" height="246" alt="Clawdy jumps in a burst of confetti" loading="lazy"></figure>
           <div class="panel__text"><h3>Done</h3><p>A long task finished: it jumps in a burst of confetti.</p></div>
         </div>
         <div class="panel" role="tabpanel" id="p-err" data-ms="3970" aria-labelledby="t-err">
-          <figure class="screen"><img src="media/error.gif" width="510" height="246" alt="Clawdy looks around, confused, with an 'Error' bubble" loading="lazy"></figure>
+          <figure class="screen"><img src="media/error.gif" data-mac="media/mac-error.gif" data-mac-alt="Clawdy looks around, confused, with an 'Error' bubble, next to the Dock" width="510" height="246" alt="Clawdy looks around, confused, with an 'Error' bubble" loading="lazy"></figure>
           <div class="panel__text"><h3>Error</h3><p>A session failed: it looks around, confused.</p></div>
         </div>
         <div class="panel" role="tabpanel" id="p-zz" data-ms="18100" aria-labelledby="t-zz">
-          <figure class="screen"><img src="media/sleeping.gif" width="510" height="246" alt="Clawdy lies down and sleeps" loading="lazy"></figure>
+          <figure class="screen"><img src="media/sleeping.gif" data-mac="media/mac-sleeping.gif" data-mac-alt="Clawdy lies down and sleeps next to the Dock" width="510" height="246" alt="Clawdy lies down and sleeps" loading="lazy"></figure>
           <div class="panel__text"><h3>Quiet</h3><p>Nothing happening: it lies down and sleeps until Claude starts again.</p></div>
         </div>
       </div>
@@ -199,19 +213,19 @@
   <section class="section" aria-labelledby="q-fit">
     <div class="container">
       <div class="head">
-        <h2 id="q-fit">Will it fit my taskbar?</h2>
+        <h2 id="q-fit" class="swap"><span data-for="windows">Will it fit my taskbar?</span> <span data-for="mac" data-nosnippet>Where does it live on a Mac?</span></h2>
       </div>
       <div class="bento">
         <figure class="tile tile--tall">
-          <div class="screen screen--side"><img src="media/side.gif" width="684" height="930" alt="On a side taskbar a second Clawdy hops down the icons and lands on the first one's head" loading="lazy"></div>
-          <figcaption><b>Side taskbar.</b> It hops up and down, and its friend climbs down your icons.</figcaption>
+          <div class="screen screen--side"><img src="media/side.gif" data-mac="media/mac-side.gif" data-mac-alt="With the Dock on the side a second Clawdy hops down the icons and lands on the first one's head" width="684" height="930" alt="On a side taskbar a second Clawdy hops down the icons and lands on the first one's head" loading="lazy"></div>
+          <figcaption class="swap"><span data-for="windows"><b>Side taskbar.</b> It hops up and down, and its friend climbs down your icons.</span> <span data-for="mac" data-nosnippet><b>Dock on the side.</b> It hops up and down, and its friend climbs down your icons.</span></figcaption>
         </figure>
         <figure class="tile">
-          <div class="screen"><img src="media/small.gif" width="510" height="198" alt="A three-quarter size Clawdy types and walks on a small taskbar" loading="lazy"></div>
-          <figcaption><b>Small taskbar.</b> The same pet at three-quarter size.</figcaption>
+          <div class="screen"><img src="media/small.gif" data-mac="media/mac-small.gif" data-mac-alt="Clawdy types, waves and walks in the menu bar, left of the Wi-Fi icon" width="510" height="198" alt="A three-quarter size Clawdy types and walks on a small taskbar" loading="lazy"></div>
+          <figcaption class="swap"><span data-for="windows"><b>Small taskbar.</b> The same pet at three-quarter size.</span> <span data-for="mac" data-nosnippet><b>Menu bar.</b> Pick it in the menu if you like it better than the Dock.</span></figcaption>
         </figure>
         <figure class="tile">
-          <div class="screen"><img src="media/knocked.gif" width="750" height="246" alt="A new app icon appears where Clawdy types and knocks it aside" loading="lazy"></div>
+          <div class="screen"><img src="media/knocked.gif" data-mac="media/mac-knocked.gif" data-mac-alt="A new app's icon widens the Dock and knocks Clawdy aside" width="750" height="246" alt="A new app icon appears where Clawdy types and knocks it aside" loading="lazy"></div>
           <figcaption><b>A new app?</b> Its icon knocks the pet over. It gets up and carries on.</figcaption>
         </figure>
       </div>
@@ -224,7 +238,7 @@
         <h2 id="q-winter">Is it snowing?</h2>
         <p class="lead">15 December to 15 January: a beanie, a scarf and snow.</p>
       </div>
-      <figure class="screen"><img src="media/newyear.gif" width="510" height="246" alt="Clawdy in a knitted beanie and a striped scarf types while snow falls" loading="lazy"></figure>
+      <figure class="screen"><img src="media/newyear.gif" data-mac="media/mac-newyear.gif" data-mac-alt="Clawdy in a knitted beanie and a striped scarf types next to the Dock while snow falls" width="510" height="246" alt="Clawdy in a knitted beanie and a striped scarf types while snow falls" loading="lazy"></figure>
     </div>
   </section>
 
@@ -258,20 +272,32 @@
     </div>
   </section>
 
-  <section class="section" id="mac" aria-labelledby="q-mac">
-    <div class="container rows">
-      <h2 id="q-mac">Installing on a Mac?</h2>
-      <dl>
-        <div class="row"><dt>1. Drag it to Applications</dt><dd>Open the downloaded <code>.dmg</code> and drag Clawdy onto Applications.</dd></div>
-        <div class="row"><dt>2. Open it once</dt><dd>Clawdy has no paid Apple certificate, so macOS blocks it the first time. Click Done.</dd></div>
-        <div class="row"><dt>3. Allow it</dt><dd>System Settings → Privacy &amp; Security → Security → Open Anyway, within an hour.</dd></div>
-        <div class="row"><dt>4. Accessibility, if you like</dt><dd>Clawdy opens a window that says what this permission is for and how to allow it. It comes back at every start until you do; without it everything else works.</dd></div>
-        <div class="row"><dt>That is all</dt><dd>Only the first time: updates install by themselves. <a href="https://github.com/byun1u/clawdy#macos">Full steps</a></dd></div>
-      </dl>
-      <div class="mac">
-        <figure class="screen mac__bar"><img src="media/place-mac-bar.png" width="1040" height="60" alt="Clawdy walks in a Mac's menu bar, right after Finder's menus" loading="lazy"></figure>
-        <figure class="screen"><img src="media/list-mac-en.png" width="616" height="368" alt="The list on a Mac: my-api waiting 15 min, landing-page waiting 6 min, mobile-app needs approval 2 min" loading="lazy"></figure>
-        <figure class="screen"><img src="media/menu-mac-en.png" width="666" height="408" alt="The menu on a Mac: Where Clawdy lives, Pet theme, Language, Start with the system, Check for updates, Quit" loading="lazy"></figure>
+  <section class="section" id="install" aria-labelledby="q-install">
+    <div class="container">
+      <div class="head">
+        <h2 id="q-install">How do I install it?</h2>
+        <p class="lead">Once. After that it updates itself.</p>
+      </div>
+      <div class="hows">
+        <div class="how" id="windows">
+          <h3>Windows 11</h3>
+          <ol>
+            <li><h4>Download and run it</h4><p>Open the downloaded <code>.exe</code>. No admin rights needed.</p></li>
+            <li><h4>If Windows warns you</h4><p>Clawdy has no paid certificate, so SmartScreen may stop it: More info → Run anyway.</p></li>
+            <li><h4>Click through the installer</h4><p>“Start Clawdy when Windows starts” is already ticked. The pet appears on your taskbar.</p></li>
+          </ol>
+          <p class="how__more"><a href="https://github.com/byun1u/clawdy#windows-11">Full steps</a></p>
+        </div>
+        <div class="how" id="mac">
+          <h3>Mac</h3>
+          <ol>
+            <li><h4>Drag it to Applications</h4><p>Open the downloaded <code>.dmg</code> and drag Clawdy onto Applications.</p></li>
+            <li><h4>Open it once</h4><p>Clawdy has no paid Apple certificate, so macOS blocks it the first time. Click Done.</p></li>
+            <li><h4>Allow it</h4><p>System Settings → Privacy &amp; Security → Security → Open Anyway, within an hour. The pet appears next to the Dock and will start with your Mac.</p></li>
+            <li><h4>Accessibility</h4><p>Clawdy opens a window with the steps: follow them. This lets it walk the whole menu bar, stand right beside the Dock’s icons and bring the right window forward when you click a chat.</p></li>
+          </ol>
+          <p class="how__more"><a href="https://github.com/byun1u/clawdy#macos">Full steps</a></p>
+        </div>
       </div>
     </div>
   </section>
@@ -282,16 +308,16 @@
         <h2 id="q-get">Ready to meet it?</h2>
         <p class="lead">Install it, start a Claude session and watch it get to work.</p>
         <div class="actions">
-          <a class="btn btn--primary" href="https://github.com/byun1u/clawdy/releases/latest">Download for Windows 11</a>
-          <a class="btn btn--primary" href="https://github.com/byun1u/clawdy/releases/latest">Download for Mac</a>
+          <a class="btn btn--primary" data-get="windows" href="https://github.com/byun1u/clawdy/releases/latest">Download for Windows 11</a>
+          <a class="btn btn--primary" data-get="mac" href="https://github.com/byun1u/clawdy/releases/latest">Download for Mac</a>
         </div>
       </div>
-      <figure class="screen"><img src="media/multi.gif" width="510" height="246" alt="Clawdy types faster with several sessions running" loading="lazy"></figure>
+      <figure class="screen"><img src="media/multi.gif" data-mac="media/mac-multi.gif" data-mac-alt="Clawdy types faster next to the Dock with several sessions running" width="510" height="246" alt="Clawdy types faster with several sessions running" loading="lazy"></figure>
     </div>
   </section>
 </main>
 
-<footer class="footer">
+<footer class="footer" id="end">
   <div class="container footer__grid">
     <p class="footer__sign">Made by <a href="https://github.com/byun1u">byun1u</a>.</p>
     <nav aria-label="Project">
@@ -302,7 +328,7 @@
         <li><a href="https://github.com/byun1u/clawdy#code-signing">Code signing</a></li>
       </ul>
     </nav>
-    <p class="footer__legal">Unofficial fan project, not affiliated with or endorsed by Anthropic. Claude is a trademark of Anthropic. MIT License. To open the right language, this site may ask <a href="https://www.geojs.io/">GeoJS</a> which country your IP address is from.</p>
+    <p class="footer__legal">Unofficial fan project, not affiliated with or endorsed by Anthropic. Claude is a trademark of Anthropic. MIT License.</p>
   </div>
 </footer>
 
