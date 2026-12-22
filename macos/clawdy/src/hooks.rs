@@ -125,10 +125,22 @@ pub fn helper_path() -> Option<PathBuf> {
     helper.is_file().then_some(helper)
 }
 
-/// The app runs from a quarantined copy macOS moved to a random folder (App Translocation: opened
-/// straight from a download). Its path changes on every start, so hooks must not point there.
-pub fn translocated() -> bool {
-    std::env::current_exe().is_ok_and(|e| e.to_string_lossy().contains("/AppTranslocation/"))
+/// The app runs from where it cannot stay: a quarantined copy macOS moved to a random folder (App
+/// Translocation: opened straight from a download; its path changes on every start), or the disk
+/// image itself (a read-only volume, gone once ejected). Hooks must not point there.
+pub fn not_installed() -> bool {
+    std::env::current_exe()
+        .is_ok_and(|e| e.to_string_lossy().contains("/AppTranslocation/") || read_only_volume(&e))
+}
+
+/// `p` is on a volume mounted read-only.
+fn read_only_volume(p: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c) = std::ffi::CString::new(p.as_os_str().as_bytes()) else {
+        return false;
+    };
+    let mut fs: libc::statfs = unsafe { std::mem::zeroed() };
+    unsafe { libc::statfs(c.as_ptr(), &mut fs) == 0 && fs.f_flags & libc::MNT_RDONLY as u32 != 0 }
 }
 
 /// The app was moved to the Trash (the user's, or a volume's).
@@ -161,7 +173,7 @@ fn is_dev_build(exe: &Path) -> bool {
 /// A copy users run, wherever it is (`/Applications`, `~/Applications`, another folder), not
 /// a development build: those update themselves (PROTOCOL §7).
 pub fn installed_copy() -> bool {
-    !dev_build() && !translocated()
+    !dev_build() && !not_installed()
 }
 
 /// `CLAUDE_CONFIG_DIR` (Claude's folder moved): from the app's environment, or the login
@@ -186,13 +198,13 @@ fn config_dir() -> Option<PathBuf> {
 
 /// Keeps our hooks in every Claude settings file (PROTOCOL §1): `~/.claude` and a moved Claude
 /// folder; points them here when the app was moved. Not from a development build (its hooks are
-/// set by hand) or a translocated copy. File work: call it off the main thread.
+/// set by hand) or a copy that is `not_installed`. File work: call it off the main thread.
 pub fn ensure() {
     // one at a time: at the start two threads may come here at once (the start itself and
     // "Claude was just started"), and two merges of one file would write over each other
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE.lock();
-    if dev_build() || translocated() {
+    if dev_build() || not_installed() {
         return;
     }
     if in_trash() {
@@ -265,6 +277,13 @@ fn log(msg: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sealed_system_volume_is_read_only_and_applications_is_not() {
+        assert!(read_only_volume(Path::new("/usr/bin/true")));
+        assert!(!read_only_volume(Path::new("/Applications")));
+        assert!(!read_only_volume(Path::new("/no/such/file")));
+    }
 
     #[test]
     fn only_a_cargo_workspace_makes_a_dev_build() {

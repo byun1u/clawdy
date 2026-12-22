@@ -15,8 +15,9 @@ The app keeps them there by itself (`core::hooks_install::ensure_file`): at its 
 starts and every 10 min. It adds them when there are none (Claude Code installed after Clawdy);
 it points them at its own helper when they point at a helper that no longer exists (the app was
 moved); it leaves the hooks of another copy whose helper exists (a development build). Never from
-a development build or a macOS translocated copy (opened straight from a download: the menu then
-asks to move Clawdy to Applications).
+a development build or a macOS copy that cannot stay where it is (translocated, opened straight from
+a download, or run from the disk image, a read-only volume: the menu then asks to move Clawdy to
+Applications).
 
 Each hook runs the small helper binary `clawdy-hook` (Windows: `clawdy-hook.exe`,
 macOS: `Clawdy.app/Contents/MacOS/clawdy-hook`). It reads the hook's JSON on stdin and

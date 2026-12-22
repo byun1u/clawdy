@@ -994,7 +994,7 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
       above/below the Dock; sides without room greyed), pet theme, language
       (Automatic / Українська / English), then, in this order (`app.rs` `menu_items`): start at
       login (`SMAppService`), "Move Clawdy to Applications to watch Claude…" (only when the app
-      runs straight from a download, `hooks::translocated`), "Allow Accessibility…" (while not
+      runs straight from a download or the disk image, `hooks::not_installed`), "Allow Accessibility…" (while not
       granted), "Check for updates" / "Checking for updates…" / "Update to X.Y.Z" (step 13),
       Quit. Changes apply at once and are saved.
     - Grouped like a macOS menu (the user asked for it short and tidy): three rows — where Clawdy

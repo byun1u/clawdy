@@ -1343,7 +1343,7 @@ impl App {
             Action::Autostart,
         ));
         // opened straight from a download: hooks need a fixed place
-        if hooks::translocated() {
+        if hooks::not_installed() {
             items.push(Item::entry(
                 t.t("menu.move_to_applications"),
                 false,
