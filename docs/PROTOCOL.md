@@ -111,7 +111,7 @@ One UTF-8 JSON object per line, terminated by `\n`. Unknown fields must be ignor
 | `host` | from the ancestor processes of the helper: Claude Desktop → `desktop-code`; VS Code → `vscode`; otherwise `cli`. The list names a host it does not know as a terminal. macOS: Claude Desktop is an app whose executable is named `Claude`, as written. Claude Code's own bundle (`claude.app/Contents/MacOS/claude`, below) is not it, though a volume that ignores case answers for that name |
 | `claude_pid` | the nearest ancestor Claude Code process (`core::procs`: the native installer's binary, on macOS since 2.1.353 inside a bundle of its own, `…/claude/versions/bundles/<version>@…/claude.app/Contents/MacOS/claude`; npm's `bin/claude.exe` or its platform package's `claude`, Windows `claude.exe`, an old npm release under Node by its command line): used to drop the session when the process dies and to find its terminal window |
 | `agent` | `agent_id` from the hook stdin JSON: Claude Code sets it when the hook runs inside a subagent (an id it makes up, like `agent-abc123`); absent or null for the main agent. Only to tell who asks for a permission from who merely works on (§4). A value of 128 characters or more is dropped |
-| `tool` | for `PreToolUse`, `PostToolUse`, `PostToolUseFailure` and `PermissionRequest`: 16 hex digits, a 64-bit hash of the hook's `tool_name` and `tool_input` (`core::sessions::tool_key`; the order of an object's keys does not matter). Claude Code gives a `PermissionRequest` no id of its tool call, but the same name and input as that call's `PreToolUse` and `PostToolUse`: so the app can tell the call a request is about from the others that run beside it (§4). Null for other events and from a helper that does not send it (0.1.6). Kept in memory only, never logged |
+| `tool` | for `PreToolUse`, `PostToolUse`, `PostToolUseFailure` and `PermissionRequest`: 16 hex digits, a 64-bit hash of the hook's `tool_name` and `tool_input` (`core::sessions::tool_key`; the order of an object's keys does not matter). Claude Code gives a `PermissionRequest` no id of its tool call, but the same name and input as that call's `PreToolUse` and (unless the answer changes the input, §4) `PostToolUse`: so the app can tell the call a request is about from the others that run beside it (§4). Null for other events and from a helper that does not send it (0.1.6). Kept in memory only, never logged |
 | `term` | env vars that identify the terminal tab: Windows `WT_SESSION`; macOS `WEZTERM_PANE`, `KITTY_WINDOW_ID`, `KITTY_LISTEN_ON`; any `TMUX_PANE` and `TMUX` (the server's socket). A value of 512 characters or more is dropped. macOS also `tty`: the controlling terminal of `claude_pid` (`/dev/ttys003`), which Terminal.app and iTerm2 can find a tab by. The app keeps the latest per session to bring that pane forward (tmux `select-pane`, `wezterm cli activate-pane`, `kitten @ focus-window`) |
 | `transcript` | `transcript_path` from the hook stdin JSON: to notice an interrupted turn (§1). The app reads only an absolute path of the form `…/projects/<project>/<session>.jsonl` with no `..` in it (Claude's folder is `~/.claude` or wherever `CLAUDE_CONFIG_DIR` points), so another process that writes to the pipe cannot make it read other kinds of files; and only a path on this computer, not a network one (`\\server\share\…`, `\\wsl$\…`): a server that does not answer would hold the app. A session with such a path is followed without the interruption check |
 | `ts` | Unix time, milliseconds: when the helper started (read before anything else, so two hooks of one session a few ms apart keep their order). The app ignores an event older than the session's last one, and takes a time more than 5 s ahead of its own clock as that limit |
@@ -157,12 +157,20 @@ idle ──UserPromptSubmit──▶ working ──Stop──▶ waiting ──U
   events. So `attention` remembers who asked (`agent` of the `PermissionRequest`, or of the
   `Notification` that began it) and about which tool call (`tool` of the `PermissionRequest`),
   and only that one's own events end it:
-  - the end of the call it asked about (`PostToolUse` or `PostToolUseFailure` with the same
-    `tool`): allowed, it ran. The end of **another** call of the same agent (two tools at
-    once, one of them asks) changes nothing. Without a `tool` on either side (a helper that
-    sends none, a request known only from its `Notification`) any tool end of that agent ends
-    it, as before;
-  - its next `PreToolUse`, or its `SubagentStop`: it went on, or it is over (refused);
+  - the end of the call it asked about (`PostToolUse` or `PostToolUseFailure`): allowed, it
+    ran. The end of **another** call of the same agent (two tools at once, one of them asks)
+    changes nothing. Another call is one whose `PreToolUse` with that `tool` was seen and which
+    has not ended: an end with a `tool` nobody started is the asked call's own, its input
+    changed by the answer (`AskUserQuestion` comes back with the answers in `tool_input`; seen
+    with Claude Code 2.1.355). In the first 2 s after the request it is not taken so: hooks are
+    processes of their own, and the end of a quick call can reach the app before its start.
+    Without a `tool` on either side (a helper that sends none, a request known only from its
+    `Notification`) any tool end of that agent ends it, as before;
+  - its next `PreToolUse`: refused, it went on with something else (Claude Code sends no event
+    for the refusal itself). Not one that comes within 2 s of the request: the calls of one
+    message start one after another while the first already asks (0.1–0.25 s later, measured),
+    and going on after a refusal takes the user's answer and a new reply of the model;
+  - its `SubagentStop`: it is over (refused);
   - the others' events change nothing.
 - **A request and the end of the turn.** `UserPromptSubmit`, an interruption and `SessionEnd`
   end a request as always. `Stop` and `StopFailure` come from the main agent, and what they
@@ -199,7 +207,7 @@ the laptop clips and the permission scene are mirrored as a whole.
 
 | # | State | When | Clip |
 |---|---|---|---|
-| 1 | **working** | ≥ 1 session working (silent > 10 min counts as not working, unless a tool is running: `PreToolUse` with nothing after it, in a session whose process is alive) | `typing`; frame time by number of working sessions 1/2/3/4/≥5: 83/66/53/45/39 ms (83 ms × 1, 0.8, 0.65, 0.55, 0.48, cut to whole ms). If every working session is compacting: `compacting` |
+| 1 | **working** | ≥ 1 session working (silent > 10 min counts as not working, unless a tool is running: `PreToolUse` with nothing after it, or a call of the main agent that has not ended while another did, in a session whose process is alive) | `typing`; frame time by number of working sessions 1/2/3/4/≥5: 83/66/53/45/39 ms (83 ms × 1, 0.8, 0.65, 0.55, 0.48, cut to whole ms). If every working session is compacting: `compacting` |
 | 2 | **needs permission** | nobody working, ≥ 1 session waiting for an approval or an answer | ladder below |
 | 3 | **waiting** | nobody working, ≥ 1 session waiting (also after an error) | ladder below |
 | 4 | **idle** | Claude running, nothing working or waiting, activity in the last 10 min | `idle` |

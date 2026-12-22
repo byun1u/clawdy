@@ -51,6 +51,7 @@ use objc2_foundation::{
 use clawdy_core::anim::Shot;
 use clawdy_core::behavior::{Base, Brain, Reminder, World};
 use clawdy_core::sessions::{Event, InterruptWatch, OneShot, Store};
+use clawdy_core::unix_ms;
 use dispatch2::DispatchQueue;
 use objc2_core_graphics::{CGEventSource, CGEventSourceStateID, CGEventType};
 
@@ -359,12 +360,6 @@ pub(crate) fn poke() {
             wake(app, mtm, false);
         }
     });
-}
-
-fn unix_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
 }
 
 /// The processes that may own the menu bar's Focus item: `MenuBarAgent` (macOS 27), Control

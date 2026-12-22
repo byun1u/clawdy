@@ -8,10 +8,11 @@
 use std::collections::HashMap;
 use std::io::Read;
 use std::ptr::{null, null_mut};
-use std::time::{SystemTime, UNIX_EPOCH};
 
+use clawdy_core::pipe::pipe_name;
 use clawdy_core::procs::{is_claude_code_node, is_claude_desktop_exe, is_vscode_like_exe};
 use clawdy_core::sessions::tool_key;
+use clawdy_core::unix_ms;
 use serde_json::{Value, json};
 use windows_sys::Wdk::System::Threading::{
     NtQueryInformationProcess, ProcessCommandLineInformation,
@@ -48,9 +49,7 @@ const DEADLINE: std::time::Duration = std::time::Duration::from_millis(500);
 fn main() {
     // When the hook ran: read first, before the steps that take a varying time (the process
     // list). Two hooks of one session started a few ms apart keep their order in the app.
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64);
+    let ts = unix_ms();
     // Never a crash report or an exit code other than 0, and never a hook that hangs.
     std::panic::set_hook(Box::new(|_| std::process::exit(0)));
     std::thread::spawn(|| {
@@ -94,34 +93,7 @@ fn run(ts: u64) -> Option<()> {
     });
     let mut line = serde_json::to_vec(&message).ok()?;
     line.push(b'\n');
-    send(&pipe_name(), &line)
-}
-
-fn pipe_name() -> Vec<u16> {
-    wide(&format!(
-        r"\\.\pipe\clawdy-{}",
-        pipe_user(&std::env::var("USERNAME").unwrap_or_default())
-    ))
-}
-
-/// The username part of the pipe name (PROTOCOL §3; the app has the same function): its ASCII
-/// letters, digits, `-` and `_`, plus a hash of the whole name when anything else was dropped,
-/// so users whose names are not ASCII (Cyrillic, say) never share one pipe.
-fn pipe_user(name: &str) -> String {
-    let kept: String = name
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .collect();
-    if kept.chars().count() == name.chars().count() {
-        return kept;
-    }
-    let mut hash: u32 = 0x811C_9DC5; // FNV-1a over the UTF-16 units
-    for unit in name.encode_utf16() {
-        for byte in unit.to_le_bytes() {
-            hash = (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193);
-        }
-    }
-    format!("{kept}-{hash:08x}")
+    send(&wide(&pipe_name()), &line)
 }
 
 fn send(name: &[u16], data: &[u8]) -> Option<()> {

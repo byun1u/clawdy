@@ -24,9 +24,7 @@ pub struct Snapshot {
 
 pub fn snapshot() -> Snapshot {
     let mut snap = Snapshot {
-        taken: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as u64),
+        taken: clawdy_core::unix_ms(),
         ..Snapshot::default()
     };
     unsafe {

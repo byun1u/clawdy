@@ -97,8 +97,9 @@ impl Event {
 /// The `tool` of a tool event or a permission request (PROTOCOL §2), made by the hook helpers
 /// from the hook's input: 16 hex digits, a hash of its `tool_name` and `tool_input`. Claude
 /// Code gives a `PermissionRequest` no id of its tool call, but the same name and input as that
-/// call's `PreToolUse` and `PostToolUse` (checked, 2.1.354): the same `tool`. None when the
-/// input names no tool. Nothing of the input can be read back from it.
+/// call's `PreToolUse` and `PostToolUse` (checked, 2.1.354): the same `tool`. Except when the
+/// answer changes the input (`AskUserQuestion`, 2.1.355): see `beside_the_request`. None when
+/// the input names no tool. Nothing of the input can be read back from it.
 pub fn tool_key(hook: &Value) -> Option<String> {
     let name = hook.get("tool_name").and_then(Value::as_str)?;
     let input = hook.get("tool_input").map_or(0, value_hash);
@@ -358,6 +359,8 @@ pub struct Session {
     asked_by: Option<String>,
     /// The tool call the request is about (PROTOCOL §2 `tool`), when the helper says.
     asked_tool: Option<String>,
+    /// When the latest request came.
+    asked_at: u64,
     /// The one who asked is a subagent in the background: its request stands when the main
     /// agent's turn ends (PROTOCOL §4).
     asked_in_background: bool,
@@ -374,6 +377,10 @@ pub struct Session {
 /// At most this many running tool calls and subagents are remembered for a session.
 const MAX_FLIGHT: usize = 64;
 const MAX_HEARD: usize = 32;
+/// A tool call started this soon after a request, by the one who asked, is of the same message
+/// (Claude Code starts them one after another, 0.1-0.25 s apart), not what it does after a
+/// refusal: that takes the user's answer and a new reply of the model (PROTOCOL §4).
+const SAME_MESSAGE_MS: u64 = 2_000;
 
 impl Session {
     /// Short display name: the last folder of `cwd`.
@@ -393,14 +400,40 @@ impl Session {
     }
 
     /// The event is no answer to the request the session waits for (`Attention`): it comes
-    /// from someone else, or it is the end of another tool call of the one who asked (two at
+    /// from someone else, or it is about another tool call of the one who asked (several at
     /// once, PROTOCOL §4).
     fn beside_the_request(&self, e: &Event) -> bool {
         if self.asked_by != e.agent {
             return true;
         }
-        matches!(e.event.as_str(), "PostToolUse" | "PostToolUseFailure")
-            && matches!((&self.asked_tool, &e.tool), (Some(asked), Some(ended)) if asked != ended)
+        let (Some(asked), Some(tool)) = (&self.asked_tool, &e.tool) else {
+            return false;
+        };
+        let same_message = e.ts.saturating_sub(self.asked_at) < SAME_MESSAGE_MS;
+        match e.event.as_str() {
+            "PreToolUse" => same_message,
+            // A call nobody started is the asked one, its input changed by the answer. Not so
+            // soon after the request: the end of a quick call can come before its own start
+            // (each hook is a process of its own), and that start is then dropped as late.
+            "PostToolUse" | "PostToolUseFailure" => {
+                asked != tool && (same_message || self.running(&e.agent, tool).is_some())
+            }
+            _ => false,
+        }
+    }
+
+    /// Where in `flight` the call `tool` of `agent` is.
+    fn running(&self, agent: &Option<String>, tool: &str) -> Option<usize> {
+        self.flight
+            .iter()
+            .position(|(who, what, _)| who == agent && what == tool)
+    }
+
+    /// The call is over: it is not in `flight` any more.
+    fn ended(&mut self, agent: &Option<String>, tool: &str) {
+        if let Some(i) = self.running(agent, tool) {
+            self.flight.remove(i);
+        }
     }
 
     /// Keeps `flight` and `heard` up to date.
@@ -421,10 +454,7 @@ impl Session {
                 self.flight.push((e.agent.clone(), tool.clone(), e.ts));
             }
             ("PostToolUse" | "PostToolUseFailure", Some(tool)) => {
-                let ended = |f: &(Option<String>, String, u64)| f.0 == e.agent && f.1 == *tool;
-                if let Some(i) = self.flight.iter().position(ended) {
-                    self.flight.remove(i);
-                }
+                self.ended(&e.agent, tool);
             }
             ("SubagentStop", _) => {
                 if let Some(agent) = &e.agent {
@@ -456,7 +486,8 @@ impl Session {
         // working while its process lives (dead ones are dropped by `retain_alive`)
         self.state == SessionState::Working
             && (now.saturating_sub(self.last_ts) < STALE_WORKING_MS
-                || self.tool_running && self.pid.is_some())
+                || self.pid.is_some()
+                    && (self.tool_running || self.flight.iter().any(|f| f.0.is_none())))
     }
 }
 
@@ -542,13 +573,7 @@ impl Store {
             "PostCompact" => match current {
                 Some(SessionState::Waiting) => None,
                 _ if beside_a_request => None,
-                _ if self
-                    .sessions
-                    .get(&e.session_id)
-                    .is_some_and(|s| s.idle_before_compact) =>
-                {
-                    Some(SessionState::Idle)
-                }
+                _ if known.is_some_and(|s| s.idle_before_compact) => Some(SessionState::Idle),
                 _ => Some(SessionState::Working),
             },
             "PermissionRequest" => Some(SessionState::Attention),
@@ -591,6 +616,7 @@ impl Store {
                 tool_running: false,
                 asked_by: None,
                 asked_tool: None,
+                asked_at: 0,
                 asked_in_background: false,
                 waits_since: None,
                 flight: Vec::new(),
@@ -600,6 +626,18 @@ impl Store {
             return None; // hooks run asynchronously: ignore a late, older event
         }
         s.last_ts = e.ts;
+        if s.state == SessionState::Attention
+            && !beside_a_request
+            && matches!(
+                e.event.as_str(),
+                "PreToolUse" | "PostToolUse" | "PostToolUseFailure"
+            )
+            && let Some(asked) = s.asked_tool.take()
+        {
+            // the request is answered: its call ran (under another `tool` when the answer
+            // changed its input) or was refused, which no event says
+            s.ended(&e.agent, &asked);
+        }
         s.note(e);
         s.tool_running = e.event == "PreToolUse";
         if e.cwd.is_some() {
@@ -654,6 +692,7 @@ impl Store {
                     && (e.event == "PermissionRequest" || s.state != SessionState::Attention)
                 {
                     s.asked_by.clone_from(&e.agent);
+                    s.asked_at = e.ts;
                     s.asked_tool = e.tool.clone().filter(|_| e.event == "PermissionRequest");
                     // told apart only with a helper that names tool calls (`flight`)
                     s.asked_in_background =
@@ -1528,5 +1567,82 @@ mod tests {
         s.apply(&sub("PermissionRequest", "a", 3_000, "x"));
         s.apply(&ev("Stop", "a", 4_000));
         assert!(!asks(&s) && s.wait().is_some());
+    }
+
+    #[test]
+    fn a_tool_started_beside_a_request_does_not_answer_it() {
+        let asks = |s: &Store| s.wait().is_some_and(|w| w.attention);
+        // three Read calls in one message, as Claude Code 2.1.355 sent them: the first two ask,
+        // and each next `PreToolUse` comes after the request before it (times as measured)
+        let mut s = Store::default();
+        s.apply(&ev("UserPromptSubmit", "a", 183_499));
+        s.apply(&call(ev("PreToolUse", "a", 185_052), "win"));
+        s.apply(&call(ev("PermissionRequest", "a", 185_065), "win"));
+        s.apply(&call(ev("PreToolUse", "a", 185_174), "system"));
+        assert!(asks(&s), "the next call of the same message took it away");
+        s.apply(&call(ev("PermissionRequest", "a", 185_184), "system"));
+        s.apply(&call(ev("PreToolUse", "a", 185_392), "a.txt"));
+        // its notification comes some 6 s after a request and names no tool
+        let mut note = ev("Notification", "a", 186_000);
+        note.notification_type = Some("permission_prompt".into());
+        s.apply(&note);
+        s.apply(&call(ev("PostToolUse", "a", 186_100), "a.txt"));
+        assert!(asks(&s));
+        // the first is allowed, the second still asks; then it is allowed too
+        s.apply(&call(ev("PostToolUse", "a", 189_092), "win"));
+        assert!(asks(&s));
+        s.apply(&call(ev("PostToolUse", "a", 194_243), "system"));
+        assert_eq!((asks(&s), s.working_count(194_243)), (false, 1));
+
+        // a background subagent's pair, after the main agent's turn is over
+        let mut s = Store::default();
+        s.apply(&ev("UserPromptSubmit", "a", 184_237));
+        s.apply(&sub("SubagentStart", "a", 186_582, "x"));
+        s.apply(&ev("Stop", "a", 187_398));
+        s.apply(&call(sub("PreToolUse", "a", 187_454, "x"), "win"));
+        s.apply(&call(sub("PermissionRequest", "a", 187_470, "x"), "win"));
+        s.apply(&call(sub("PreToolUse", "a", 187_668, "x"), "a.txt"));
+        s.apply(&call(sub("PostToolUse", "a", 187_690, "x"), "a.txt"));
+        assert!(asks(&s));
+        s.apply(&call(sub("PostToolUse", "a", 196_510, "x"), "win"));
+        assert_eq!(
+            s.wait().map(|w| (w.attention, w.newest)),
+            Some((false, 187_398))
+        );
+    }
+
+    #[test]
+    fn an_answer_that_changes_the_input_ends_the_request() {
+        let asks = |s: &Store| s.wait().is_some_and(|w| w.attention);
+        // AskUserQuestion: its `PostToolUse` has the answers in `tool_input`, so another `tool`
+        // than its request (seen with Claude Code 2.1.355)
+        let mut s = Store::default();
+        s.apply(&ev("UserPromptSubmit", "a", 1_000));
+        s.apply(&call(ev("PreToolUse", "a", 2_000), "question"));
+        s.apply(&call(ev("PermissionRequest", "a", 2_006), "question"));
+        s.apply(&call(ev("PostToolUse", "a", 5_000), "question+answers"));
+        assert_eq!((asks(&s), s.working_count(5_000)), (false, 1));
+        // and that call is over: nothing of the main agent's runs any more
+        assert!(s.sessions["a"].flight.is_empty());
+
+        // the end of a quick call beside a request, come before its own start (seen, 16 ms)
+        let mut q = Store::default();
+        q.apply(&call(ev("PreToolUse", "a", 2_000), "win"));
+        q.apply(&call(ev("PermissionRequest", "a", 2_010), "win"));
+        q.apply(&call(ev("PostToolUse", "a", 2_216), "a.txt"));
+        q.apply(&call(ev("PreToolUse", "a", 2_200), "a.txt"));
+        assert!(asks(&q));
+    }
+
+    #[test]
+    fn a_long_tool_keeps_the_session_working_when_another_ends() {
+        // two at once: the short one ends, the long one runs for 15 minutes
+        let mut s = Store::default();
+        s.apply(&call(ev("PreToolUse", "a", 1_000), "build"));
+        s.apply(&call(ev("PreToolUse", "a", 1_100), "read"));
+        s.apply(&call(ev("PostToolUse", "a", 1_200), "read"));
+        assert_eq!(s.working_count(15 * MIN), 1);
+        s.apply(&call(ev("PostToolUse", "a", 15 * MIN), "build"));
+        assert_eq!(s.working_count(26 * MIN), 0);
     }
 }

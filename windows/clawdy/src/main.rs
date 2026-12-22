@@ -9,7 +9,7 @@
 
 // Platform-free logic shared with the macOS app (../core).
 use clawdy_core::fit::{knock_dir, pet_size, pet_top, takes_other_side, widest_scene};
-use clawdy_core::{anim, behavior, hooks_install, i18n, scenes, sessions};
+use clawdy_core::{anim, behavior, hooks_install, i18n, scenes, sessions, unix_ms as now_ms};
 
 mod bubble;
 mod desktop_toasts;
@@ -28,7 +28,7 @@ use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use anim::{Atlas, Bounds, Player, Shot};
 use behavior::{Base, Brain, Reminder, World};
@@ -359,7 +359,7 @@ fn main() {
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
         );
     }
-    eprintln!("listening on {}", ipc::pipe_name());
+    eprintln!("listening on {}", clawdy_core::pipe::pipe_name());
 
     let mut msg: MSG = unsafe { std::mem::zeroed() };
     while unsafe { GetMessageW(&mut msg, null_mut(), 0, 0) } > 0 {
@@ -527,7 +527,8 @@ const LAYOUT_SLOW_MS: u64 = 10_000;
 /// the app asks (`LAYOUT_WANTED`); the taskbar moved, was resized or rescaled, or its icons
 /// were aligned another way (looked at every 1.5 s, which costs nothing); a window came to the
 /// front in the last 3 s (apps opening and closing change the buttons), or the last read gave
-/// another layout than the one before (it is still changing); and every 10 s anyway, for what none of these shows (a new tray icon, a button switched on in Settings).
+/// another layout than the one before (it is still changing); and every 10 s anyway, for what
+/// none of these shows (a new tray icon, a button switched on in Settings).
 fn layout_read_due(
     asked: bool,
     moved: bool,
@@ -668,12 +669,6 @@ fn post_boxed<T>(target: usize, msg: u32, value: T) -> bool {
         return false;
     }
     true
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
 }
 
 /// Something set for `at` (Unix ms) is due at `now`. Also when the clock went back (Windows

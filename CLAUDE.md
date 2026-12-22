@@ -64,7 +64,7 @@ site/                 the website (GitHub Pages, .github/workflows/pages.yml; GI
 tools/                small dev scripts; tools/mac/: measuring the macOS app (docs/macos.md §2)
 .github/workflows/    CI: tests, release build, installer, GitHub Release on v* tags
 core/                 clawdy-core crate: platform-free logic shared by both apps (anim, scenes, behavior,
-                      sessions, fit, hooks_install, i18n, procs, release); test with `cargo test` in core/
+                      sessions, fit, hooks_install, i18n, pipe, procs, release); test with `cargo test` in core/
 macos/                Cargo workspace for the macOS app: clawdy (app), clawdy-hook; bundle.sh → Clawdy.app
                       (in progress: docs/macos.md §10)
 ```

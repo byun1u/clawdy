@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 
 use clawdy_core::procs::{is_claude_code, is_claude_code_node};
+use clawdy_core::unix_ms;
 use std::time::Duration;
 
 /// As on Windows (PROTOCOL §4).
@@ -21,12 +22,6 @@ pub struct Snapshot {
     pub pids: HashSet<u32>,
     /// When it was taken (Unix ms): a session heard from after that is not judged by it.
     pub taken: u64,
-}
-
-fn unix_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
 }
 
 pub fn snapshot() -> Snapshot {

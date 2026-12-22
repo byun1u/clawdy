@@ -19,6 +19,7 @@ use objc2_quartz_core::{
 };
 
 use clawdy_core::i18n::I18n;
+use clawdy_core::unix_ms;
 
 use crate::bubble::Toward;
 use crate::focus::Target;
@@ -362,12 +363,6 @@ impl List {
 
 /// The durations in the open list are counted again this often (ms).
 const CLOCK_MS: u64 = 30_000;
-
-fn unix_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
-}
 
 /// "waiting 5 min", "needs approval 2 min", "just now", "error" (the Windows rules).
 fn waited(r: &Row, now: u64, t: &I18n) -> String {

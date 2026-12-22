@@ -501,7 +501,7 @@ The macOS work moved shared code into `core/` and changed it. These were checked
         `Stop` ended "needs permission" while a background subagent's dialog was still open.
         Decided and changed the next day (the item below).
 
-- [ ] **The owner's four decisions of 2026-12-22** (built on the Mac, PROTOCOL §2, §4, §5.3,
+- [x] **The owner's four decisions of 2026-12-22** (run on the PC the same day, results below; built on the Mac, PROTOCOL §2, §4, §5.3,
       §5.4; the logic is in `core` with tests, the Windows side only type-checked and linted
       from the Mac: none of this has run on Windows):
       - *Side*: at 200 % with many icons (the right zone under 224 px, the left one wider),
@@ -523,6 +523,32 @@ The macOS work moved shared code into `core/` and changed it. These were checked
         background subagent that runs a command needing a permission, and let the main agent
         stop: the scene and the guard stay while the dialog is open; after the answer the
         session waits (docs/macos.md §10.2 has what was seen on the Mac).
+
+      **Run on the PC on 2026-12-22** (100 %, Claude Code 2.1.355, the release build on a pipe of
+      its own; real interactive sessions whose hooks went through the real helper):
+      - *Side*: the taskbar filled with 21 buttons: the right zone fell to 51 px, the pet went
+        to the left one (278 px), and back to the right when the buttons were gone. Not run:
+        200 %, both zones too narrow (unit tests only).
+      - *Lock* (the session-change message, not a real Win+L): with a session waiting 3 min the
+        unlock gives the return greeting, each time; with nothing waiting nothing. It needs
+        input after the unlock (a real one has it): with none for 5 min the user is still away.
+      - *Helper*: 7.9 ms median, 8.0 ms with a 210 KB tool input; 0.1.6 beside it 7.8 and 8.0.
+      - *A background subagent*: guarding through the main agent's `Stop`, waiting after the
+        answer.
+      - *Two tools at once* failed in a real session, and so did a question; both fixed in
+        `core::sessions` (PROTOCOL §4), with tests made of the recorded events:
+        - Claude Code starts the calls of one message one after another, so the next call's
+          `PreToolUse` came 0.1-0.25 s **after** the `PermissionRequest` and was taken for
+          "refused, it went on". Within 2 s of the request it is not taken so now.
+        - `AskUserQuestion`: the `tool_input` of its `PostToolUse` also has `answers` and
+          `annotations`, so its `tool` is another one than the request's, and the pet went on
+          guarding after the answer. An end of a call nobody started ends the request now.
+        - A long tool of the main agent beside a short one that ended counted as "nothing
+          runs" after 10 min; the calls still running count now.
+      - A refusal with a word to Claude sends no event of its own: only the next `PreToolUse`.
+      - Two copies of the pipe's name (app and helper) are one now, `core::pipe`, and the time
+        in Unix ms is `core::unix_ms`. The macOS side of this is only linted from the PC: run
+        its tests on the Mac.
 
 Answered from the Mac on 2026-12-19, no PC needed: the Windows CI run on `d20ad21` is green (fmt,
 clippy, tests, release build, installer); the release binaries carry the same icons, version info

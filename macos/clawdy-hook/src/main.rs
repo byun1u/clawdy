@@ -9,10 +9,11 @@ use std::ffi::{CStr, c_char, c_int};
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use clawdy_core::procs::{is_claude_code, is_claude_code_node};
 use clawdy_core::sessions::tool_key;
+use clawdy_core::unix_ms;
 use serde_json::{Value, json};
 
 const MAX_STDIN: u64 = 1 << 20;
@@ -27,9 +28,7 @@ const DEADLINE: Duration = Duration::from_millis(500);
 fn main() {
     // When the hook ran: read first, before the steps that take a varying time (the process
     // table). Two hooks of one session started a few ms apart keep their order in the app.
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64);
+    let ts = unix_ms();
     // Any failure, even a panic: exit silently with 0 (the hook runs before `panic = "abort"`).
     std::panic::set_hook(Box::new(|_| std::process::exit(0)));
     std::thread::spawn(|| {
