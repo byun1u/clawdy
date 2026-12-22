@@ -330,8 +330,10 @@ Bubbles and reminders while the pet is hidden (`app.rs`: `say`, `show_bubble`, `
 ### 1.2 Accessibility permission
 
 **macOS 27.3 and newer** (`ax::by_hand`: the system has `kAXTrustedCheckTargetAllApplications`, looked
-up at run time): an app that asks gets no window and is not listed, and Apple names no way around it
-for a new app (§10.3). So Clawdy does not ask by itself. "Allow Accessibility…" opens our own window
+up at run time): an app that asks gets no window and is not in the list, only under "Recently
+Requested" in the menu of the list's "+" (seen 2026-12-22), and Apple names no way around it for a new
+app (§10.3). Then "Override System Protections", OK on every warning, "Allow System & App Protection
+Override" and the password; "Choose Apps" gives access to single apps and, left empty, adds nothing. So Clawdy does not ask by itself. "Allow Accessibility…" opens our own window
 (`guide.rs`) with the steps, a button to the settings page ("System & App Protection Override") and
 the app's icon to drag into the file window that "+" opens; it closes by itself once the permission is
 there. Access to a few chosen apps only does not count (`ax::trusted`). Before 27.3:

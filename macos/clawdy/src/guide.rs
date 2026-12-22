@@ -1,6 +1,6 @@
 //! How to allow Accessibility on macOS 27.3 and newer (docs/macos.md §1.2). There an app that asks
-//! gets no window from the system and is not listed: the user adds it by hand in "System & App
-//! Protection Override". This window, opened from the menu only, shows the steps and the app's
+//! gets no window from the system, only a line under "Recently Requested" in the menu of the "+" in
+//! "System & App Protection Override" ("Open Settings" asks first for that): the user adds it. This window, opened from the menu only, shows the steps and the app's
 //! icon, which can be dragged into the file window that "+" opens (the list itself takes no
 //! drops). It stays above System Settings and closes by itself once the permission is there.
 
@@ -166,7 +166,12 @@ fn build(mtm: MainThreadMarker, t: &I18n) -> Retained<NSPanel> {
     icon.setFrameOrigin(NSPoint::new((WIDTH - ICON) / 2.0, y));
     view.addSubview(&icon);
     y += ICON + 12.0;
-    for (n, key) in [(3, "guide.step3"), (2, "guide.step2"), (1, "guide.step1")] {
+    for (n, key) in [
+        (4, "guide.step4"),
+        (3, "guide.step3"),
+        (2, "guide.step2"),
+        (1, "guide.step1"),
+    ] {
         let number = NSTextField::labelWithString(&NSString::from_str(&format!("{n}.")), mtm);
         number.setFont(Some(&NSFont::systemFontOfSize(13.0)));
         let step = label(key, 13.0, false, STEP_X);
