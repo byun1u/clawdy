@@ -637,12 +637,17 @@ fn effective(mut c: Choice, over: &Overrides) -> Choice {
 }
 
 /// The place to use now for the user's choice (`placement::layout` decides the fallbacks).
-/// `host`: where the pet is now; the Dock place and this must go by the same readings, or the pet
-/// is moved back and forth.
+/// `host`: where the pet stays unless this says otherwise (None: it starts there anew, so what the
+/// place read before does not count). The Dock place and this must go by the same readings, or
+/// the pet is moved back and forth.
 fn want(mtm: MainThreadMarker, choice: Choice, host: Option<&Host>) -> Want {
     let r = match host {
         Some(Host::Dock(d)) => d.readings(mtm),
-        _ if choice.place == PlaceKind::Dock => dock::readings_now(mtm),
+        _ if choice.place == PlaceKind::Dock => match (dock::readings_now(mtm), host) {
+            (Some(r), _) => r,
+            (None, Some(h)) => return h.want(),
+            (None, None) => screens::dock_readings(mtm),
+        },
         _ => screens::dock_readings(mtm),
     };
     let l = placement::layout(&r, choice);
@@ -1763,8 +1768,7 @@ impl App {
 
     /// Decides the place again; moves the pet when it changed (or must restart).
     fn check(&mut self, mtm: MainThreadMarker, restart: bool) {
-        self.trusted = ax::trusted();
-        let w = want(mtm, self.choice, Some(&self.host));
+        let w = want(mtm, self.choice, (!restart).then_some(&self.host));
         if w == self.host.want() && !restart {
             return;
         }
@@ -1783,6 +1787,7 @@ impl App {
                 d.take_player()
             }
         };
+        self.trusted = ax::trusted();
         self.host = start_host(mtm, w, self.new_year);
         // the new place's windows start shown: look at a full-screen app again (what was
         // known of the menu bar over one went with the old place and its copy)

@@ -234,6 +234,10 @@ fn dock_list(pid: i32) -> Option<CFRetained<AXUIElement>> {
     let kids = kids.downcast_ref::<CFArray>()?;
     (0..kids.len())
         .filter_map(|i| element(kids, i))
+        // the timeout is each element's own; the default is seconds
+        .inspect(|e| unsafe {
+            e.set_messaging_timeout(TIMEOUT_S);
+        })
         .find(|e| text(e, "AXRole").as_deref() == Some("AXList"))
 }
 
@@ -266,6 +270,7 @@ pub fn dock_rest(pid: i32) -> Option<((f64, f64, f64, f64), (f64, f64))> {
     let items = attr(&list, "AXChildren")?;
     let items = items.downcast_ref::<CFArray>()?;
     let first = element(items, 0)?;
+    unsafe { first.set_messaging_timeout(TIMEOUT_S) };
     let tile = frame(&first)?;
     Some((frame(&list)?, (tile.2, tile.3)))
 }

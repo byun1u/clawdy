@@ -1434,6 +1434,15 @@ Before starting: quit the Clawdy that runs, and move an installed `/Applications
 - [ ] §11's notch item: the pet never under the camera, at each "Looks like" size.
 - [ ] A macOS 15 virtual machine (§0.1): starts, menu bar, hooks, "Open Anyway" wording.
 
+**Review before the release (2026-12-22, on the M1).** Independent agents ran every check, reviewed the
+code, the workflows and the texts, and looked at the fixes again. Fixed: the Dock place and the
+controller read the room differently (the pet moved back and forth beside a full Dock); a failed update
+download waited a day; Accessibility allowed or taken away later was not followed; hook events over
+1 MiB were lost (16 MiB now; the helper takes 3.5 ms for a normal event, 10.5 ms for 5 MB); the order of
+the keys in `settings.json`; Claude Code from npm on Windows. Three copies ran for a minute (right and
+left of the Dock, top bar): no needless move. Not run live: a Dock full of minimized windows, and a Dock moved
+to another edge. Left for the PC: docs/windows.md, "Task for the Windows PC".
+
 **After the owner's yes (one machine does it, once)**
 1. CI green on the branch, then the tag on its last commit: `git tag v0.2.0 && git push origin v0.2.0`.
 2. The release must have three files: `Clawdy-Setup-0.2.0.exe`, `Clawdy-0.2.0-macOS.zip`,

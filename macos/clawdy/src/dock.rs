@@ -471,15 +471,17 @@ fn readings(mtm: MainThreadMarker, bar: Option<&Bar>, hover: &Hover) -> Readings
 
 /// The readings for the controller while the pet is not beside the Dock: what `start` would
 /// decide by, so that the two agree whether there is room (minimized windows are in the Dock but
-/// not in its preferences).
-pub fn readings_now(mtm: MainThreadMarker) -> Readings {
+/// not in its preferences). None: the Dock did not answer (it is busy when an app starts), so
+/// nothing new is known.
+pub fn readings_now(mtm: MainThreadMarker) -> Option<Readings> {
     let mut r = screens::dock_readings(mtm);
-    if ax::trusted()
-        && let Some(rest) = menubar::dock_pid().and_then(ax::dock_rest)
-    {
-        set_rest(&mut r, rest);
+    if ax::trusted() {
+        if menubar::dock_pid().is_none() {
+            menubar::refresh_apps();
+        }
+        set_rest(&mut r, menubar::dock_pid().and_then(ax::dock_rest)?);
     }
-    r
+    Some(r)
 }
 
 /// The Dock at rest as read with AX (`ax::dock_rest`).
@@ -847,12 +849,12 @@ impl DockPet {
         self.pet.drawn_at(&self.atlas, p.x - o.x, p.y - o.y)
     }
 
-    /// The side of the icons the pet is on now.
     /// What this place itself goes by, for the controller (see `readings_now`).
     pub fn readings(&self, mtm: MainThreadMarker) -> Readings {
         readings(mtm, self.bar.as_ref(), &self.hover)
     }
 
+    /// The side of the icons the pet is on now.
     pub fn side(&self) -> Side {
         match self.layout.place {
             Placed::Dock { side, .. } => side,
