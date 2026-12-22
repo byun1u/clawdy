@@ -1396,8 +1396,8 @@ Before starting: quit the Clawdy that runs, and move an installed `/Applications
       and `Read` asked for in one message. `touch` asked: guarding for the 12 s until the answer, then
       typing; the second `Read` began only after it. The question: guarding, typing at once after
       the answer, waiting at `Stop`.
-- [ ] A real lock (the owner): a chat waits for a few minutes, lock, unlock → a wave with "Waiting for
-      you N min"; nothing when no chat waits.
+- [x] A real lock (the owner): a chat waits for a few minutes, lock, unlock → a wave with "Waiting for
+      you N min"; nothing when no chat waits. The owner checked it on CI's build of `9d33d1a`, 2026-12-22.
 - [ ] Uninstall by the README: only our hooks go, the login item goes, nothing of ours is left running.
 
 **Media** (demo sessions only, nothing private on the screen; new animations need the owner's yes first)
@@ -1440,8 +1440,9 @@ controller read the room differently (the pet moved back and forth beside a full
 download waited a day; Accessibility allowed or taken away later was not followed; hook events over
 1 MiB were lost (16 MiB now; the helper takes 3.5 ms for a normal event, 10.5 ms for 5 MB); the order of
 the keys in `settings.json`; Claude Code from npm on Windows. Three copies ran for a minute (right and
-left of the Dock, top bar): no needless move. Not run live: a Dock full of minimized windows, and a Dock moved
-to another edge. Left for the PC: docs/windows.md, "Task for the Windows PC".
+left of the Dock, top bar): no needless move. The owner then went through CI's build of `9d33d1a` on the M1
+and reported that all of it works: the states, the list, the menu, a Dock full of minimized windows, a Dock
+moved to another edge, a lock, Accessibility off and on. Left for the PC: docs/windows.md, "Task for the Windows PC".
 
 **After the owner's yes (one machine does it, once)**
 1. CI green on the branch, then the tag on its last commit: `git tag v0.2.0 && git push origin v0.2.0`.
