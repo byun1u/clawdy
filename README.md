@@ -106,6 +106,22 @@ On a side taskbar, when Claude needs your approval, the second Clawdy comes out 
 | **Menu bar** (the default) | Clawdy stands left of the status icons. With the Accessibility permission it walks across all the free space of the bar and new icons knock it away; without it, it stays by the status icons. It never goes under the camera of a Mac with a notch. |
 | **Next to the Dock** | Left or right of the Dock's icons (above or below them on a side Dock), like on a taskbar. |
 
+<p align="center">
+<img src="docs/media/place-mac-bar.png" width="510" alt="Clawdy walks in the menu bar, right after Finder's menus"><br>
+<em>The menu bar</em>
+</p>
+
+<p align="center">
+<img src="docs/media/place-mac-dock.png" width="225" alt="Clawdy types on its laptop to the right of the Dock"><br>
+<em>Next to the Dock</em>
+</p>
+
+<p align="center">
+<img src="docs/media/list-mac-en.png" width="308" alt="The list on a Mac: my-api waiting 15 min, landing-page waiting 6 min, mobile-app needs approval 2 min">
+<img src="docs/media/menu-mac-en.png" width="333" alt="The menu on a Mac: Where Clawdy lives, Pet theme, Language, Start with the system, Check for updates, Quit"><br>
+<em>The list and the menu</em>
+</p>
+
 When the place you picked has no room or is not there, Clawdy waits in the menu bar and goes back later. It hides together with an auto-hidden menu bar or Dock.
 
 **Languages:** English and Ukrainian, picked from your system language (anything else: English).

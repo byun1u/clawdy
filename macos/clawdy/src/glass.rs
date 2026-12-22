@@ -17,6 +17,13 @@ pub fn install(mtm: MainThreadMarker, panel: &NSPanel, radius: f64) -> Retained<
     let fill =
         NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable;
     let container = NSView::initWithFrame(mtm.alloc(), frame);
+    // the window's shadow follows what is drawn: without this clip the glass leaves a trace in the
+    // square corners, and the shadow outlines them instead of the round ones
+    container.setWantsLayer(true);
+    if let Some(l) = container.layer() {
+        l.setCornerRadius(radius);
+        l.setMasksToBounds(true);
+    }
     let backdrop: Retained<NSView> = if available!(macos = 26.0) {
         let glass = NSGlassEffectView::initWithFrame(mtm.alloc(), frame);
         glass.setCornerRadius(radius);

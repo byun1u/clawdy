@@ -93,6 +93,13 @@
 .row:last-child { border-bottom: var(--rule-hair) solid var(--color-rule); }
 .row dt { font-family: var(--font-display); font-weight: var(--display-weight); font-size: var(--text-title); line-height: 1.2; letter-spacing: var(--tracking-display); }
 .row dd { margin: 0; font-size: var(--text-lg, 18px); color: var(--color-ink); }
+
+/* the Mac: screenshots at twice the size (Retina), so they are scaled smoothly */
+.mac { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-lg); }
+.mac .screen { display: grid; place-items: center; background: rgb(33 33 35); } /* the screenshots' own ground */
+.mac .screen img { width: auto; max-width: 100%; height: auto; max-height: 204px; image-rendering: auto; }
+.mac .mac__bar { grid-column: 1 / -1; border-radius: var(--space-xs); }
+.mac .mac__bar img { width: 100%; max-height: none; }
 code { font-family: var(--font-outlier); font-size: 0.9em; padding: 0.1em 0.35em; border-radius: 6px; background: var(--color-paper-2); }
 
 /* table: where it works */
@@ -118,6 +125,7 @@ code { font-family: var(--font-outlier); font-size: 0.9em; padding: 0.1em 0.35em
   .footer__links { justify-content: start; }
   .panel__text p { max-width: none; }
   .row { row-gap: var(--space-xs); }
+  .mac { grid-template-columns: minmax(0, 1fr); }
   .screen--side img { max-height: 420px; }
 }
 @media (max-width: 26rem) {

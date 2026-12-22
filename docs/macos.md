@@ -1354,9 +1354,13 @@ Before starting: quit the Clawdy that runs, and move an installed `/Applications
 (do not delete it). The owner has to be there for the password and for the Accessibility switch.
 
 **Must pass (the release waits for them)**
-- [ ] `cargo test` in `core/` and `macos/`, with the ignored `swap` test after `bundle.sh`; fmt, clippy.
+- [x] `cargo test` in `core/` and `macos/`, with the ignored `swap` test after `bundle.sh`; fmt, clippy.
+      2026-12-22, MacBook Air M1, macOS 27.3.1: `core` 102, `macos/` 23 and the helper's 1, all passed; the
+      ignored `swap`, update check and download tests too; fmt and clippy clean.
 - [ ] The signature: `codesign --verify --deep --strict`, and `codesign -d -r-` names
       `FBF4D9BA…5F81` for the app **and** for `clawdy-hook`.
+      Checked on CI's files of `c303b1a`: valid, the requirement names it for the app, the helper and the
+      DMG. To repeat on the files of the last commit.
 - [ ] **The install as a user does it**, by the README's steps to the letter. `gh` does not mark
       files as downloaded: get the DMG with a browser (the run's page, Artifacts), or add the mark:
       `xattr -w com.apple.quarantine "0083;$(printf %x $(date +%s));Safari;$(uuidgen)" <dmg>`. Does the DMG
@@ -1372,16 +1376,30 @@ Before starting: quit the Clawdy that runs, and move an installed `/Applications
       before there is one. After the restart: Accessibility still allowed **and working** (the pet walks
       the bar, not only a tick in Settings), no Gatekeeper window, login item, hooks and settings kept,
       no old copy left. If the permission is lost, say so in the READMEs and in §8.
-- [ ] What `f41ebaa` changed in `core` (PROTOCOL §4, §5.1), with a real session: three tools in one
+- [x] What `f41ebaa` changed in `core` (PROTOCOL §4, §5.1), with a real session: three tools in one
       message where one asks → guards until the answer; a question (AskUserQuestion) answered → types.
+      A real session (Claude Code 2.1.355, Sonnet, CI's app and helper of `c303b1a`): `Read`, `touch`
+      and `Read` asked for in one message. `touch` asked: guarding for the 12 s until the answer, then
+      typing; the second `Read` began only after it. The question: guarding, typing at once after
+      the answer, waiting at `Stop`.
 - [ ] A real lock (the owner): a chat waits for a few minutes, lock, unlock → a wave with "Waiting for
       you N min"; nothing when no chat waits.
 - [ ] Uninstall by the README: only our hooks go, the login item goes, nothing of ours is left running.
 
 **Media** (demo sessions only, nothing private on the screen; new animations need the owner's yes first)
-- [ ] `docs/media/list-mac-en.png`, `list-mac-uk.png`, `menu-mac-en.png`, `menu-mac-uk.png` from the
-      running app, and one picture of the pet in the menu bar and one next to the Dock.
-- [ ] Put them into both READMEs ("On a Mac") and the site's two pages (`site/index.html`, `site/uk/index.html`, `#mac`); alt texts in the page's language.
+- [x] `docs/media/list-mac-en.png`, `list-mac-uk.png`, `menu-mac-en.png`, `menu-mac-uk.png` from the
+      running app, and one picture of the pet in the menu bar and one next to the Dock
+      (`place-mac-bar.png`, `place-mac-dock.png`; Default theme). Taken at 2 px per point with demo
+      sessions on the socket, over a plain window; the language from the argument `-language uk`,
+      which changes no saved setting.
+- [x] Put them into both READMEs ("On a Mac") and the site's two pages (`site/index.html`, `site/uk/index.html`, `#mac`); alt texts in the page's language.
+
+**Found on the way, fixed**
+- Started from a DMG without the quarantine mark (`curl`, `gh`), the app is not translocated: it wrote
+  hooks with a path on the image, dead once ejected. A copy on a read-only volume counts as not
+  installed now (`hooks::not_installed`, a test).
+- The shadow of the list and the menu outlined square corners around the round glass: the panel's
+  content is clipped to the radius now (`glass.rs`).
 
 **If the M4 is at hand (else the release notes say it was not checked there)**
 - [ ] §11's notch item: the pet never under the camera, at each "Looks like" size.
