@@ -118,7 +118,7 @@ On a side taskbar, when Claude needs your approval, the second Clawdy comes out 
 
 <p align="center">
 <img src="docs/media/list-mac-en.png" width="308" alt="The list on a Mac: my-api waiting 15 min, landing-page waiting 6 min, mobile-app needs approval 2 min">
-<img src="docs/media/menu-mac-en.png" width="333" alt="The menu on a Mac: Position, Pet theme, Language, Start with the system, Check for updates, Quit"><br>
+<img src="docs/media/menu-mac-en.png" width="263" alt="The menu on a Mac: Position, Pet theme, Language, Start with the system, Check for updates, Quit"><br>
 <em>The list and the menu</em>
 </p>
 

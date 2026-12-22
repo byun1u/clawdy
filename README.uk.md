@@ -118,7 +118,7 @@ Clawdy живе у вільному місці панелі задач, ліво
 
 <p align="center">
 <img src="docs/media/list-mac-uk.png" width="308" alt="Список на Mac: my-api чекає 15 хв, landing-page чекає 6 хв, mobile-app потрібен дозвіл 2 хв">
-<img src="docs/media/menu-mac-uk.png" width="285" alt="Меню на Mac: Розташування, Тема маскота, Мова, Запускати разом із системою, Перевірити оновлення, Вийти"><br>
+<img src="docs/media/menu-mac-uk.png" width="284" alt="Меню на Mac: Розташування, Тема маскота, Мова, Запускати разом із системою, Перевірити оновлення, Вийти"><br>
 <em>Список і меню</em>
 </p>
 

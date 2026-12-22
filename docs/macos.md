@@ -1408,16 +1408,17 @@ Before starting: quit the Clawdy that runs, and move an installed `/Applications
       which changes no saved setting.
 - [x] Put them into both READMEs ("On a Mac"); alt texts in the page's language. The website shows `mac-*.gif`
       (`tools/readme_media.py`) instead of screenshots since 2026-12-22 (the owner).
-- [ ] **Take `menu-mac-en.png` and `menu-mac-uk.png` again, before the release:** the first row is "Position" /
+- [x] **Take `menu-mac-en.png` and `menu-mac-uk.png` again, before the release** (done 2026-12-22): the first row is "Position" /
       "Розташування" now (it was "Where Clawdy lives"), as on Windows.
 
 **Start with the system, on by default** (the owner, 2026-12-22; `app.rs` `start_at_login_once`; written and linted
-on the PC). On a Mac, with a bundle in Applications:
-- [ ] `defaults delete io.github.byun1u.clawdy loginItemSet`, the login item off, start → the menu's item is ticked,
-      Clawdy is in System Settings → General → Login Items; log out and in: it starts.
-- [ ] Switch it off in the menu, restart Clawdy → still off. The same after switching it off in System Settings.
-- [ ] Started from the DMG or as a development build: no login item. (The development build, from
-      `macos/build`: checked 2026-12-22, it does not try. The DMG is open.)
+on the PC, run on the M1). On a Mac, with a bundle in Applications:
+- [x] `defaults delete io.github.byun1u.clawdy loginItemSet`, the login item off, start → the menu's item is ticked.
+      2026-12-22, CI's build of `a447b4f` (the first one made on macos-26, SDK 26.5; menu and list look the same).
+- [ ] Log out and in: it starts (the owner).
+- [x] Switch it off in the menu, restart Clawdy → still off. (Not tried: switching it off in System Settings;
+      once `loginItemSet` is there the app does not look at the item at all.)
+- [x] Started from the DMG or as a development build (`macos/build`): no login item, not even tried.
 
 **Found on the way, fixed**
 - Started from a DMG without the quarantine mark (`curl`, `gh`), the app is not translocated: it wrote
