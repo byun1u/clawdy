@@ -770,6 +770,8 @@ impl Store {
         {
             s.state = SessionState::Idle;
             s.working_since = None;
+            // `/compact` came before the interruption was seen: no turn goes on after it
+            s.idle_before_compact = s.compacting;
             s.compacting = false;
             s.waits_since = None;
         }
@@ -837,6 +839,19 @@ mod tests {
     use super::*;
 
     const MIN: u64 = 60_000;
+
+    #[test]
+    fn a_compact_typed_before_the_interruption_is_seen_ends_idle() {
+        let mut s = Store::default();
+        s.apply(&ev("UserPromptSubmit", "a", 0));
+        s.apply(&ev("PermissionRequest", "a", 1_000));
+        // Esc on the request, and `/compact` before the transcript is looked at
+        s.apply(&ev("PreCompact", "a", 2_000));
+        s.interrupt("a");
+        s.apply(&ev("PostCompact", "a", 9_000));
+        assert_eq!(s.working_count(10_000), 0);
+        assert!(s.wait().is_none());
+    }
 
     fn ev(event: &str, sid: &str, ts: u64) -> Event {
         Event {

@@ -24,7 +24,8 @@
     if (!img.isConnected) { paint(false); return; } // the tab was changed meanwhile
     img.after(twin);
     try { await twin.animate({ opacity: [0, 1] }, { duration: 480, easing: 'ease-in-out' }).finished; } catch { /* taken away */ }
-    if (!twin.isConnected) return;
+    if (mine !== turn) return;
+    if (!twin.isConnected) { paint(false); return; } // its tab started again: the picture there is the old one
     twin.className = '';
     img.remove();
   };
@@ -35,7 +36,7 @@
     document.querySelectorAll('img.is-coming').forEach((img) => img.remove());
     pictures().forEach((img) => {
       const [src, alt] = wanted(img, os);
-      if (img.getAttribute('src').split('#')[0].endsWith(src.replace(/^(\.\.\/)+/, '/').replace(/^media/, '/media'))) return;
+      if (img.src.split('#')[0] === new URL(src, document.baseURI).href) return;
       if (soft && !still && onScreen(img)) fade(img, src, alt, mine);
       else { img.src = src; img.alt = alt; }
     });
