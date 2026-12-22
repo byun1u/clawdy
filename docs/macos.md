@@ -333,15 +333,18 @@ Bubbles and reminders while the pet is hidden (`app.rs`: `say`, `show_bubble`, `
 up at run time): an app that asks gets no window and is not in the list, only under "Recently
 Requested" in the menu of the list's "+" (seen 2026-12-22), and Apple names no way around it for a new
 app (§10.3). Then "Override System Protections", OK on every warning, "Allow System & App Protection
-Override" and the password; "Choose Apps" gives access to single apps and, left empty, adds nothing. So Clawdy does not ask by itself. "Allow Accessibility…" opens our own window
-(`guide.rs`) with the steps, a button to the settings page ("System & App Protection Override") and
-the app's icon to drag into the file window that "+" opens; it closes by itself once the permission is
-there. Access to a few chosen apps only does not count (`ax::trusted`). Before 27.3:
+Override" and the password; "Choose Apps" gives access to single apps and, left empty, adds nothing. Access to a
+few chosen apps only does not count (`ax::trusted`). Before 27.3 asking puts the app into the
+Accessibility list with a switch.
 
-Asked once: the top bar place shows our own alert with a short explanation a second after it
-first starts (`topbar::ask_once`; "Open Settings" opens Privacy & Security → Accessibility), and
-never again after an answer. The menu has "Allow Accessibility…" while it is not granted. The
-Dock place does not ask. Features that use it: the free space in the top bar (§2); exact Dock
+**Our own window** (`guide.rs`) says what the permission is for, gives the steps of the system it runs on
+and has a button to the settings page and the app's icon to drag there. It opens at every start until
+the permission is there (the owner, 2026-12-22), in either place, and from the menu's "Allow
+Accessibility…"; "Not now" closes it until the next start, and it closes by itself once the permission
+is there. Not from a download or the disk image (`hooks::not_installed`). To look at both on one Mac:
+`CLAWDY_NO_AX=1`, and `CLAWDY_OLD_AX=1` for the older steps.
+
+Features that use it: the free space in the top bar (§2); exact Dock
 icons, knocks by magnified icons and the auto-hidden Dock (§4); Claude Desktop chats (§6); raising
 an editor's or terminal's window by its title (§7). Without the permission the top bar pet is a
 status item, the Dock's icons are estimated and the rest of these is off.
@@ -401,7 +404,7 @@ switching Do Not Disturb on: no bubble; off again: the bubble.
 ## 2. Top bar (menu bar)
 
 **As built (step 4, 2026-12-17), two modes** (`macos/clawdy/src/topbar.rs`):
-- **With Accessibility** (asked once, §1.2): a click-through panel over the whole free space,
+- **With Accessibility** (§1.2): a click-through panel over the whole free space,
   from the frontmost app's menus to the status items. Both edges come from AX (`ax.rs`,
   `menubar.rs`): `AXMenuBar` of the frontmost app, `AXExtrasMenuBar` of every app (on macOS 27
   other apps' status items are not in the window list, step 0b rule 6). The pet walks the whole
@@ -746,7 +749,7 @@ Steps:
 Without Accessibility there is activity only: Claude Desktop running → `idle`; macOS has no public
 API to read other apps' notifications.
 
-The permission is the one the top bar asks for (§1.2, once); the menu offers it later.
+The permission is the one of §1.2.
 
 **Experiment results (step 12, 2026-12-18, M1, macOS 27.3, Claude Desktop 19.x):**
 - Setting `AXManualAccessibility` = true works (`AXEnhancedUserInterface` is refused, -25208).
@@ -1419,7 +1422,8 @@ Before starting: quit the Clawdy that runs, and move an installed `/Applications
   `universalAccessAuthWarn` logs `phase=notEntitled`. Apps granted before 27.3 stay listed; a new one is
   there only after the user adds it with "+". Apple says no more (developer.apple.com/news/?id=oqng0zjk;
   forum thread 860570 has no answer), other apps show the steps themselves (WorkspaceMenu, KiwiDesk).
-  So does Clawdy now (`guide.rs`, §1.2), and it does not ask by itself there. Not tried: an app with a
+  So does Clawdy now (`guide.rs`, §1.2), at every start until it is allowed; checked by the owner up to
+  the entry in the list, and the window closed by itself. Not tried: an app with a
   paid Developer ID (forum users with one report the same).
 - The pet between the icons: without Accessibility it is a status item, and macOS puts every item that
   comes later left of it. An empty item, made for 0.3 s every 10 s, shows whether that happened; only

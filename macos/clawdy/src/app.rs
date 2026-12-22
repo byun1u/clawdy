@@ -602,6 +602,10 @@ pub fn run(mtm: MainThreadMarker, over: Overrides) -> bool {
     if app.demo() {
         app.enter_state();
     }
+    // at every start until it is allowed (the owner, 2026-12-22)
+    if !ax::trusted() && !hooks::not_installed() {
+        app.show_guide(mtm);
+    }
     let app = Rc::new(RefCell::new(app));
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
     wake(app, mtm, false);
@@ -779,6 +783,17 @@ fn observe(
 }
 
 impl App {
+    /// What Accessibility is for and how to allow it (`guide.rs`).
+    fn show_guide(&self, mtm: MainThreadMarker) {
+        // the place reads with the permission from its start on
+        let (dirty, restart) = (self.dirty.clone(), self.restart.clone());
+        crate::guide::show(mtm, &self.i18n, move || {
+            restart.set(true);
+            dirty.set(true);
+            poke();
+        });
+    }
+
     fn now(&self) -> u64 {
         self.start.elapsed().as_millis() as u64
     }
@@ -1350,8 +1365,8 @@ impl App {
                 Action::MoveToApplications,
             ));
         }
-        // by hand, the app is dragged into the list: only from its lasting place
-        if !ax::trusted() && !(ax::by_hand() && hooks::not_installed()) {
+        // the permission is for the app in its lasting place
+        if !ax::trusted() && !hooks::not_installed() {
             items.push(Item::entry(
                 t.t("menu.accessibility"),
                 false,
@@ -1423,19 +1438,10 @@ impl App {
                 };
                 log(&format!("start at login {}: {r:?}", !on));
             }
-            Action::Accessibility if ax::by_hand() => {
-                if let Some(mtm) = MainThreadMarker::new() {
-                    // the place reads with the permission from its start on
-                    let (dirty, restart) = (self.dirty.clone(), self.restart.clone());
-                    crate::guide::show(mtm, &self.i18n, move || {
-                        restart.set(true);
-                        dirty.set(true);
-                        poke();
-                    });
-                }
-            }
             Action::Accessibility => {
-                std::thread::spawn(ax::open_settings);
+                if let Some(mtm) = MainThreadMarker::new() {
+                    self.show_guide(mtm);
+                }
             }
             Action::MoveToApplications => {
                 // the copy's real folder is hidden by macOS: show Applications to drag it into

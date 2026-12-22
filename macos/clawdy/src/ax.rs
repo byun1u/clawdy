@@ -59,8 +59,9 @@ fn all_apps() -> Option<(&'static CFString, &'static CFString)> {
 
 /// The user has to add Clawdy to the settings' list by hand (macOS 27.3 and newer: asking shows
 /// nothing and lists nothing, §1.2). Clawdy does not ask by itself there; `guide.rs` helps.
+/// `CLAWDY_OLD_AX=1` shows the steps of the older systems (to look at them on a new one).
 pub fn by_hand() -> bool {
-    all_apps().is_some()
+    std::env::var_os("CLAWDY_OLD_AX").is_none() && all_apps().is_some()
 }
 
 /// Shows the system's Accessibility prompt (once; the menu has an item to ask again, §1.2).

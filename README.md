@@ -172,7 +172,10 @@ Clawdy is free and has no paid Apple certificate, so macOS blocks it the first t
 2. Open **Clawdy** from Applications. macOS says it could not check it. Click **Done** (not "Move to Trash").
 3. Open **System Settings → Privacy & Security**, scroll down to **Security** and click **Open Anyway** next to Clawdy. The button is there for about an hour after step 2.
 4. Confirm with **Open Anyway** and your password or Touch ID. Clawdy appears next to the Dock, or in the menu bar when there is no room for it there.
-5. Optional: right-click Clawdy → **Allow Accessibility…**. With this permission it walks the whole menu bar, sees the open Claude Desktop chat and finds the right editor window. Without it everything else works. On macOS 27.3 and newer a new app has to be added to the list by hand: Clawdy shows the steps. On older versions Clawdy also asks once by itself, when it is in the menu bar.
+5. Clawdy opens a window about the **Accessibility** permission: what it is for and how to allow it. The window comes back at every start until you do; **Not now** closes it, and without the permission everything else works.
+   - **For what:** to walk the whole menu bar, see the open Claude Desktop chat, bring the right editor or terminal window forward, stand exactly beside the Dock's icons and stay quiet while a Focus is on.
+   - **macOS 27.3 and newer:** **Open Settings** → **+** under the list → **Clawdy** → **Override System Protections** (not Choose Apps) → **OK** on every warning → **Allow System & App Protection Override** and your password. macOS warns about full control of your Mac: it has no smaller permission that would do.
+   - **macOS 15 to 27.2:** **Open Settings** → turn on the switch next to Clawdy.
 6. To have it there after a restart, right-click Clawdy → **Start with the system**.
 
 <details>
