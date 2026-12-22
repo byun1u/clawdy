@@ -400,8 +400,10 @@ publish: the owner says when. Demo sessions only on screenshots.
       `is_claude_desktop_code` is a guess, put the real one there. *npm 2.1.355, installed with a
       prefix of its own: `…\node_modules\@anthropic-ai\claude-code\bin\claude.exe`; the list says
       "Terminal", a real click raised its window and chose its tab (the other tab was in front).
-      Open: Claude Desktop's Code tab was never used on this PC, there is no `claude.exe` of its
-      own in its folders, so the path in the test is still a guess.*
+      Claude Desktop 19.39161 (the Store package) runs
+      `%LOCALAPPDATA%\Claude-Data\claude_pzs8sxrjxfjjc\claude-code\2.1.354\3c0bcad9fa80\claude.exe`,
+      a child of its own `Claude.exe`: the real path is in the test now, the rule holds for it.
+      Open: "Claude · Code" in the list, seen once that tab has answered a prompt.*
 - [x] **The silent update over an installed 0.1.6**, with CI's installer of the last commit:
       `Clawdy-Setup-0.2.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LAUNCH=1 /MERGETASKS=!autostart`
       while a Claude session works. The old pet stops, the new one is in the taskbar, Settings → Apps

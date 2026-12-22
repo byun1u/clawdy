@@ -114,7 +114,7 @@ mod tests {
     #[test]
     fn claude_desktops_code_tab_is_not_the_npm_package() {
         assert!(is_claude_desktop_code(
-            r"C:\Users\me\AppData\Roaming\Claude\claude-code\2.1.355\claude.exe"
+            r"C:\Users\me\AppData\Local\Claude-Data\claude_pzs8sxrjxfjjc\claude-code\2.1.354\3c0bcad9fa80\claude.exe"
         ));
         assert!(!is_claude_desktop_code(
             r"C:\Users\me\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe"
