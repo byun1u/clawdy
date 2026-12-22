@@ -1412,11 +1412,12 @@ Before starting: quit the Clawdy that runs, and move an installed `/Applications
       "Розташування" now (it was "Where Clawdy lives"), as on Windows.
 
 **Start with the system, on by default** (the owner, 2026-12-22; `app.rs` `start_at_login_once`; written and linted
-on the PC, never run). On a Mac, with a bundle in Applications:
+on the PC). On a Mac, with a bundle in Applications:
 - [ ] `defaults delete io.github.byun1u.clawdy loginItemSet`, the login item off, start → the menu's item is ticked,
       Clawdy is in System Settings → General → Login Items; log out and in: it starts.
 - [ ] Switch it off in the menu, restart Clawdy → still off. The same after switching it off in System Settings.
-- [ ] Started from the DMG or as a development build: no login item.
+- [ ] Started from the DMG or as a development build: no login item. (The development build, from
+      `macos/build`: checked 2026-12-22, it does not try. The DMG is open.)
 
 **Found on the way, fixed**
 - Started from a DMG without the quarantine mark (`curl`, `gh`), the app is not translocated: it wrote
@@ -1440,8 +1441,9 @@ on the PC, never run). On a Mac, with a bundle in Applications:
   comes later left of it. An empty item, made for 0.3 s every 10 s, shows whether that happened; only
   then is the pet's item made again (`TopBar::keep_leftmost`), as that blinks for 0.2 s.
 
-**If the M4 is at hand (else the release notes say it was not checked there)**
-- [ ] §11's notch item: the pet never under the camera, at each "Looks like" size.
+**Not needed for the release**
+- §11's notch item: the owner decided on 2026-12-22 that 0.2.0 does not wait for a Mac with a notch
+  (Clawdy has no place at the notch), and the release notes do not mention it.
 - [ ] A macOS 15 virtual machine (§0.1): starts, menu bar, hooks, "Open Anyway" wording.
 
 **Review before the release (2026-12-22, on the M1).** Independent agents ran every check, reviewed the

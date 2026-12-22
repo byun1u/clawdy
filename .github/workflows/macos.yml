@@ -13,7 +13,9 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15 # Apple silicon (arm64), the only architecture Clawdy ships for
+    # Apple silicon (arm64), the only architecture Clawdy ships for. Not macos-15: on 2026-12-22 most
+    # of its jobs found no free Mac in 15 min. The app still runs on macOS 15 (macos/.cargo/config.toml).
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
