@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="google-site-verification" content="pAn9coXlibFlNcwoT_BONjWpmW43AW2vjfswCnCBIXk">
+<title>Clawdy: піксельний маскот для Claude Code на Windows 11 і macOS</title>
+<meta name="description" content="Безкоштовний піксельний маскот для панелі задач Windows 11 і рядка меню Mac. Друкує, поки Claude Code працює, махає, коли він відповів, кличе по дозвіл.">
+<meta name="robots" content="index, follow, max-image-preview:large">
+<link rel="canonical" href="https://byun1u.github.io/clawdy/uk/">
+<link rel="alternate" hreflang="en" href="https://byun1u.github.io/clawdy/">
+<link rel="alternate" hreflang="uk" href="https://byun1u.github.io/clawdy/uk/">
+<link rel="alternate" hreflang="x-default" href="https://byun1u.github.io/clawdy/">
+<script src="../lang.js"></script>
+<meta name="theme-color" content="#f7f1e8">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Clawdy">
+<meta property="og:title" content="Clawdy: піксельний маскот для Claude Code">
+<meta property="og:locale" content="uk_UA">
+<meta property="og:locale:alternate" content="en_US">
+<meta property="og:description" content="Маленький піксельний маскот на панелі задач Windows 11 або в рядку меню Mac, який показує, що робить Claude.">
+<meta property="og:url" content="https://byun1u.github.io/clawdy/uk/">
+<meta property="og:image" content="https://byun1u.github.io/clawdy/media/social-preview-uk.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="Clawdy, піксельний маскот із ноутбуком на панелі задач">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" type="image/png" sizes="64x64" href="../media/favicon.png">
+<link rel="apple-touch-icon" href="../media/apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Onest:wght@700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../site.css">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "WebSite",
+  "name": "Clawdy",
+  "url": "https://byun1u.github.io/clawdy/",
+  "inLanguage": ["en", "uk"]
+}
+</script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "inLanguage": ["en", "uk"],
+  "name": "Clawdy",
+  "alternateName": "Clawdy Taskbar Pet",
+  "description": "Маленький піксельний маскот на панелі задач Windows 11 або в рядку меню Mac, який показує, що робить Claude Code: працює, чекає на тебе, просить дозволу, закінчив.",
+  "applicationCategory": "DeveloperApplication",
+  "operatingSystem": "Windows 11, macOS 15 or newer (Apple silicon)",
+  "isAccessibleForFree": true,
+  "license": "https://opensource.org/licenses/MIT",
+  "url": "https://byun1u.github.io/clawdy/uk/",
+  "downloadUrl": "https://github.com/byun1u/clawdy/releases/latest",
+  "codeRepository": "https://github.com/byun1u/clawdy",
+  "image": "https://byun1u.github.io/clawdy/media/social-preview-uk.png",
+  "screenshot": "https://byun1u.github.io/clawdy/media/hero-uk.gif",
+  "author": {
+    "@type": "Person",
+    "name": "byun1u",
+    "url": "https://github.com/byun1u"
+  },
+  "featureList": [
+    "Показує, коли Claude Code працює, чекає на тебе або просить дозволу",
+    "Показує список сесій, що чекають, і відкриває потрібну вкладку термінала чи вікно VS Code",
+    "Вміщається на нижній, верхній, маленькій і боковій панелі задач, у рядку меню Mac і біля Dock",
+    "Без звуків, без рантаймів, без прав адміністратора"
+  ],
+  "offers": {
+    "@type": "Offer",
+    "price": "0",
+    "priceCurrency": "USD"
+  }
+}
+</script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "inLanguage": "uk",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "Чи сповільнює Clawdy роботу Claude?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Ні. Його хук завершується приблизно за 10 мс."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Що Clawdy змінює на комп'ютері?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Лише власні хуки в ~/.claude/settings.json, з резервною копією. Їх можна прибрати, не зачепивши твоїх."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Чи надсилає Clawdy щось назовні?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Нічого про тебе чи твої чати. Він лише перевіряє оновлення на GitHub."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Чи потрібно ще щось для Clawdy?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Ні рантаймів, ні прав адміністратора: лише Claude і Windows 11 або Mac на Apple silicon з macOS 15 чи новішою."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Чому macOS блокує перший запуск Clawdy?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "У нього немає платного сертифіката Apple. Відкрий його один раз, а потім дозволь у System Settings → Privacy & Security → Open Anyway. Оновлення встановлюються самі."
+      }
+    }
+  ]
+}
+</script>
+</head>
+<body>
+<header class="nav">
+  <div class="container nav__row">
+    <a class="wordmark" href="./">Clawdy</a>
+    <div class="nav__side">
+      <a class="nav__lang" href="../" hreflang="en" lang="en" data-lang="en">English</a>
+      <a class="btn btn--quiet" href="https://github.com/byun1u/clawdy">Код на GitHub</a>
+    </div>
+  </div>
+</header>
+
+<main>
+  <section class="hero">
+    <div class="container hero__grid">
+      <div class="hero__text">
+        <h1>Стан Claude на панелі задач.</h1>
+        <p class="lead">Маленький піксельний маскот, який друкує, махає й чекає разом із тобою.</p>
+        <div class="actions">
+          <a class="btn btn--primary" href="https://github.com/byun1u/clawdy/releases/latest">Завантажити для Windows 11</a>
+          <a class="btn btn--primary" href="https://github.com/byun1u/clawdy/releases/latest">Завантажити для Mac</a>
+        </div>
+        <p class="note">Безкоштовний, з відкритим кодом. Windows 11 або Mac на Apple silicon з macOS 15 чи новішою. <a href="#mac">Як встановити на Mac</a></p>
+      </div>
+      <figure class="screen screen--hero">
+        <img src="../media/hero-uk.gif" width="510" height="246" alt="Clawdy друкує на ноутбуці на панелі задач Windows, ховає його, махає з бульбашкою «Чекаю на тебе · чатів: 2» і ходить панеллю" fetchpriority="high">
+      </figure>
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="q-what">
+    <div class="container">
+      <div class="head">
+        <h2 id="q-what">Що він робить?</h2>
+        <p class="lead">Він реагує на кожну відкриту сесію Claude Code.</p>
+      </div>
+      <div class="switch" data-switch>
+        <div class="tabs" role="tablist" aria-label="Що робить Clawdy" hidden>
+          <button role="tab" id="t-work" aria-controls="p-work" aria-selected="true">Claude працює</button>
+          <button role="tab" id="t-wait" aria-controls="p-wait" aria-selected="false" tabindex="-1">Claude відповів</button>
+          <button role="tab" id="t-ask" aria-controls="p-ask" aria-selected="false" tabindex="-1">Потрібен дозвіл</button>
+          <button role="tab" id="t-done" aria-controls="p-done" aria-selected="false" tabindex="-1">Готово</button>
+          <button role="tab" id="t-err" aria-controls="p-err" aria-selected="false" tabindex="-1">Помилка</button>
+          <button role="tab" id="t-zz" aria-controls="p-zz" aria-selected="false" tabindex="-1">Тиша</button>
+        </div>
+        <div class="panel" role="tabpanel" id="p-work" data-ms="5350" aria-labelledby="t-work">
+          <figure class="screen"><img src="../media/working.gif" width="510" height="246" alt="Clawdy дістає ноутбук і друкує" loading="lazy"></figure>
+          <div class="panel__text"><h3>Claude працює</h3><p>Дістає ноутбук і друкує. Що більше сесій працює, то швидше.</p></div>
+        </div>
+        <div class="panel" role="tabpanel" id="p-wait" data-ms="25660" aria-labelledby="t-wait">
+          <figure class="screen"><img src="../media/waiting-uk.gif" width="510" height="246" alt="Clawdy махає з бульбашкою «Чекаю на тебе» і гуляє панеллю задач" loading="lazy"></figure>
+          <div class="panel__text"><h3>Claude відповів</h3><p>Махає з бульбашкою, потім гуляє панеллю. Нагадує ненав’язливо й без жодного звуку.</p></div>
+        </div>
+        <div class="panel" role="tabpanel" id="p-ask" data-ms="8490" aria-labelledby="t-ask">
+          <figure class="screen"><img src="../media/attention-uk.gif" width="510" height="246" alt="Другий Clawdy підбігає і б’є першого по руках" loading="lazy"></figure>
+          <div class="panel__text"><h3>Потрібен твій дозвіл</h3><p>Другий Clawdy підбігає і б’є його по руках: без твого «так» не можна.</p></div>
+        </div>
+        <div class="panel" role="tabpanel" id="p-done" data-ms="3680" aria-labelledby="t-done">
+          <figure class="screen"><img src="../media/done.gif" width="510" height="246" alt="Clawdy стрибає у хмарі конфеті" loading="lazy"></figure>
+          <div class="panel__text"><h3>Готово</h3><p>Довга задача готова: він стрибає у хмарі конфеті.</p></div>
+        </div>
+        <div class="panel" role="tabpanel" id="p-err" data-ms="3970" aria-labelledby="t-err">
+          <figure class="screen"><img src="../media/error-uk.gif" width="510" height="246" alt="Clawdy розгублено озирається з бульбашкою «Помилка»" loading="lazy"></figure>
+          <div class="panel__text"><h3>Помилка</h3><p>Сесія впала з помилкою: він розгублено озирається.</p></div>
+        </div>
+        <div class="panel" role="tabpanel" id="p-zz" data-ms="18100" aria-labelledby="t-zz">
+          <figure class="screen"><img src="../media/sleeping.gif" width="510" height="246" alt="Clawdy лягає і спить" loading="lazy"></figure>
+          <div class="panel__text"><h3>Тиша</h3><p>Нічого не відбувається: він лягає і спить, доки Claude знову не візьметься до роботи.</p></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="q-fit">
+    <div class="container">
+      <div class="head">
+        <h2 id="q-fit">Чи влізе на мою панель?</h2>
+      </div>
+      <div class="bento">
+        <figure class="tile tile--tall">
+          <div class="screen screen--side"><img src="../media/side-uk.gif" width="684" height="930" alt="На боковій панелі другий Clawdy стрибає по іконках і приземляється першому на голову" loading="lazy"></div>
+          <figcaption><b>Бокова панель.</b> Він стрибає вгору-вниз, а друг спускається до нього по іконках.</figcaption>
+        </figure>
+        <figure class="tile">
+          <div class="screen"><img src="../media/small-uk.gif" width="510" height="198" alt="Clawdy у 3/4 розміру друкує й ходить на маленькій панелі задач" loading="lazy"></div>
+          <figcaption><b>Маленька панель.</b> Той самий маскот у 3/4 розміру.</figcaption>
+        </figure>
+        <figure class="tile">
+          <div class="screen"><img src="../media/knocked.gif" width="750" height="246" alt="Нова іконка з’являється там, де друкує Clawdy, і відкидає його" loading="lazy"></div>
+          <figcaption><b>Нова програма?</b> Її іконка збиває маскота з ніг. Він встає і працює далі.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="q-winter">
+    <div class="container split">
+      <div class="split__text">
+        <h2 id="q-winter">Це що, сніг?</h2>
+        <p class="lead">З 15 грудня до 15 січня: шапка, шарф і сніг.</p>
+      </div>
+      <figure class="screen"><img src="../media/newyear.gif" width="510" height="246" alt="Clawdy у в’язаній шапці й смугастому шарфі друкує під снігом" loading="lazy"></figure>
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="q-safe">
+    <div class="container rows">
+      <h2 id="q-safe">Що він змінює?</h2>
+      <dl>
+        <div class="row"><dt>Чи сповільнює Claude?</dt><dd>Ні. Його хук завершується приблизно за 10&nbsp;мс.</dd></div>
+        <div class="row"><dt>Що він чіпає?</dt><dd>Лише власні хуки в <code>~/.claude/settings.json</code>, з резервною копією.</dd></div>
+        <div class="row"><dt>Чи надсилає щось?</dt><dd>Нічого про тебе. Лише перевіряє оновлення на GitHub.</dd></div>
+        <div class="row"><dt>Чи потрібно ще щось?</dt><dd>Ні. Ні рантаймів, ні прав адміністратора.</dd></div>
+      </dl>
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="q-where">
+    <div class="container">
+      <div class="head">
+        <h2 id="q-where">Де він працює?</h2>
+      </div>
+      <table class="table">
+        <thead><tr><th scope="col">Де працює Claude</th><th scope="col">Що показує Clawdy</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Claude Code у терміналі</th><td>Усе</td></tr>
+          <tr><th scope="row">Claude Code у VS Code</th><td>Усе</td></tr>
+          <tr><th scope="row">Claude Desktop, вкладка Code</th><td>Усе</td></tr>
+          <tr><th scope="row">Чати Claude Desktop</th><td>Відповів і чекає на тебе</td></tr>
+          <tr><th scope="row">На Mac</th><td>Те саме, у рядку меню або біля Dock</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="section" id="mac" aria-labelledby="q-mac">
+    <div class="container rows">
+      <h2 id="q-mac">Встановлюєш на Mac?</h2>
+      <dl>
+        <div class="row"><dt>1. Перетягни в Applications</dt><dd>Відкрий завантажений <code>.dmg</code> і перетягни Clawdy на Applications (Програми).</dd></div>
+        <div class="row"><dt>2. Відкрий один раз</dt><dd>У Clawdy немає платного сертифіката Apple, тому перший запуск macOS блокує. Натисни Done (Готово).</dd></div>
+        <div class="row"><dt>3. Дозволь</dt><dd>System Settings → Privacy &amp; Security → Security → Open Anyway (Все одно відкрити), протягом години.</dd></div>
+        <div class="row"><dt>Це все</dt><dd>Лише вперше: оновлення встановлюються самі. <a href="https://github.com/byun1u/clawdy/blob/main/README.uk.md#macos">Докладна інструкція</a></dd></div>
+      </dl>
+    </div>
+  </section>
+
+  <section class="section section--close" aria-labelledby="q-get">
+    <div class="container split">
+      <div class="split__text">
+        <h2 id="q-get">Готовий познайомитися?</h2>
+        <p class="lead">Встанови, запусти сесію Claude і дивись, як він береться до роботи.</p>
+        <div class="actions">
+          <a class="btn btn--primary" href="https://github.com/byun1u/clawdy/releases/latest">Завантажити для Windows 11</a>
+          <a class="btn btn--primary" href="https://github.com/byun1u/clawdy/releases/latest">Завантажити для Mac</a>
+        </div>
+      </div>
+      <figure class="screen"><img src="../media/multi.gif" width="510" height="246" alt="Clawdy друкує швидше, коли працює кілька сесій" loading="lazy"></figure>
+    </div>
+  </section>
+</main>
+
+<footer class="footer">
+  <div class="container footer__grid">
+    <p class="footer__sign">Автор: <a href="https://github.com/byun1u">byun1u</a>.</p>
+    <nav aria-label="Проєкт">
+      <ul class="footer__links">
+        <li><a href="https://github.com/byun1u/clawdy">Код</a></li>
+        <li><a href="https://github.com/byun1u/clawdy/releases">Релізи</a></li>
+        <li><a href="https://github.com/byun1u/clawdy/issues">Повідомити про проблему</a></li>
+        <li><a href="https://github.com/byun1u/clawdy/blob/main/README.uk.md#підпис-коду">Підпис коду</a></li>
+      </ul>
+    </nav>
+    <p class="footer__legal">Неофіційний фан-проєкт, не пов’язаний з Anthropic і не схвалений нею. Claude — торгова марка Anthropic. Ліцензія MIT. Щоб відкрити потрібну мову, сайт може спитати <a href="https://www.geojs.io/">GeoJS</a>, з якої країни твоя IP-адреса.</p>
+  </div>
+</footer>
+
+<script src="../site.js"></script>
+</body>
+</html>

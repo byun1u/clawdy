@@ -3,7 +3,7 @@
 **Маленький піксельний маскот, який живе на панелі задач Windows 11 або в рядку меню Mac і показує, що робить Claude.**
 Він друкує, поки Claude працює, махає, коли Claude відповів, отримує по руках, коли Claude чекає твого дозволу, кидає конфеті, коли довга задача готова, і засинає, коли нічого не відбувається. Він вміщається на будь-якій панелі задач, у рядку меню та біля Dock і навіть відлітає вбік, коли на його місці з'являється іконка нової програми.
 
-[Сайт](https://byun1u.github.io/clawdy/) · [English](README.md) · [Як це працює](docs/PROTOCOL.md) · [Windows](docs/windows.md) · [macOS](docs/macos.md)
+[Сайт](https://byun1u.github.io/clawdy/uk/) · [English](README.md) · [Як це працює](docs/PROTOCOL.md) · [Windows](docs/windows.md) · [macOS](docs/macos.md)
 
 [![Windows build](../../actions/workflows/windows.yml/badge.svg)](../../actions/workflows/windows.yml) [![macOS build](../../actions/workflows/macos.yml/badge.svg)](../../actions/workflows/macos.yml)
 

@@ -18,6 +18,7 @@ Installing on a Mac: drag Clawdy from the .dmg to Applications and open it. It h
 ## Links
 
 - [Download (latest release)](https://github.com/byun1u/clawdy/releases/latest): Windows installer `Clawdy-Setup-X.Y.Z.exe`, macOS disk image `Clawdy-X.Y.Z.dmg`
+- [Website in Ukrainian](https://byun1u.github.io/clawdy/uk/)
 - [Source code and README](https://github.com/byun1u/clawdy)
 - [How the hooks and states work (PROTOCOL.md)](https://github.com/byun1u/clawdy/blob/main/docs/PROTOCOL.md)
 - [Report a problem](https://github.com/byun1u/clawdy/issues)

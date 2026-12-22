@@ -29,8 +29,8 @@ jobs:
         run: |
           mkdir -p _site/media
           cp -r site/. _site/
-          cp docs/media/*.gif docs/media/social-preview.png _site/media/
-          for f in $(grep -o 'media/[a-zA-Z0-9_.-]*' site/index.html | sort -u); do
+          cp docs/media/*.gif docs/media/social-preview*.png _site/media/
+          for f in $(grep -o 'media/[a-zA-Z0-9_.-]*' site/index.html site/uk/index.html -h | sort -u); do
             test -f "_site/$f" || { echo "missing $f"; exit 1; }
           done
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0

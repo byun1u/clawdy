@@ -1362,7 +1362,7 @@ Before starting: quit the Clawdy that runs, and move an installed `/Applications
       `xattr -w com.apple.quarantine "0083;$(printf %x $(date +%s));Safari;$(uuidgen)" <dmg>`. Does the DMG
       itself open? Is the first start blocked, what do the window and its buttons say, does "Open
       Anyway" come and does one approval do? Then the `xattr` way, on a fresh copy. Correct both READMEs
-      and the site (`#mac`) where the words differ from the screen, in English and in Ukrainian.
+      and the site's two pages (`#mac`) where the words differ from the screen, in English and in Ukrainian.
 - [ ] Started from Applications: the hooks are written with the right path, a real Claude session
       makes it type. Started from the DMG: the menu asks to move it to Applications, no hooks.
 - [ ] **An update keeps everything.** Two versions signed with the release certificate are needed:
@@ -1381,7 +1381,7 @@ Before starting: quit the Clawdy that runs, and move an installed `/Applications
 **Media** (demo sessions only, nothing private on the screen; new animations need the owner's yes first)
 - [ ] `docs/media/list-mac-en.png`, `list-mac-uk.png`, `menu-mac-en.png`, `menu-mac-uk.png` from the
       running app, and one picture of the pet in the menu bar and one next to the Dock.
-- [ ] Put them into both READMEs ("On a Mac") and the site (`#mac`); alt texts in the page's language.
+- [ ] Put them into both READMEs ("On a Mac") and the site's two pages (`site/index.html`, `site/uk/index.html`, `#mac`); alt texts in the page's language.
 
 **If the M4 is at hand (else the release notes say it was not checked there)**
 - [ ] §11's notch item: the pet never under the camera, at each "Looks like" size.
@@ -1395,7 +1395,8 @@ Before starting: quit the Clawdy that runs, and move an installed `/Applications
 3. `gh release edit v0.2.0 --title "Clawdy 0.2.0" --notes-file docs/releases/0.2.0.md`.
 4. The repository's page: `gh repo edit --description "A tiny pixel pet on your Windows 11 taskbar or in
    your Mac's menu bar that shows what Claude is doing. Unofficial fan project." --add-topic macos
-   --add-topic menu-bar`; the social preview picture is still Windows only.
+   --add-topic menu-bar`. Upload `docs/media/social-preview.png` in Settings →
+   Social preview (by hand).
 5. An installed Windows 0.1.6 updates itself to 0.2.0 (Check for updates); install the DMG from the
    release page once more.
 

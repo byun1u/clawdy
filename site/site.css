@@ -20,10 +20,16 @@
   --section-gap-s: 72px; --section-gap: 96px; --section-gap-l: 112px;
 }
 
+/* Bricolage Grotesque has no Cyrillic; one family for a whole heading, Latin names included */
+:root:lang(uk) { --font-display: "Onest", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; }
+
 /* nav */
 .nav { position: relative; z-index: var(--z-sticky-nav); }
 .nav__row { display: flex; align-items: center; justify-content: space-between; min-height: 72px; }
 .wordmark { display: inline-flex; align-items: center; min-height: 44px; font-family: var(--font-display); font-weight: var(--display-weight); font-size: var(--text-title); letter-spacing: var(--tracking-display); text-decoration: none; }
+.nav__side { display: flex; align-items: center; gap: var(--space-md); }
+.nav__lang { display: inline-flex; align-items: center; min-height: 44px; padding-inline: var(--space-2xs); color: var(--color-ink-2); }
+.nav__lang:hover { color: var(--color-ink); }
 .wordmark:hover { color: var(--color-ink-2); }
 
 /* controls, eight states */
@@ -113,4 +119,9 @@ code { font-family: var(--font-outlier); font-size: 0.9em; padding: 0.1em 0.35em
   .panel__text p { max-width: none; }
   .row { row-gap: var(--space-xs); }
   .screen--side img { max-height: 420px; }
+}
+@media (max-width: 26rem) {
+  .nav__row { flex-wrap: wrap; }
+  .nav__side { gap: var(--space-xs); }
+  .nav__side .btn { padding-inline: var(--space-sm); }
 }
