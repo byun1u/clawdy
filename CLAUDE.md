@@ -38,8 +38,8 @@ Public, open source (MIT), unofficial fan project. Read before working:
   around Widgets/search/tray; "left" only when icons are centered (`TaskbarAl`); when the chosen side has no room for the
   widest scene it takes the other one, when neither has it stays where it is, with no room at all it is not shown
   (PROTOCOL §5.4 "Side", decided 2026-12-22). Main monitor only.
-- macOS: two places, picked in Settings (docs/macos.md §1): top bar (default), next to the Dock
-  (left or right of its icons). No place beside the notch (tried on the M4 and dropped by the user,
+- macOS: two places, picked in Settings (docs/macos.md §1): next to the Dock (default, right of its
+  icons; decided 2026-12-22; left can be picked), top bar. No place beside the notch (tried on the M4 and dropped by the user,
   docs/macos.md §3); on a notched Mac the pet never goes under the camera (the notch is read from
   the system at run time, never hard-coded). Apple silicon only
   (`arm64`), macOS 15 Sequoia and newer (docs/macos.md §0.1).

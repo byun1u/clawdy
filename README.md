@@ -103,8 +103,8 @@ On a side taskbar, when Claude needs your approval, the second Clawdy comes out 
 
 | Place | What you get |
 |---|---|
-| **Menu bar** (the default) | Clawdy stands left of the status icons. With the Accessibility permission it walks across all the free space of the bar and new icons knock it away; without it, it stays by the status icons. It never goes under the camera of a Mac with a notch. |
-| **Next to the Dock** | Left or right of the Dock's icons (above or below them on a side Dock), like on a taskbar. |
+| **Menu bar** | Clawdy stands left of the status icons. With the Accessibility permission it walks across all the free space of the bar and new icons knock it away; without it, it stays by the status icons. It never goes under the camera of a Mac with a notch. |
+| **Next to the Dock** (the default) | Right or left of the Dock's icons (above or below them on a side Dock), like on a taskbar. |
 
 <p align="center">
 <img src="docs/media/place-mac-bar.png" width="510" alt="Clawdy walks in the menu bar, right after Finder's menus"><br>
@@ -171,7 +171,7 @@ Clawdy is free and has no paid Apple certificate, so macOS blocks it the first t
 1. Download `Clawdy-x.y.z.dmg` from the [latest release](../../releases/latest), open it and drag **Clawdy** onto **Applications**. Start it from Applications, not from the disk image: only there can it watch Claude.
 2. Open **Clawdy** from Applications. macOS says it could not check it. Click **Done** (not "Move to Trash").
 3. Open **System Settings → Privacy & Security**, scroll down to **Security** and click **Open Anyway** next to Clawdy. The button is there for about an hour after step 2.
-4. Confirm with **Open Anyway** and your password or Touch ID. Clawdy appears in the menu bar.
+4. Confirm with **Open Anyway** and your password or Touch ID. Clawdy appears next to the Dock, or in the menu bar when there is no room for it there.
 5. Clawdy asks whether it may walk the whole menu bar. That is the **Accessibility** permission, and it is optional: with it Clawdy also sees the open Claude Desktop chat and finds the right editor window. Without it everything else works. You can allow it later from the right-click menu.
 6. To have it there after a restart, right-click Clawdy → **Start with the system**.
 

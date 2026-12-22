@@ -174,10 +174,10 @@ Windows app (PROTOCOL §4–7). The pet can live in **two places**, picked in th
 
 | Place | Offered on | Default | Section |
 |---|---|---|---|
-| **Top bar**: in the menu bar's free space, left of the status icons (Wi-Fi, battery, clock) | every Mac | **yes** | §2 |
-| **Next to the Dock**: beside the Dock's icons, **left or right** of them (above or below on a side Dock), like the free area of the Windows taskbar | every Mac | no | §4 |
+| **Top bar**: in the menu bar's free space, left of the status icons (Wi-Fi, battery, clock) | every Mac | no | §2 |
+| **Next to the Dock**: beside the Dock's icons, **left or right** of them (above or below on a side Dock), like the free area of the Windows taskbar | every Mac | **yes, right** | §4 |
 
-Every Mac offers 2 places (default: top bar; a place beside the notch was tried and dropped,
+Every Mac offers 2 places (default: next to the Dock, right of its icons, the owner 2026-12-22, before it the top bar; a place beside the notch was tried and dropped,
 §3). After the first run the user's choice is kept. The Dock has a **Side** setting (left or right
 of the icons; on a side Dock, above or below them). The top bar has no side: the pet is always
 next to the status icons, and on a notched Mac never under the camera.
@@ -885,7 +885,7 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
 6. ✅ Places (`app.rs`, `settings.rs`): the controller hosts the pet in one place and moves it.
    - Settings in `UserDefaults` (`io.github.byun1u.clawdy`): `place` = topbar / dock,
      `dockSide` = left / right (a `notch` from an earlier build reads as unset). The first run saves the default
-     (`default_place`: top bar on the M1). `--place`, `--side` override them, unsaved. A bare
+     (`DEFAULT_PLACE`: right of the Dock). `--place`, `--side` override them, unsaved. A bare
      `target/.../Clawdy` (no bundle) uses the domain `Clawdy`: test settings with the bundle.
    - The place used is `placement::layout`'s: the chosen one when available, else the fallback
      (no Dock room → top bar); it goes back by itself.
@@ -1429,7 +1429,7 @@ Before starting: quit the Clawdy that runs, and move an installed `/Applications
    release page once more.
 
 ## 11. Acceptance checklist
-- [ ] Every Mac: 2 places, top bar by default.
+- [ ] Every Mac: 2 places, right of the Dock by default; no room there → the top bar, and back.
 - [ ] Notched Mac (M4) at every "Looks like" scaling: the top bar pet never under the camera.
 - [ ] Top bar on an external display and on a Mac without a notch: the pet sits left of the status
       icons, walks in the free space, is knocked when app menus grow, falls back to a status item

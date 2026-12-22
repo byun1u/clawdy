@@ -364,11 +364,13 @@ pub struct Layout {
     pub icons: Option<(f64, f64, f64)>,
 }
 
-/// The places the menu offers, the first one the default on the first run (a place beside the
+/// The places the menu offers, in its order (a place beside the
 /// notch was tried on the M4 and dropped: the camera housing has no pixels around the camera,
 /// docs/macos.md §3).
 pub const PLACES: [PlaceKind; 2] = [PlaceKind::TopBar, PlaceKind::Dock];
-pub const DEFAULT_PLACE: PlaceKind = PLACES[0];
+/// The first run starts here, right of the icons (the owner, 2026-12-22); with no room there the
+/// pet waits in the top bar, as for a place the user chose.
+pub const DEFAULT_PLACE: PlaceKind = PlaceKind::Dock;
 
 /// §2: the menu bar's free space, from the frontmost app's menus (`menus_right`; unknown: from
 /// `no_menus`) to the status items (`status_left`), a gap off both, and never under the camera
