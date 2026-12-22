@@ -1415,7 +1415,7 @@ Before starting: quit the Clawdy that runs, and move an installed `/Applications
 on the PC, run on the M1). On a Mac, with a bundle in Applications:
 - [x] `defaults delete io.github.byun1u.clawdy loginItemSet`, the login item off, start → the menu's item is ticked.
       2026-12-22, CI's build of `a447b4f` (the first one made on macos-26, SDK 26.5; menu and list look the same).
-- [ ] Log out and in: it starts (the owner).
+- [x] After a restart of the Mac it starts by itself (the owner, 2026-12-22).
 - [x] Switch it off in the menu, restart Clawdy → still off. (Not tried: switching it off in System Settings;
       once `loginItemSet` is there the app does not look at the item at all.)
 - [x] Started from the DMG or as a development build (`macos/build`): no login item, not even tried.
@@ -1457,14 +1457,17 @@ left of the Dock, top bar): no needless move. The owner then went through CI's b
 and reported that all of it works: the states, the list, the menu, a Dock full of minimized windows, a Dock
 moved to another edge, a lock, Accessibility off and on. Left for the PC: docs/windows.md, "Task for the Windows PC".
 
-**After the owner's yes (one machine does it, once)**
+**After the owner's yes (one machine does it, once)**: the Windows PC does it (the owner, 2026-12-22).
+The Mac's checks are done. Not done, and not holding the release: the `xattr` way, the uninstall by the
+README, macOS 15.
 1. CI green on the branch, then the tag on its last commit: `git tag v0.2.0 && git push origin v0.2.0`.
 2. The release must have three files: `Clawdy-Setup-0.2.0.exe`, `Clawdy-0.2.0-macOS.zip`,
    `Clawdy-0.2.0.dmg`. Only then fast-forward `main` to the same commit and push it: that puts the
    READMEs and the site live, and they must not offer a DMG that is not there yet.
-   No Mac files because GitHub had no Mac free ("The job was not acquired by Runner", seen four times
-   on 2026-12-22): `gh run rerun <id> --failed`. Do not move the tag, do not push `main` until all
-   three files are there.
+   The Mac job often waits, or fails after 15 minutes because GitHub had no Mac free ("The job was not
+   acquired by Runner", many times on 2026-12-22, on macos-15 and once on macos-26): that is not the
+   code, `gh run rerun <id> --failed`, again if needed. The same before the tag: the branch's last
+   commit must be green. Do not move the tag, do not push `main` until all three files are there.
 3. `gh release edit v0.2.0 --title "Clawdy 0.2.0" --notes-file docs/releases/0.2.0.md`.
 4. The repository's page: `gh repo edit --description "A tiny pixel pet on your Windows 11 taskbar or
    next to your Mac's Dock that shows what Claude is doing. Unofficial fan project." --add-topic macos
