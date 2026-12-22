@@ -1,6 +1,6 @@
 # Clawdy
 
-**A tiny pixel pet that lives on your Windows 11 taskbar or in your Mac's menu bar and shows what Claude is doing.**
+**A tiny pixel pet that lives on your Windows 11 taskbar or next to your Mac's Dock and shows what Claude is doing.**
 It types while Claude works, waves when Claude has answered, gets its hand slapped when Claude needs your approval, throws confetti when a long task is done, and falls asleep when nothing happens. It fits any taskbar, the menu bar and the Dock, and it even gets knocked aside when a new app's icon lands on its spot.
 
 [Website](https://byun1u.github.io/clawdy/) · [Українською](README.uk.md) · [How it works](docs/PROTOCOL.md) · [Windows](docs/windows.md) · [macOS](docs/macos.md)
@@ -15,7 +15,7 @@ It types while Claude works, waves when Claude has answered, gets its hand slapp
 
 ## Meet Clawdy
 
-Clawdy sits in the free space of your taskbar, next to your app icons (on a Mac: in the menu bar or next to the Dock), and reacts to every Claude session you have open, in a terminal, in VS Code or in Claude Desktop.
+Clawdy sits in the free space of your taskbar, next to your app icons (on a Mac: next to the Dock or in the menu bar), and reacts to every Claude session you have open, in a terminal, in VS Code or in Claude Desktop.
 
 | | When | What Clawdy does |
 |---|---|---|

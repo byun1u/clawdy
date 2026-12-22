@@ -10,10 +10,10 @@ from PIL import Image, ImageDraw, ImageFont
 
 MEDIA = Path(__file__).resolve().parent.parent / "docs" / "media"
 TEXT = {
-    "social-preview.png": ("A tiny pixel pet on your Windows 11 taskbar or in your",
-                           "Mac's menu bar that shows what Claude is doing"),
+    "social-preview.png": ("A tiny pixel pet on your Windows 11 taskbar or next to",
+                           "your Mac's Dock that shows what Claude is doing"),
     "social-preview-uk.png": ("Маленький піксельний маскот на панелі задач Windows 11",
-                              "або в рядку меню Mac: показує, що робить Claude"),
+                              "або біля Dock на Mac: показує, що робить Claude"),
 }
 TOP = 440  # the text's part of the picture; the pet's head starts under it
 

@@ -10,7 +10,9 @@ use std::io::Read;
 use std::ptr::{null, null_mut};
 
 use clawdy_core::pipe::pipe_name;
-use clawdy_core::procs::{is_claude_code_node, is_claude_desktop_exe, is_vscode_like_exe};
+use clawdy_core::procs::{
+    is_claude_code_node, is_claude_desktop_code, is_claude_desktop_exe, is_vscode_like_exe,
+};
 use clawdy_core::sessions::tool_key;
 use clawdy_core::unix_ms;
 use serde_json::{Value, json};
@@ -36,7 +38,9 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 
-const MAX_STDIN: u64 = 1 << 20;
+/// A tool event carries the tool's whole input and answer (an image too): over 1 MiB it was cut,
+/// did not parse and was lost.
+const MAX_STDIN: u64 = 16 << 20;
 /// How long a hook waits for a busy pipe, per attempt: the hook must stay well under 20 ms even
 /// when the pipe is busy (four attempts at most), so a busy moment may lose one event.
 const PIPE_WAIT_MS: u32 = 4;
@@ -206,7 +210,7 @@ fn ancestry() -> (Option<u32>, &'static str) {
             }
             if claude_pid.is_none() {
                 claude_pid = Some(pid);
-                if path.contains("\\claude-data\\") || path.contains("\\claude-code\\") {
+                if is_claude_desktop_code(&path) {
                     host = "desktop-code";
                 }
             }

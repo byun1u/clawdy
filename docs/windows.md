@@ -208,7 +208,7 @@ a test where it is logic):
   if the installer then fails, the app is gone until the next sign-in.
 - A `v*` tag now publishes the macOS files too (`macos.yml` has a release job), while the
   README says the macOS app is in testing with no release yet: the owner's call before the
-  next tag. (The two release jobs no longer run at the same time: one `concurrency` group.)
+  next tag. **Decided on 2026-12-22**: 0.2.0 is for both systems. (The two release jobs no longer run at the same time: one `concurrency` group.)
 - A lock: the brain does not run while the screen is locked, so a return after Win+L is not
   greeted as a return, and updates wait (PROTOCOL §5.3 says only "everything paused").
   **Changed on 2026-12-22** (the owner's decision): a lock is an absence, the unlock is
@@ -370,6 +370,55 @@ Summary of what changed for Windows (details in the items below and in `git log`
   `desktop_toasts.rs` also reads `com.squirrel.AnthropicClaude.*` toasts.
 - `core::anim`: `Player::moved`, `contact_shadow`, `darker`; `core::release` (from `update.rs`).
 - The Windows helper now depends on `clawdy-core` (measured on the PC: 8.2 ms).
+
+## Task for the Windows PC: before 0.2.0 (written on the Mac, 2026-12-22)
+
+`git fetch && git switch release/0.2.0 && git pull`, read this list, do it top to bottom, tick the items
+with what was seen, commit fixes and results to this branch. Do **not** tag, merge into `main` or
+publish: the owner says when. Demo sessions only on screenshots.
+
+**Changed on the Mac since the PC's last run**, compiled and linted for Windows there, never run on one:
+- `core::procs::is_claude_desktop_code` (new, used by the helper): Claude Code from npm
+  (`…\npm\node_modules\@anthropic-ai\claude-code\…`) was reported as Claude Desktop, because that
+  path has a `claude-code` folder too.
+- The helper reads up to 16 MiB of stdin (1 MiB before: a bigger event was cut and lost).
+- `core::hooks_install`: hooks written again or removed keep the order of the user's keys.
+- `core::sessions`: a compaction right after a refused request goes back to working, not to idle.
+- `windows.yml`: the installer's version comes from `windows/Cargo.toml`; no file, no release.
+
+**Must pass (the release waits for them)**
+- [ ] `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked` in
+      `windows/`, `cargo test --locked -p clawdy-core`, and the ignored network tests
+      (`cargo test -- --ignored update_check download`).
+- [ ] The helper: exit code 0, no output, under 20 ms for a normal event, for garbage and for a 5 MB
+      event (the Mac: 4.5 ms and 10.6 ms, medians).
+- [ ] **Claude Code from npm** in Windows Terminal (`npm i -g @anthropic-ai/claude-code`): the list says
+      "Terminal", a click raises that tab. A session in Claude Desktop's Code tab still says
+      "Claude · Code". Write both `claude.exe` paths down: the Desktop one in the test of
+      `is_claude_desktop_code` is a guess, put the real one there.
+- [ ] **The silent update over an installed 0.1.6**, with CI's installer of the last commit:
+      `Clawdy-Setup-0.2.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LAUNCH=1 /MERGETASKS=!autostart`
+      while a Claude session works. The old pet stops, the new one is in the taskbar, Settings → Apps
+      says 0.2.0; autostart, side, theme and language kept; `settings.json` has 14 Clawdy hooks, none
+      twice, the user's own unchanged and all keys in their order. Again with `/MERGETASKS=autostart`.
+- [ ] **A clean install and uninstall by the README**, SmartScreen included. After it our hooks and the
+      `Run` value are gone, the user's stay. Again with `CLAUDE_CONFIG_DIR` set as a user variable:
+      both settings files get the hooks and lose them.
+- [ ] Esc in a live turn: typing stops within about 2 s, no reminders; a new prompt at once: it types. A
+      refused tool call: idle.
+- [ ] A real Win+L with a chat waiting for a few minutes: a greeting with the time after the unlock;
+      nothing when none waits. The list or the menu open before the lock: gone after it.
+- [ ] A start from the Start menu: the pet shows at the next click at the latest.
+- [ ] 200 % with many taskbar icons: the pet takes the other side when its own has no room for the
+      widest scene, and comes back.
+- [ ] `python tools/social_preview.py` (needs Segoe UI): its text says "next to your Mac's Dock" now, the
+      two pictures in `docs/media` still have the old one. Look at both, commit them.
+
+**After the release is published**
+- [ ] A PC with 0.1.6: right-click → Check for updates → Update to 0.2.0. The first real update from
+      0.1.6, so at once when the installer is on the release page.
+
+The list below is older; its open items are good to check but do not hold the release.
 
 ## To check on the Windows PC (changes made on the Mac, 2026-12-17)
 

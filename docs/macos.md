@@ -36,7 +36,7 @@ Models verified in step 0.
 
 | Mac (as told by the user) | Notch | Tests |
 |---|---|---|
-| MacBook Air M1, 13" | no | top bar (default), Dock; the oldest Apple silicon Mac. **First machine** |
+| MacBook Air M1, 13" | no | Dock (default), top bar; the oldest Apple silicon Mac. **First machine** |
 | MacBook Air M4 15" (`Mac16,13`) | yes | top bar (never under the camera), Dock |
 
 ### Step 0: identify the Macs and their screens (on each Mac, before any code)
@@ -813,7 +813,7 @@ Apple Events need `NSAppleEventsUsageDescription` in Info.plist; macOS asks the 
 
 | Step | Tool |
 |---|---|
-| Certificate | **"Clawdy Release"**, self-signed, valid to 2051, SHA-1 `FBF4D9BA1FDFC38E95C8F62DF75A55D2E2045F81` (decided 2026-12-22: no Apple Developer Program, $99/year). The same for every version, so the designated requirement (bundle id + certificate) does not change and macOS should keep the Accessibility permission after an update (to confirm: §10.3). It is in the GitHub secrets `MACOS_CERT_P12`, `MACOS_CERT_PASSWORD`, `MACOS_SIGN_ID`; the original is with the owner (made on the Windows PC). CI stops a build signed with another one |
+| Certificate | **"Clawdy Release"**, self-signed, valid to 2051, SHA-1 `FBF4D9BA1FDFC38E95C8F62DF75A55D2E2045F81` (decided 2026-12-22: no Apple Developer Program, $99/year). The same for every version, so the designated requirement (bundle id + certificate) does not change and macOS keeps the Accessibility permission after an update (checked 2026-12-22, §10.3). It is in the GitHub secrets `MACOS_CERT_P12`, `MACOS_CERT_PASSWORD`, `MACOS_SIGN_ID`; the original is with the owner (made on the Windows PC). CI stops a build signed with another one |
 | First start | Not notarized, so Gatekeeper blocks it: System Settings → Privacy & Security → "Open Anyway" (or `xattr -dr com.apple.quarantine`). README, "Install" |
 | Sign app + helper | `bundle.sh`: `codesign --force --options runtime -s "$CLAWDY_SIGN_ID"` (the helper first, then the app with `Clawdy.entitlements`). Without `CLAWDY_SIGN_ID`: the local "Clawdy Dev" identity, else ad hoc |
 | Try before a tag | A push to a `release/**` branch builds the same signed zip and DMG as a tag (the run's artifact `clawdy-macos`) and publishes nothing |
@@ -1097,9 +1097,6 @@ current build early. macOS 27 also hides symbol images in `NSMenu` by default (r
       Developer ID signing and notarization when `CLAWDY_SIGN_ID` / `CLAWDY_NOTARY_PROFILE` are
       set; `.github/workflows/macos.yml` (fmt, clippy, tests; on a tag the zip and the DMG go to
       the release; signing steps wait for the secrets listed in it).
-    - Waiting for the user: an Apple Developer Program membership (Developer ID certificate and
-      notarization; without it macOS asks before the first start and the Accessibility
-      permission is lost on every update, because an ad-hoc signature changes with each build).
     - 2026-12-22: no membership (the owner). Releases are signed with a self-signed certificate (§8);
       README and site have the macOS texts. Left: §10.3.
 
@@ -1442,9 +1439,12 @@ Before starting: quit the Clawdy that runs, and move an installed `/Applications
 2. The release must have three files: `Clawdy-Setup-0.2.0.exe`, `Clawdy-0.2.0-macOS.zip`,
    `Clawdy-0.2.0.dmg`. Only then fast-forward `main` to the same commit and push it: that puts the
    READMEs and the site live, and they must not offer a DMG that is not there yet.
+   No Mac files because GitHub had no Mac free ("The job was not acquired by Runner", seen four times
+   on 2026-12-22): `gh run rerun <id> --failed`. Do not move the tag, do not push `main` until all
+   three files are there.
 3. `gh release edit v0.2.0 --title "Clawdy 0.2.0" --notes-file docs/releases/0.2.0.md`.
-4. The repository's page: `gh repo edit --description "A tiny pixel pet on your Windows 11 taskbar or in
-   your Mac's menu bar that shows what Claude is doing. Unofficial fan project." --add-topic macos
+4. The repository's page: `gh repo edit --description "A tiny pixel pet on your Windows 11 taskbar or
+   next to your Mac's Dock that shows what Claude is doing. Unofficial fan project." --add-topic macos
    --add-topic menu-bar`. Upload `docs/media/social-preview.png` in Settings →
    Social preview (by hand).
 5. An installed Windows 0.1.6 updates itself to 0.2.0 (Check for updates); install the DMG from the

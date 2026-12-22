@@ -345,6 +345,7 @@ pub fn start(mtm: MainThreadMarker, new_year: bool, side: Side) -> Option<DockPe
     let layout = placement::layout(&r, choice);
     if !matches!(layout.place, Placed::Dock { .. }) {
         log(&format!("no Dock place: {:?}", layout.fallback));
+        set_tap(false);
         return None;
     }
     log(&format!("{layout:?}"));
@@ -461,20 +462,39 @@ fn readings(mtm: MainThreadMarker, bar: Option<&Bar>, hover: &Hover) -> Readings
         r.dock_separators = separators;
     }
     if bar.is_some()
-        && let Some(((x, y, w, h), tile)) = hover.rest.lock().ok().and_then(|g| *g)
+        && let Some(rest) = hover.rest.lock().ok().and_then(|g| *g)
     {
-        let primary_h = r.screens.first().map_or(0.0, |s| s.frame.h);
-        let vertical = r.dock.orientation == "left" || r.dock.orientation == "right";
-        let tile_w = if vertical { tile.1 } else { tile.0 };
-        r.dock_icons = Some(if vertical {
-            (primary_h - y - h, primary_h - y)
-        } else {
-            (x, x + w)
-        });
-        // a tile is icon + 2 pt along the Dock: its width on a bottom Dock, height on a side one
-        r.dock_icon = Some(tile_w - 2.0);
+        set_rest(&mut r, rest);
     }
     r
+}
+
+/// The readings for the controller while the pet is not beside the Dock: what `start` would
+/// decide by, so that the two agree whether there is room (minimized windows are in the Dock but
+/// not in its preferences).
+pub fn readings_now(mtm: MainThreadMarker) -> Readings {
+    let mut r = screens::dock_readings(mtm);
+    if ax::trusted()
+        && let Some(rest) = menubar::dock_pid().and_then(ax::dock_rest)
+    {
+        set_rest(&mut r, rest);
+    }
+    r
+}
+
+/// The Dock at rest as read with AX (`ax::dock_rest`).
+#[allow(clippy::type_complexity)]
+fn set_rest(r: &mut Readings, ((x, y, w, h), tile): ((f64, f64, f64, f64), (f64, f64))) {
+    let primary_h = r.screens.first().map_or(0.0, |s| s.frame.h);
+    let vertical = r.dock.orientation == "left" || r.dock.orientation == "right";
+    let tile_w = if vertical { tile.1 } else { tile.0 };
+    r.dock_icons = Some(if vertical {
+        (primary_h - y - h, primary_h - y)
+    } else {
+        (x, x + w)
+    });
+    // a tile is icon + 2 pt along the Dock: its width on a bottom Dock, height on a side one
+    r.dock_icon = Some(tile_w - 2.0);
 }
 
 /// The Dock's strip on the main display now (the visible frame's inset on the Dock's edge).
@@ -828,6 +848,11 @@ impl DockPet {
     }
 
     /// The side of the icons the pet is on now.
+    /// What this place itself goes by, for the controller (see `readings_now`).
+    pub fn readings(&self, mtm: MainThreadMarker) -> Readings {
+        readings(mtm, self.bar.as_ref(), &self.hover)
+    }
+
     pub fn side(&self) -> Side {
         match self.layout.place {
             Placed::Dock { side, .. } => side,

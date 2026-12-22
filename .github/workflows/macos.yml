@@ -95,8 +95,10 @@ jobs:
       - name: Signed with the release certificate
         if: github.event_name == 'push'
         run: |
-          codesign -d -r- macos/build/Clawdy.app 2>&1 | tee "$RUNNER_TEMP/requirement.txt"
-          grep -qi 'H"fbf4d9ba1fdfc38e95c8f62df75a55d2e2045f81"' "$RUNNER_TEMP/requirement.txt"
+          for f in macos/build/Clawdy.app macos/build/Clawdy.app/Contents/MacOS/clawdy-hook; do
+            codesign -d -r- "$f" 2>&1 | tee "$RUNNER_TEMP/requirement.txt"
+            grep -qi 'H"fbf4d9ba1fdfc38e95c8f62df75a55d2e2045f81"' "$RUNNER_TEMP/requirement.txt"
+          done
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -126,3 +128,4 @@ jobs:
           files: |
             Clawdy-*-macOS.zip
             Clawdy-*.dmg
+          fail_on_unmatched_files: true

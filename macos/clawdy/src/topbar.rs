@@ -975,7 +975,7 @@ fn tick(t: &mut TopBar, mtm: MainThreadMarker, now: u64, base: Base) -> u64 {
         t.slow_at = now + 1_000;
         t.follow_look(mtm);
     }
-    // Accessibility granted later (the system prompt): start reading the bar
+    // Accessibility granted later (in System Settings): start reading the bar
     if slow && t.bar.is_none() && t.strip_h > 0.0 && ax::trusted() {
         let bar = Bar::start(Reads::TopBar);
         t.watch = bar.watch();
@@ -1041,9 +1041,14 @@ fn tick(t: &mut TopBar, mtm: MainThreadMarker, now: u64, base: Base) -> u64 {
             s.copy_from(source);
         }
     }
+    let probe_ms = match t.probe {
+        Some(_) => t.front_at.saturating_sub(now),
+        None => u64::MAX,
+    };
     t.player
         .next_due(&t.atlas)
         .saturating_sub(now)
         .min(snow_ms)
+        .min(probe_ms)
         .clamp(1, 1_000)
 }

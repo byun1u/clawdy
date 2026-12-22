@@ -344,8 +344,8 @@ pub struct Session {
     pub compacting: bool,
     /// Start of the current working stretch (for the "done" celebration).
     working_since: Option<u64>,
-    /// The compaction going on began outside a turn (`PreCompact` in a session that was not
-    /// working): `PostCompact` ends it there.
+    /// The compaction going on began outside a turn (`PreCompact` in an idle session):
+    /// `PostCompact` ends it there. After a refused request (`Attention`) the turn goes on.
     idle_before_compact: bool,
     last_ts: u64,
     /// The transcript file, to notice an interrupted turn (PROTOCOL §1).
@@ -665,7 +665,7 @@ impl Store {
         }
         let state = next?;
         let mut shot = None;
-        s.idle_before_compact = e.event == "PreCompact" && s.state != SessionState::Working;
+        s.idle_before_compact = e.event == "PreCompact" && s.state == SessionState::Idle;
         match state {
             SessionState::Working => {
                 if s.state != SessionState::Working {

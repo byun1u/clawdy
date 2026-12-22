@@ -1,5 +1,6 @@
 //! What Accessibility is for and how to allow it (docs/macos.md §1.2): a window shown at every start
-//! until the permission is there, and from the menu. It stays above System Settings and closes by
+//! until the permission is there (not from a copy that cannot stay, `hooks::not_installed`), and from
+//! the menu. It stays above System Settings and closes by
 //! itself once the permission is there. The steps are those of the system it runs on:
 //!
 //! - macOS 27.3 and newer: an app that asks gets no window from the system, only a line under
@@ -39,7 +40,7 @@ const ICON: f64 = 72.0;
 const STEP_X: f64 = MARGIN + 20.0;
 
 define_class!(
-    /// The app's icon: dragging it drags the app's file.
+    /// The app's icon: dragging it drags the app's file. Also the target of the two buttons.
     #[unsafe(super(NSImageView))]
     #[thread_kind = MainThreadOnly]
     #[name = "ClawdyDragIcon"]
@@ -220,8 +221,10 @@ fn build(mtm: MainThreadMarker, t: &I18n) -> Retained<NSPanel> {
         l
     };
     put(heading("guide.how"), &mut y, 16.0);
-    for (i, line) in t.t("guide.uses").lines().rev().enumerate() {
-        let gap = if i == 3 { 6.0 } else { 3.0 };
+    let uses = t.t("guide.uses");
+    let uses: Vec<&str> = uses.lines().collect();
+    for (i, line) in uses.iter().enumerate().rev() {
+        let gap = if i == 0 { 6.0 } else { 3.0 };
         marked("•", text(line, 13.0, false, STEP_X), &mut y, gap);
     }
     put(heading("guide.why"), &mut y, MARGIN);

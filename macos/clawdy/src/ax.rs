@@ -58,18 +58,18 @@ fn all_apps() -> Option<(&'static CFString, &'static CFString)> {
 }
 
 /// The user has to add Clawdy to the settings' list by hand (macOS 27.3 and newer: asking shows
-/// nothing and lists nothing, §1.2). Clawdy does not ask by itself there; `guide.rs` helps.
+/// no window, §1.2), so the steps `guide.rs` shows differ.
 /// `CLAWDY_OLD_AX=1` shows the steps of the older systems (to look at them on a new one).
 pub fn by_hand() -> bool {
     std::env::var_os("CLAWDY_OLD_AX").is_none() && all_apps().is_some()
 }
 
-/// Shows the system's Accessibility prompt (once; the menu has an item to ask again, §1.2).
-pub fn ask() -> bool {
+/// Asks macOS for the permission: that puts Clawdy into the settings (§1.2).
+fn ask() {
     let key: &CFString = unsafe { kAXTrustedCheckOptionPrompt };
     let yes = CFBoolean::new(true);
     let options = CFDictionary::from_slices(&[key], &[yes]);
-    unsafe { AXIsProcessTrustedWithOptions(Some(options.as_opaque())) }
+    unsafe { AXIsProcessTrustedWithOptions(Some(options.as_opaque())) };
 }
 
 /// An app did not answer in time (`TIMEOUT_S`; busy, napping, just woken): nothing is known of
@@ -270,8 +270,8 @@ pub fn dock_rest(pid: i32) -> Option<((f64, f64, f64, f64), (f64, f64))> {
     Some((frame(&list)?, (tile.2, tile.3)))
 }
 
-/// Lists Clawdy in Privacy & Security → Accessibility and opens that pane (the system's own
-/// prompt did not show on macOS 27.3).
+/// Asks for the permission, then opens its page in Privacy & Security (on macOS 27.3 asking alone
+/// shows nothing).
 pub fn open_settings() {
     ask();
     let url = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";

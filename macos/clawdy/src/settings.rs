@@ -1,5 +1,5 @@
-//! The user's settings in `UserDefaults` (domain `io.github.byun1u.clawdy`): where Clawdy lives
-//! and the Dock's side (docs/macos.md §1). The first run stores the default
+//! The user's settings in `UserDefaults` (domain `io.github.byun1u.clawdy`): where Clawdy lives,
+//! the Dock's side (docs/macos.md §1), the pet theme and the language. The first run stores the default
 //! (`placement::DEFAULT_PLACE`: next to the Dock); after that the user's choice is kept. A `notch`
 //! saved by an earlier build is read as no choice: the default again. Values are plain
 //! strings, so they can be set from a terminal:

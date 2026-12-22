@@ -438,6 +438,8 @@ struct App {
     /// Where the mouse was at the last look, and the monitor of its moves (`watch_mouse`).
     bar_seen: BarMouse,
     mouse: Option<Retained<AnyObject>>,
+    /// Accessibility was allowed when the place started (`upkeep` follows a change).
+    trusted: bool,
     /// The next look at the Spaces while one of an app's full-screen Spaces is shown.
     space_at: u64,
     /// The last tick found the screen locked.
@@ -529,7 +531,7 @@ pub fn run(mtm: MainThreadMarker, over: Overrides) -> bool {
     std::thread::spawn(update::remove_old_work);
     let choice = effective(settings::load(), &over);
     let new_year = over.new_year || settings::new_year_now();
-    let host = start_host(mtm, want(mtm, choice), new_year);
+    let host = start_host(mtm, want(mtm, choice, None), new_year);
     let dirty = Rc::new(Cell::new(false));
     let restart = Rc::new(Cell::new(false));
     let locked = Rc::new(Cell::new(false));
@@ -595,6 +597,7 @@ pub fn run(mtm: MainThreadMarker, over: Overrides) -> bool {
         checked: 0,
         settings_read: 0,
         wallpaper: wallpaper(mtm),
+        trusted: ax::trusted(),
         start: Instant::now(),
         state,
         state_since: 0,
@@ -634,8 +637,14 @@ fn effective(mut c: Choice, over: &Overrides) -> Choice {
 }
 
 /// The place to use now for the user's choice (`placement::layout` decides the fallbacks).
-fn want(mtm: MainThreadMarker, choice: Choice) -> Want {
-    let r = screens::dock_readings(mtm);
+/// `host`: where the pet is now; the Dock place and this must go by the same readings, or the pet
+/// is moved back and forth.
+fn want(mtm: MainThreadMarker, choice: Choice, host: Option<&Host>) -> Want {
+    let r = match host {
+        Some(Host::Dock(d)) => d.readings(mtm),
+        _ if choice.place == PlaceKind::Dock => dock::readings_now(mtm),
+        _ => screens::dock_readings(mtm),
+    };
     let l = placement::layout(&r, choice);
     let w = match l.place {
         Placed::Dock { side, .. } => Want::Dock(side),
@@ -1247,7 +1256,7 @@ impl App {
 
     /// The menu: three groups (where Clawdy lives with its side, theme, language), each a row
     /// with the current value and a submenu; then start at login, the move to Applications
-    /// item (opened straight from a download), Accessibility (while not granted), the update
+    /// item (opened straight from a download or the disk image), Accessibility (while not granted), the update
     /// item (check, or install the one found) and quit.
     fn menu_items(&self, mtm: MainThreadMarker) -> Vec<Item> {
         let t = &self.i18n;
@@ -1351,14 +1360,17 @@ impl App {
             ),
             Item::Separator,
         ];
-        let login = unsafe { SMAppService::mainAppService().status() };
-        items.push(Item::entry(
-            t.t("settings.autostart"),
-            login == SMAppServiceStatus::Enabled,
-            Action::Autostart,
-        ));
-        // opened straight from a download: hooks need a fixed place
-        if hooks::not_installed() {
+        // opened straight from a download or the disk image: hooks and the login item need a
+        // fixed place
+        let installed = !hooks::not_installed();
+        if installed {
+            let login = unsafe { SMAppService::mainAppService().status() };
+            items.push(Item::entry(
+                t.t("settings.autostart"),
+                login == SMAppServiceStatus::Enabled,
+                Action::Autostart,
+            ));
+        } else {
             items.push(Item::entry(
                 t.t("menu.move_to_applications"),
                 false,
@@ -1366,7 +1378,7 @@ impl App {
             ));
         }
         // the permission is for the app in its lasting place
-        if !ax::trusted() && !hooks::not_installed() {
+        if installed && !ax::trusted() {
             items.push(Item::entry(
                 t.t("menu.accessibility"),
                 false,
@@ -1548,6 +1560,8 @@ impl App {
                     if manual {
                         let text = self.i18n.t("bubble.update.failed");
                         self.say(text);
+                    } else {
+                        self.update.next_check = self.update.next_check.min(now + UPDATE_RETRY_MS);
                     }
                 }
             },
@@ -1692,6 +1706,15 @@ impl App {
         }
         self.settings_read = now;
         self.watch_desktop(); // Accessibility may have been granted since
+        let trusted = ax::trusted();
+        if trusted != self.trusted {
+            self.trusted = trusted;
+            // the menu bar place starts reading by itself; the Dock place, and any place that
+            // loses the permission, starts again
+            if !trusted || matches!(self.host, Host::Dock(_)) {
+                self.restart.set(true);
+            }
+        }
         let c = effective(settings::load(), &self.over);
         if (c.place, c.dock_side) != (self.choice.place, self.choice.dock_side) {
             self.choice = c;
@@ -1740,7 +1763,8 @@ impl App {
 
     /// Decides the place again; moves the pet when it changed (or must restart).
     fn check(&mut self, mtm: MainThreadMarker, restart: bool) {
-        let w = want(mtm, self.choice);
+        self.trusted = ax::trusted();
+        let w = want(mtm, self.choice, Some(&self.host));
         if w == self.host.want() && !restart {
             return;
         }

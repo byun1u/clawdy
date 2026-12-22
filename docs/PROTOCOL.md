@@ -140,6 +140,7 @@ Helper rules — **the helper must never slow Claude Code down or change its beh
 - It gives up quickly: on Windows four tries to open the pipe (a 4 ms wait when it is busy, a 2 ms
   pause when it is not there yet); on macOS a 200 ms limit on the write. On both, 500 ms for
   the whole run, whatever blocks. If the app is not running or the write fails, exit silently.
+- Reads at most 16 MiB of stdin (a tool event carries the tool's whole input and answer); a longer event is dropped.
 - **Always exit 0**, also after a panic. **Never write to stdout or stderr** (Claude Code feeds some hook stdout into the conversation).
 - No network, no files, no config reads. Target run time < 20 ms.
 

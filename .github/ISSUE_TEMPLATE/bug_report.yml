@@ -13,23 +13,25 @@ body:
     id: version
     attributes:
       label: Clawdy version
-      description: Right-click the pet → Check for updates shows it, or Windows Settings → Apps.
-      placeholder: 0.1.6
+      description: "Windows: Settings → Apps. Mac: select Clawdy in Applications, then File → Get Info."
+      placeholder: 0.2.0
   - type: input
     id: windows
     attributes:
-      label: Windows version
-      placeholder: Windows 11 24H2
+      label: Windows or macOS version
+      placeholder: Windows 11 24H2, macOS 27.3
   - type: dropdown
     id: taskbar
     attributes:
-      label: Taskbar
+      label: Where the pet is
       options:
         - Bottom, default size
         - Bottom, small
         - Top
         - Left or right
         - Auto-hide on
+        - "Mac: next to the Dock"
+        - "Mac: menu bar"
   - type: input
     id: scaling
     attributes:
@@ -49,5 +51,5 @@ body:
     id: log
     attributes:
       label: Log (optional)
-      description: Quit Clawdy, run `"%LOCALAPPDATA%\Programs\Clawdy\clawdy.exe" --log clawdy.log`, reproduce the problem and paste the log here. It contains no prompts or answers, only folder names and events.
+      description: 'On Windows: quit Clawdy, run `"%LOCALAPPDATA%\Programs\Clawdy\clawdy.exe" --log clawdy.log`, reproduce the problem and paste the log here. It contains no prompts or answers, only folder names and events.'
       render: text

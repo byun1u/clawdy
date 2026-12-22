@@ -53,6 +53,15 @@ pub fn is_vscode_like_exe(path: &str) -> bool {
     )
 }
 
+/// Windows: the `claude.exe` that Claude Desktop runs for its Code tab (it keeps its own copies in
+/// `claude-code` and `claude-data` folders). The npm package has a `claude-code` folder too, in
+/// `@anthropic-ai`: that one runs in a terminal.
+pub fn is_claude_desktop_code(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    !path.contains("\\@anthropic-ai\\")
+        && (path.contains("\\claude-data\\") || path.contains("\\claude-code\\"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,5 +109,18 @@ mod tests {
         assert!(is_claude_desktop_exe(desktop));
         assert!(is_vscode_like_exe(r"C:\Programs\cursor\Cursor.exe"));
         assert!(!is_vscode_like_exe("notepad.exe"));
+    }
+
+    #[test]
+    fn claude_desktops_code_tab_is_not_the_npm_package() {
+        assert!(is_claude_desktop_code(
+            r"C:\Users\me\AppData\Roaming\Claude\claude-code\2.1.355\claude.exe"
+        ));
+        assert!(!is_claude_desktop_code(
+            r"C:\Users\me\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe"
+        ));
+        assert!(!is_claude_desktop_code(
+            r"C:\Users\me\.local\bin\claude.exe"
+        ));
     }
 }

@@ -210,8 +210,42 @@ pub(crate) fn is_ours(hook: &Value) -> bool {
 
 /// Removes every Clawdy hook; drops groups/events/the `hooks` key only if we emptied them.
 fn uninstall(settings: &mut Value) -> bool {
+    let (changed, emptied) = remove_ours(settings);
+    drop_emptied(settings, &emptied);
+    if changed
+        && let Some(root) = settings.as_object_mut()
+        && root
+            .get("hooks")
+            .and_then(Value::as_object)
+            .is_some_and(Map::is_empty)
+    {
+        // not `remove`: that puts the last key into the gap (PROTOCOL §1: the order stays)
+        root.shift_remove("hooks");
+    }
+    changed
+}
+
+/// Drops the events that only we had, if they are still empty.
+fn drop_emptied(settings: &mut Value, emptied: &[String]) {
     let Some(hooks) = settings.get_mut("hooks").and_then(Value::as_object_mut) else {
-        return false;
+        return;
+    };
+    for event in emptied {
+        if hooks
+            .get(event)
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+        {
+            hooks.shift_remove(event);
+        }
+    }
+}
+
+/// Removes every Clawdy hook and the groups we emptied. Returns whether there was one, and the
+/// events left with an empty list.
+fn remove_ours(settings: &mut Value) -> (bool, Vec<String>) {
+    let Some(hooks) = settings.get_mut("hooks").and_then(Value::as_object_mut) else {
+        return (false, Vec::new());
     };
     let mut changed = false;
     let mut emptied = Vec::new();
@@ -239,21 +273,12 @@ fn uninstall(settings: &mut Value) -> bool {
             }
         }
     }
-    for event in emptied {
-        hooks.remove(&event);
-    }
-    if changed
-        && hooks.is_empty()
-        && let Some(root) = settings.as_object_mut()
-    {
-        root.remove("hooks");
-    }
-    changed
+    (changed, emptied)
 }
 
-/// Replaces Clawdy's hooks with a fresh set pointing at `command`.
+/// Replaces Clawdy's hooks with a fresh set pointing at `command`; the keys keep their order.
 fn install(settings: &mut Value, command: &str) {
-    uninstall(settings);
+    let (_, emptied) = remove_ours(settings);
     if !settings.is_object() {
         *settings = Value::Object(Map::new());
     }
@@ -278,6 +303,8 @@ fn install(settings: &mut Value, command: &str) {
             list.push(group);
         }
     }
+    // an event an older version hooked and this one does not
+    drop_emptied(settings, &emptied);
 }
 
 /// A settings file we can merge into: an object whose `hooks`, if present, is an object of arrays.
@@ -765,5 +792,30 @@ mod tests {
         assert_eq!(paths[0], custom.join("settings.json"));
         assert!(paths.len() <= 2);
         assert_eq!(settings_paths(None).len(), 1);
+    }
+
+    /// Hooks written again (the app moved, a new version) or removed: the user's keys and events
+    /// stay in their order.
+    #[test]
+    fn keys_keep_their_order() {
+        let keys = |v: &Value| -> Vec<String> { v.as_object().unwrap().keys().cloned().collect() };
+        let user = json!([{ "hooks": [{ "type": "command", "command": "mine" }] }]);
+        let mut s = json!({ "model": "x", "hooks": { "Zed": user, "Alpha": user }, "theme": "y", "env": {} });
+        let root = keys(&s);
+        install(&mut s, "/a/clawdy-hook");
+        s["hooks"]["Old"] =
+            json!([{ "hooks": [{ "type": "command", "command": "/a/clawdy-hook" }] }]);
+        let events = keys(&s["hooks"]);
+        install(&mut s, "/b/clawdy-hook");
+        assert_eq!(keys(&s), root);
+        assert_eq!(keys(&s["hooks"]), events[..events.len() - 1]);
+        uninstall(&mut s);
+        assert_eq!(keys(&s), root);
+        assert_eq!(keys(&s["hooks"]), ["Zed", "Alpha"]);
+        // only ours: the key goes, the others stay in order
+        let mut s = json!({ "a": 1, "hooks": {}, "b": 2, "c": 3 });
+        install(&mut s, "/a/clawdy-hook");
+        uninstall(&mut s);
+        assert_eq!(keys(&s), ["a", "b", "c"]);
     }
 }

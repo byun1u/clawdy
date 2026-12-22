@@ -16,7 +16,9 @@ use clawdy_core::sessions::tool_key;
 use clawdy_core::unix_ms;
 use serde_json::{Value, json};
 
-const MAX_STDIN: u64 = 1 << 20;
+/// A tool event carries the tool's whole input and answer (an image too): over 1 MiB it was cut,
+/// did not parse and was lost.
+const MAX_STDIN: u64 = 16 << 20;
 const MAX_DEPTH: usize = 16;
 /// PROTOCOL §3: give up writing after this long.
 const SEND_TIMEOUT: Duration = Duration::from_millis(200);

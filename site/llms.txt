@@ -1,8 +1,8 @@
 # Clawdy
 
-> Clawdy is a free, open-source (MIT) desktop pet for the Windows 11 taskbar and the macOS menu bar or Dock that shows the state of your Claude sessions. It is an unofficial fan project, not made by or affiliated with Anthropic.
+> Clawdy is a free, open-source (MIT) desktop pet for the Windows 11 taskbar and the macOS Dock or menu bar that shows the state of your Claude sessions. It is an unofficial fan project, not made by or affiliated with Anthropic.
 
-Clawdy is a small pixel-art character that lives in the free space of the Windows 11 taskbar, next to the app icons; on a Mac it lives in the menu bar or next to the Dock. It reacts to every Claude Code session (in a terminal, in VS Code or in the Claude Desktop Code tab) and to Claude Desktop chats:
+Clawdy is a small pixel-art character that lives in the free space of the Windows 11 taskbar, next to the app icons; on a Mac it lives next to the Dock or in the menu bar. It reacts to every Claude Code session (in a terminal, in VS Code or in the Claude Desktop Code tab) and to Claude Desktop chats:
 
 - Claude is working: the pet pulls out a laptop and types, faster with more sessions.
 - Claude has answered and is waiting for you: it waves with a "Waiting for you" bubble, then strolls along the taskbar; reminders after 5, 10, 20 and 35 minutes, then it falls asleep. No sounds.
@@ -13,7 +13,7 @@ Clawdy is a small pixel-art character that lives in the free space of the Window
 
 How it works: the installer (on a Mac: the app itself) merges small hooks into `~/.claude/settings.json` (keeping a backup; uninstalling removes only Clawdy's hooks). The hook helper finishes in about 10 ms and never blocks Claude. Clawdy does not read prompts, files or answers and sends nothing about you anywhere; its only network access is a daily update check against GitHub Releases. It needs only Claude and Windows 11, or a Mac with Apple silicon and macOS 15 or newer: no runtimes and no admin rights. Written in Rust (native Win32 and AppKit), very light on CPU and memory.
 
-Installing on a Mac: drag Clawdy from the .dmg to Applications and open it. It has no paid Apple certificate, so macOS blocks the first start: allow it in System Settings → Privacy & Security → Open Anyway. Updates install by themselves.
+Installing on a Mac: drag Clawdy from the .dmg to Applications and open it. It has no paid Apple certificate, so macOS blocks the first start: allow it in System Settings → Privacy & Security → Open Anyway. A window then explains the optional Accessibility permission at every start until it is allowed. Updates install by themselves.
 
 ## Links
 
