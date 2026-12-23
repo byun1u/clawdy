@@ -1,11 +1,12 @@
 name: website
 
 # Publishes site/ to GitHub Pages (https://byun1u.github.io/clawdy/). The GIFs and the social
-# preview come from docs/media, the same files the README shows.
+# preview come from docs/media, the same files the README shows. The download buttons get the
+# addresses of the latest release's files here, so every push to main publishes the site again:
+# a release ends with one (docs/macos.md §10).
 on:
   push:
     branches: [main]
-    paths: ["site/**", "docs/media/**", ".github/workflows/pages.yml"]
   workflow_dispatch:
 
 permissions:
@@ -33,6 +34,10 @@ jobs:
           for f in $(grep -o 'media/[a-zA-Z0-9_.-]*' site/index.html site/uk/index.html -h | sort -u); do
             test -f "_site/$f" || { echo "missing $f"; exit 1; }
           done
+      - name: Download buttons start the download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/site_downloads.sh _site/index.html _site/uk/index.html
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:

@@ -59,6 +59,18 @@
   paint(false);
 }
 
+// A download button: the file comes while the page stays (GitHub sends it as an attachment, so no tab
+// is needed), and the page goes to the steps for that system: on a phone they are one under the other.
+document.addEventListener('click', (e) => {
+  const get = e.target.closest('a[data-get]');
+  if (!get?.href.includes('/releases/download/') || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+  const install = document.getElementById('install');
+  const steps = document.getElementById(get.dataset.get);
+  const beside = steps.offsetTop === install.querySelector('.how').offsetTop;
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  (beside ? install : steps).scrollIntoView({ behavior: still ? 'instant' : 'smooth' });
+});
+
 // The language list closes on a click elsewhere and on Escape. The other language opens at the same
 // place of the page; its page and heading font are fetched when the list opens, so nothing jumps.
 {
